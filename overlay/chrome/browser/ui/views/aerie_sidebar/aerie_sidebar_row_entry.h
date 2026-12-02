@@ -17,6 +17,8 @@ class AerieSidebarRowView;
 struct AerieSidebarRowEntry {
   // The record id of the tab, or of the folder when `is_folder`.
   std::string tab_id;
+  // Null for a row that has no view: a long Today list keeps views only for
+  // the rows near the viewport (issue #227); the others are height-only space.
   raw_ptr<AerieSidebarRowView> view;
   bool is_folder = false;
   int item_count = 0;

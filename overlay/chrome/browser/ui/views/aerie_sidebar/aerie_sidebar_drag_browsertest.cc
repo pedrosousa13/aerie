@@ -26,6 +26,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_drag_controller.h"
@@ -125,7 +126,8 @@ class AerieSidebarDragBrowserTest : public InProcessBrowserTest {
 
   bool AllRowsRest() {
     for (size_t i = 0; i < sidebar()->row_count(); ++i) {
-      if (sidebar()->row_at(i)->height_animating()) {
+      // A long list has no view for the rows far from the viewport.
+      if (sidebar()->row_at(i) && sidebar()->row_at(i)->height_animating()) {
         return false;
       }
     }
@@ -390,6 +392,74 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarDragBrowserTest, TheEdgesOfAFolderRowMeanBefo
   EXPECT_EQ(controller()->target().kind, aerie_sidebar::DropKind::kFirstChild);
   Release(source, PointIn(folder_row, 95));
   EXPECT_EQ(model()->GetTab(a)->parent, folder);
+}
+
+// Issue #227: a folder of 300 rows makes only the rows near the viewport, and
+// a drop still goes into it and out of it.
+IN_PROC_BROWSER_TEST_F(AerieSidebarDragBrowserTest, ATabDragsIntoAndOutOfAFolderOf300Rows) {
+  for (int i = 1; i < 300; ++i) {
+    chrome::AddTabAt(browser(), GURL("about:blank"), -1, /*foreground=*/false);
+  }
+  std::vector<std::string> ids;
+  for (int i = 0; i < 300; ++i) {
+    ids.push_back(IdAt(i));
+  }
+  const std::string loose = ids[0];
+  const std::string folder =
+      aerie_tab_model::CreateFolder(*model(), Section::kToday, "", "Big");
+  ASSERT_FALSE(folder.empty());
+  ASSERT_TRUE(WaitFor([&] {
+    return sidebar()->tree_rows(Section::kToday).size() == 301u;
+  }));
+  for (int i = 1; i < 300; ++i) {
+    ASSERT_TRUE(aerie_tab_model::MoveTabToFolder(*model(), ids[i], folder));
+  }
+  // The folder sits below the loose tab, so that both are on screen.
+  ASSERT_TRUE(model()->MoveTab(loose, Section::kToday, "", 0));
+  ASSERT_TRUE(model()->MoveFolder(folder, Section::kToday, "", 1));
+  ASSERT_TRUE(WaitFor([&] {
+    const auto& rows = sidebar()->tree_rows(Section::kToday);
+    return rows.size() == 301u && rows[0].id == loose && rows[1].id == folder &&
+           rows[2].parent == folder;
+  }));
+  ASSERT_TRUE(WaitFor([&] { return AllRowsRest(); }));
+  EXPECT_LT(sidebar()->today_tree()->children().size(), 150u);
+
+  // Into the folder.
+  views::View* folder_row = sidebar()->RowForId(folder);
+  views::View* source = sidebar()->RowForId(loose);
+  ASSERT_TRUE(folder_row);
+  ASSERT_TRUE(source);
+  Press(source);
+  Lift(source);
+  WaitForRows();
+  const gfx::Point middle = PointIn(folder_row, 50);
+  DragTo(source, middle);
+  ASSERT_TRUE(controller());
+  EXPECT_EQ(controller()->target().kind, aerie_sidebar::DropKind::kInto);
+  Release(source, middle);
+  EXPECT_EQ(model()->GetTab(loose)->parent, folder);
+  ASSERT_TRUE(WaitFor([&] {
+    const auto& rows = sidebar()->tree_rows(Section::kToday);
+    return rows.size() == 301u && rows[0].id == folder;
+  }));
+  ASSERT_TRUE(WaitFor([&] { return AllRowsRest(); }));
+
+  // Out of the folder: the fourth child, dropped above the folder row.
+  const std::string child = sidebar()->tree_rows(Section::kToday)[3].id;
+  ASSERT_EQ(model()->GetTab(child)->parent, folder);
+  folder_row = sidebar()->RowForId(folder);
+  source = sidebar()->RowForId(child);
+  ASSERT_TRUE(folder_row);
+  ASSERT_TRUE(source);
+  Press(source);
+  Lift(source);
+  WaitForRows();
+  const gfx::Point above = PointIn(folder_row, 5);
+  DragTo(source, above);
+  EXPECT_EQ(controller()->target().kind, aerie_sidebar::DropKind::kBefore);
+  Release(source, above);
+  EXPECT_EQ(model()->GetTab(child)->parent, "");
 }
 
 IN_PROC_BROWSER_TEST_F(AerieSidebarDragBrowserTest, ATabDroppedOnTheDividerOfAnEmptyPinnedIsPinned) {
