@@ -42,6 +42,7 @@ import type {SettingsPlugin} from '../settings_main/settings_plugin.js';
 import {SettingsViewMixinLit} from '../settings_page/settings_view_mixin_lit.js';
 import {getCss as getSettingsSharedLit} from '../settings_shared_lit.css.js';
 import {getCss as getCrSharedStyle} from 'chrome://resources/cr_elements/cr_shared_style_lit.css.js';
+import {getCss as getMdSelectLitCss} from 'chrome://resources/cr_elements/md_select_lit.css.js';
 
 import {AerieGuardBrowserProxyImpl} from './aerie_guard_browser_proxy.js';
 import type {AerieGuardBrowserProxy, AerieGuardCatalogueGroup, AerieGuardCatalogueList, AerieGuardCustomIssue, AerieGuardCustomRules, AerieGuardList, AerieGuardState} from './aerie_guard_browser_proxy.js';
@@ -68,6 +69,7 @@ export class SettingsAerieGuardPageElement extends
     return [
       getCrSharedStyle(),
       getSettingsSharedLit(),
+      getMdSelectLitCss(),
       css`
         .list-error {
           color: var(--cr-form-field-error-color, var(--google-red-600));
