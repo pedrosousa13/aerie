@@ -169,15 +169,18 @@ class NegativeControlTest(unittest.TestCase):
 
 
 class ExpectedToFailTest(unittest.TestCase):
-    def test_every_probe_is_expected_to_fail_for_now(self):
-        self.assertEqual(wi.EXPECTED_TO_FAIL, set(wi.PROBE_IDS))
+    def test_the_probes_the_partition_fixes_are_no_longer_expected_to_fail(self):
+        fixed = {"two_logins", "cookies", "dom_storage", "noopener", "renderer_process", "tab_move", "external_link"}
+        self.assertEqual(wi.EXPECTED_TO_FAIL, set(wi.PROBE_IDS) - fixed)
+        self.assertFalse(wi.EXPECTED_TO_FAIL & fixed)
 
-    def test_no_driver_is_an_expected_failure_not_an_error(self):
+    def test_no_driver_fails_the_probes_that_are_no_longer_expected_to_fail(self):
         _, _, res = run(FakeBrowser(available="chrome://workspace-test is not served"), enforce=False)
-        self.assertEqual(res.status, "xfail")
-        self.assertTrue(res.ok)
-        self.assertIn("expected to fail", res.detail)
-        self.assertEqual({p["status"] for p in res.data["probes"].values()}, {"xfail"})
+        self.assertEqual(res.status, "fail")
+        self.assertFalse(res.ok)
+        self.assertIn("failed and not expected to", res.detail)
+        self.assertEqual(res.data["probes"]["cookies"]["status"], "fail")
+        self.assertEqual(res.data["probes"]["history"]["status"], "xfail")
         self.assertIn("not served", res.data["probes"]["cookies"]["detail"])
 
     def test_no_driver_fails_for_real_when_enforced(self):
@@ -186,8 +189,11 @@ class ExpectedToFailTest(unittest.TestCase):
         self.assertFalse(res.ok)
 
     def test_a_probe_that_passes_while_marked_is_an_unexpected_pass(self):
-        _, _, res = run(FakeBrowser(leaks=ALL_LEAKS), enforce=False)
-        self.assertEqual(res.status, "xfail")  # everything but sockets fails, sockets is judged later
+        # Only the probes still expected to fail leak: the run is green, whatever sockets says (judged later).
+        _, _, res = run(FakeBrowser(leaks=("httpCache", "cacheStorage", "serviceWorker", "hsts", "dns",
+                                           "httpAuth", "clientCert", "permissions", "fingerprint", "history", "visited")),
+                        enforce=False)
+        self.assertEqual(res.status, "xfail", res.detail)
         _, _, res = run(FakeBrowser(leaks=("cookie",)), enforce=False)
         self.assertEqual(res.status, "fail")
         self.assertFalse(res.ok)
@@ -197,12 +203,12 @@ class ExpectedToFailTest(unittest.TestCase):
     def test_a_failure_in_an_unmarked_probe_fails_the_run(self):
         original = wi.EXPECTED_TO_FAIL
         try:
-            wi.EXPECTED_TO_FAIL = frozenset(set(original) - {"cookies"})
-            _, _, res = run(FakeBrowser(leaks=("cookie",)), enforce=False)
+            wi.EXPECTED_TO_FAIL = frozenset(set(original) - {"history"})
+            _, _, res = run(FakeBrowser(leaks=("history",)), enforce=False)
         finally:
             wi.EXPECTED_TO_FAIL = original
         self.assertEqual(res.status, "fail")
-        self.assertIn("failed and not expected to: cookies", res.detail)
+        self.assertIn("failed and not expected to: history", res.detail)
 
     def test_with_the_marker_set_empty_a_clean_browser_passes(self):
         original = wi.EXPECTED_TO_FAIL
@@ -342,7 +348,7 @@ if __name__ == "__main__":
 
 
 class RunnerIntegrationTest(unittest.TestCase):
-    """The check through the real runner, with a browser that has no Workspaces (today's builds)."""
+    """The check through the real runner, with a browser that does not serve the test page."""
 
     FAKE = Path(__file__).parent / "bench_fake_browser.py"
 
@@ -363,12 +369,10 @@ class RunnerIntegrationTest(unittest.TestCase):
             data = json.loads(results.read_text())
             return code, out.getvalue(), data, data["flags"]
 
-    def test_today_the_check_is_expected_to_fail_and_the_run_is_green(self):
+    def test_a_browser_without_the_test_page_fails_the_run(self):
         code, out, data, args = self.run_bench()
-        self.assertEqual(code, 0)
-        self.assertIn("XFAIL  workspace_isolation", out)
-        self.assertEqual(data["status"], "pass")
-        self.assertEqual(data["checks"][0]["status"], "xfail")
+        self.assertEqual(code, 1)
+        self.assertEqual(data["checks"][0]["status"], "fail")
         self.assertIn(wi.TEST_FLAG, args)
 
     def test_enforcing_it_fails_the_run(self):

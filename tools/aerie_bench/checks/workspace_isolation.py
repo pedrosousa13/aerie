@@ -565,9 +565,13 @@ PROBE_IDS = tuple(p.id for p in PROBES)
 # ADR rows marked "split" that this suite cannot probe, with the reason. Empty: every split row has a probe.
 WAIVED_ROWS: dict[str, str] = {}
 
-# Every probe is expected to fail until Workspaces exist. M5 removes ids from this set as each turns
-# green; it is done when the set is empty.
-EXPECTED_TO_FAIL: frozenset[str] = frozenset(PROBE_IDS)
+# Probes that still fail in the test build, and why. Issue #343 made the storage partition per Workspace, so
+# the probes of what that partition holds (logins, DOM storage, noopener, process, move, external link) are
+# off this set. The rest wait for a Workspace-aware network service (dns_cache, client certificate choice),
+# omnibox, history and permissions (issues #344, #345). M5 is done when the set is empty.
+_FIXED_BY_PARTITION = ("two_logins", "cookies", "dom_storage", "noopener", "renderer_process", "tab_move",
+                       "external_link")
+EXPECTED_TO_FAIL: frozenset[str] = frozenset(PROBE_IDS) - frozenset(_FIXED_BY_PARTITION)
 
 
 # ---------------------------------------------------------------- sockets (after exit)

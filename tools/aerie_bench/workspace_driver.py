@@ -1,9 +1,9 @@
 """The real Workspace driver: ``chrome://workspace-test`` over CDP (issue #73).
 
-Aerie has no Workspaces yet. ADR 0006's prototype (build train 8) drove a test build with a small
-WebUI page, ``chrome://workspace-test``, served only with ``--aerie-test-workspaces`` (the pattern of a test-only WebUI page driven
-over CDP). This driver speaks that page's JavaScript API. The suite in
-``checks/workspace_isolation.py`` only needs this contract, so M5's test page has to offer it:
+A test build of Aerie serves a small WebUI page, ``chrome://workspace-test``, only with
+``--aerie-test-workspaces`` (overlay/chrome/browser/ui/webui/aerie_workspace_test; compiled out of official
+builds). This driver speaks that page's JavaScript API. The suite in ``checks/workspace_isolation.py`` only
+needs this contract:
 
     workspaceTest.open(url, workspaceId, background)   open a tab in a Workspace ("" = none)
     workspaceTest.list()                               [{index, targetId, url, workspace, pid}]
@@ -18,9 +18,9 @@ over CDP). This driver speaks that page's JavaScript API. The suite in
     workspaceTest.setClientCertChoice(workspaceId, host, cert)
     workspaceTest.clientCertChoice(workspaceId, host)  the remembered choice, or null
 
-``open``, ``list`` and ``move`` exist in the prototype (prototypes/workspaces/measure/measure.py);
-``targetId`` and ``pid`` in ``list`` and the last nine calls are new. While the page is absent,
-``available()`` says so and every probe fails, which the suite expects.
+``omnibox``, ``dnsCache``, ``setClientCertChoice`` and ``clientCertChoice`` reject with "not available yet": the
+page has no way to read those from a partition (issues #344, #345). While the page is absent, ``available()``
+says so and every probe fails.
 """
 
 from __future__ import annotations

@@ -1,0 +1,57 @@
+"""chrome://workspace-test exists only in test builds, behind --aerie-test-workspaces (issue #343)."""
+
+import re
+import unittest
+from pathlib import Path
+
+from aerie_build import helium
+
+ROOT = Path(__file__).resolve().parent.parent
+PAGE = ROOT / "overlay/chrome/browser/ui/webui/aerie_workspace_test"
+PATCHES = ROOT / "patches/workspaces"
+
+
+class TestPageGateTest(unittest.TestCase):
+    def test_the_page_is_served_only_with_the_switch(self):
+        text = (PAGE / "aerie_workspace_test_ui.cc").read_text()
+        body = re.search(r"IsWebUIEnabled\([^)]*\)\s*\{(.*?)\n\}", text, re.S).group(1)
+        self.assertIn("HasSwitch(", body)
+        self.assertIn("kTestWorkspacesSwitch", body)
+        self.assertNotIn("return true", body)
+
+    def test_the_switch_is_the_one_the_bench_passes(self):
+        service = (ROOT / "overlay/chrome/browser/aerie_tab_model/tab_model_service.h").read_text()
+        self.assertIn('kTestWorkspacesSwitch[] = "aerie-test-workspaces"', service)
+        from aerie_bench.checks import workspace_isolation
+        self.assertEqual(workspace_isolation.TEST_FLAG, "--aerie-test-workspaces")
+
+    def test_the_registration_is_compiled_out_without_the_buildflag(self):
+        patch = (PATCHES / "0004-register-the-workspace-test-page-in-test-builds.patch").read_text()
+        self.assertIn("#if BUILDFLAG(AERIE_TEST_WORKSPACES)", patch)
+        self.assertIn("if (aerie_test_workspaces)", patch)
+
+    def test_the_page_sources_are_built_only_in_test_builds(self):
+        gn = (PAGE / "BUILD.gn").read_text()
+        self.assertIn("aerie_test_workspaces", gn)
+
+    def test_an_official_build_turns_the_flag_off_and_a_normal_build_on(self):
+        official = helium.gn_args("safe_browsing_mode=0\n", "b=2\n", "x64", None, official=True)
+        normal = helium.gn_args("safe_browsing_mode=0\n", "b=2\n", "x64", None)
+        self.assertIn("aerie_test_workspaces = false", official.splitlines())
+        self.assertIn("aerie_test_workspaces = true", normal.splitlines())
+
+    def test_the_test_page_handlers_log_nothing_about_partitions(self):
+        for path in list(PAGE.glob("*.cc")) + list(
+                (ROOT / "overlay/chrome/browser/aerie_tab_model").glob("workspace_hook.cc")) + list(
+                (ROOT / "overlay/components/aerie_workspaces").glob("*.cc")):
+            if path.name.endswith("unittest.cc"):
+                continue
+            self.assertNotRegex(path.read_text(), r"\b(LOG|VLOG|DLOG)\(", path.name)
+
+    def test_no_new_network_endpoint_is_documented_for_workspaces(self):
+        text = (ROOT / "docs/network-endpoints.md").read_text().lower()
+        self.assertNotIn("workspace", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
