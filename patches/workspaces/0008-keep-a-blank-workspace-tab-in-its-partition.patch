@@ -1,0 +1,21 @@
+Aerie-Purpose: Keep a blank tab of a Workspace in its storage partition when it navigates for the first time.
+Aerie-Upstream-Area: content/browser/browsing_instance.cc (GetSiteInstanceForURL)
+Aerie-Kind: hook
+
+Issue #343 (ADR 0006). A SiteInstance made for about:blank has no site assigned, and an unassigned SiteInstance
+reports the default StoragePartition, so the first real navigation of a new blank tab of a Workspace, or of a
+noopener window, left the Workspace partition even though its BrowsingInstance is fixed. Upstream already assigns
+the site of a guest SiteInstance for this reason. The site is now also assigned when the BrowsingInstance has a
+fixed StoragePartition, so the partition travels with the SiteInstance from the first navigation on.
+
+--- a/content/browser/browsing_instance.cc
++++ b/content/browser/browsing_instance.cc
+@@ -79,7 +79,7 @@
+   // `instance` is for a guest, we should always set the site to ensure that it
+   // carries guest information contained within SiteInfo.
+   if (SiteInstanceImpl::ShouldAssignSiteForUrlInfo(url_info) ||
+-      isolation_context_.is_guest()) {
++      isolation_context_.is_guest() || is_fixed_storage_partition_) {
+     if (base::FeatureList::IsEnabled(features::kPrecomputeSiteInfo)) {
+       instance->SetSiteInfoAndOriginalUrl(site_info, url_info.url);
+     } else {

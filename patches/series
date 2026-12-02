@@ -240,3 +240,4 @@ workspaces/0004-register-the-workspace-test-page-in-test-builds.patch
 workspaces/0005-save-the-workspace-of-a-tab-in-the-session.patch
 workspaces/0006-keep-the-workspace-of-a-closed-tab-for-reopen.patch
 workspaces/0007-restore-a-tab-in-the-partition-of-its-workspace.patch
+workspaces/0008-keep-a-blank-workspace-tab-in-its-partition.patch

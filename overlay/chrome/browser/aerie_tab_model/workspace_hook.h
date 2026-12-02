@@ -20,10 +20,10 @@ namespace aerie_tab_model {
 // not a normal browser window (popup, app), or no Tab Model.
 //
 // The Workspace is: `params.storage_partition_config` when the caller asked for
-// one that is a Workspace that exists; else the Workspace of the tab that opened
-// this one (from its Tab Model record, or from the partition of
-// `params.source_site_instance` when no tab is known); else the active
-// Workspace of the window. A Workspace that does not exist counts as none, so a
+// one that is a Workspace that exists; else, when a page asked for the tab, the
+// Workspace of that page's tab (from its Tab Model record, or from the partition
+// of `params.source_site_instance` when no tab is known); else the active
+// Workspace of the window (the new tab command, a link from another app). A Workspace that does not exist counts as none, so a
 // tab of a window with Workspaces is never created in the default partition.
 //
 // This header has no dependencies of its own, so that

@@ -23,11 +23,16 @@ namespace aerie_tab_model {
 
 namespace {
 
-// The Workspace of the tab that opens the new one, from its record. Falls back
-// to the partition of the opener's SiteInstance only when no tab record is
-// known (a source that is not a tab).
+// The Workspace of the page that asked for the new tab, from its tab's record.
+// Falls back to the partition of the page's SiteInstance only when no tab record
+// is known. Empty when nothing but the browser asked for the tab (a link from
+// another app, a new tab command): Chromium then names the active tab as the
+// source, and the active Workspace is the answer, not that tab's.
 std::string SourceWorkspace(TabModelService& service,
                             const NavigateParams& params) {
+  if (!params.is_renderer_initiated && !params.source_site_instance) {
+    return std::string();
+  }
   if (params.source_contents && service.adapter()) {
     tabs::TabInterface* tab =
         tabs::TabInterface::MaybeGetFromContents(params.source_contents);

@@ -33,6 +33,7 @@
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/aerie_workspaces/workspace_partition.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
@@ -41,6 +42,7 @@
 #include "content/public/test/test_utils.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "ui/base/page_transition_types.h"
+#include "url/url_constants.h"
 
 namespace aerie_tab_model {
 
@@ -91,6 +93,7 @@ class AerieWorkspaceBrowserTest : public InProcessBrowserTest {
 
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
+    embedded_test_server()->ServeFilesFromSourceDirectory("content/test/data");
     ASSERT_TRUE(embedded_test_server()->Start());
     profile_ = browser()->GetProfile();
     service_ = TabModelServiceFactory::GetForProfile(profile_);
@@ -140,6 +143,17 @@ class AerieWorkspaceBrowserTest : public InProcessBrowserTest {
           return true;
         });
     return all;
+  }
+
+  // The Workspace of the partition `contents` runs in. A tab at about:blank has
+  // no site yet, so it shows no partition until it loads a page: load one, and
+  // the page then runs in the partition the tab was made for.
+  std::optional<std::string> PartitionAfterLoad(content::WebContents* contents) {
+    if (contents->GetLastCommittedURL() == GURL(url::kAboutBlankURL)) {
+      EXPECT_TRUE(content::NavigateToURL(
+          contents, embedded_test_server()->GetURL("/title3.html")));
+    }
+    return PartitionOf(contents);
   }
 
   content::WebContents* TabShowing(const std::string& path) {
@@ -311,6 +325,7 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
                         ui::PAGE_TRANSITION_LINK);
   params.disposition = WindowOpenDisposition::kNewBackgroundTab;
   params.source_contents = source;
+  params.is_renderer_initiated = true;
   Navigate(&params);
   ASSERT_TRUE(params.navigated_or_inserted_contents);
   EXPECT_EQ(PartitionOf(params.navigated_or_inserted_contents), "ws-a");
@@ -320,7 +335,9 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
   EXPECT_EQ(WorkspaceOfRecord(id), "ws-a");
 }
 
-// No tab of a window with Workspaces is in the default partition.
+// No tab of a window with Workspaces is in the default partition: not the
+// window's first tab, not a background tab, and a blank tab stays in its
+// Workspace when it loads a page.
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
                        NoTabIsInTheDefaultPartition) {
   OpenIn("ws-a", "/title1.html");
@@ -328,14 +345,19 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
       browser(), embedded_test_server()->GetURL("/title2.html"),
       WindowOpenDisposition::kNewBackgroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+      browser(), GURL(url::kAboutBlankURL),
+      WindowOpenDisposition::kNewBackgroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  ASSERT_GE(AllTabs().size(), 4u);
   for (content::WebContents* contents : AllTabs()) {
-    EXPECT_TRUE(PartitionOf(contents)) << contents->GetLastCommittedURL();
+    EXPECT_TRUE(PartitionAfterLoad(contents)) << contents->GetLastCommittedURL();
   }
 }
 
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
                        WorkspacesAreOffInAnIncognitoWindow) {
-  Browser* incognito = CreateIncognitoBrowser();
+  BrowserWindowInterface* incognito = CreateIncognitoBrowser();
   ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
       incognito, embedded_test_server()->GetURL("/title1.html"),
       WindowOpenDisposition::kNewForegroundTab,
@@ -394,7 +416,7 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
       profile_, SessionStartupPref(SessionStartupPref::LAST));
   content::WebContents* a = ContentsOf(OpenIn("ws-a", "/title1.html"));
   content::WebContents* b = ContentsOf(OpenIn("ws-b", "/title2.html"));
-  content::WebContents* gone = ContentsOf(OpenIn("ws-gone", "/simple.html"));
+  content::WebContents* gone = ContentsOf(OpenIn("ws-gone", "/simple_page.html"));
   ASSERT_TRUE(a);
   ASSERT_TRUE(b);
   ASSERT_TRUE(gone);
@@ -412,6 +434,9 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
   content::WebContents* b = TabShowing("/title2.html");
   ASSERT_TRUE(a);
   ASSERT_TRUE(b);
+  // A restored tab that is not the selected one loads when it is needed.
+  a->GetController().LoadIfNecessary();
+  b->GetController().LoadIfNecessary();
   content::WaitForLoadStop(a);
   content::WaitForLoadStop(b);
   EXPECT_EQ(PartitionOf(a), "ws-a");
@@ -428,9 +453,9 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
 
   // The tab of the Workspace that is gone is blank, in the active Workspace's
   // partition, and not in the default one.
-  EXPECT_FALSE(TabShowing("/simple.html"));
+  EXPECT_FALSE(TabShowing("/simple_page.html"));
   for (content::WebContents* contents : AllTabs()) {
-    EXPECT_TRUE(PartitionOf(contents)) << contents->GetLastCommittedURL();
+    EXPECT_TRUE(PartitionAfterLoad(contents)) << contents->GetLastCommittedURL();
     EXPECT_NE(PartitionOf(contents), "ws-gone");
   }
 }
