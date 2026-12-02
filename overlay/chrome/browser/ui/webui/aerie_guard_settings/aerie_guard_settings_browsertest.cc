@@ -166,6 +166,61 @@ IN_PROC_BROWSER_TEST_F(AerieGuardSettingsBrowserTest,
   }
 }
 
+// The default level menu is a native select styled by Chromium's md-select
+// sheet, as the Reduce motion row's is (issue #206). Without the sheet the
+// class does nothing and the control shows as a bare native select.
+IN_PROC_BROWSER_TEST_F(AerieGuardSettingsBrowserTest,
+                       TheDefaultLevelMenuIsStyledAndKeepsItsAccessibleName) {
+  const std::string script = R"((async () => {
+    const deep = (root) => {
+      if (!root) { return null; }
+      if (root.localName === 'settings-aerie-guard-page') { return root; }
+      const kids = [...(root.shadowRoot ? root.shadowRoot.children : []),
+                    ...(root.children || [])];
+      for (const kid of kids) {
+        const found = deep(kid);
+        if (found) { return found; }
+      }
+      return null;
+    };
+    let select = null;
+    let page = null;
+    for (let i = 0; i < 100 && !select; ++i) {
+      page = deep(document.body);
+      select = page && page.shadowRoot &&
+          page.shadowRoot.querySelector('select#defaultLevel');
+      if (!select) { await new Promise(r => setTimeout(r, 50)); }
+    }
+    if (!select) { return 'no select'; }
+    const style = getComputedStyle(select);
+    const label = page.shadowRoot.querySelector(
+        '#' + select.getAttribute('aria-labelledby'));
+    return JSON.stringify({
+      tag: select.localName,
+      appearance: style.webkitAppearance,
+      height: style.height,
+      radius: style.borderTopLeftRadius,
+      arrow: style.backgroundImage,
+      cursor: style.cursor,
+      name: label ? label.textContent.trim() : null,
+      options: [...select.options].map(o => o.value),
+    });
+  })())";
+  std::string text = content::EvalJs(web_contents(), script).ExtractString();
+  std::optional<base::Value> parsed =
+      base::JSONReader::Read(text, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(parsed && parsed->is_dict()) << text;
+  const base::DictValue& d = parsed->GetDict();
+  EXPECT_EQ("select", *d.FindString("tag"));  // Native: keyboard is native.
+  EXPECT_EQ("none", *d.FindString("appearance"));
+  EXPECT_EQ("36px", *d.FindString("height"));
+  EXPECT_EQ("8px", *d.FindString("radius"));
+  EXPECT_NE(std::string::npos, d.FindString("arrow")->find("arrow_down"));
+  EXPECT_EQ("pointer", *d.FindString("cursor"));
+  EXPECT_EQ("Default blocking level", *d.FindString("name"));
+  EXPECT_EQ(2u, d.FindList("options")->size());
+}
+
 IN_PROC_BROWSER_TEST_F(AerieGuardSettingsBrowserTest,
                        AnUnknownIdOrARawAddressIsRefusedAndNoFetchStarts) {
   ChangeCounter counter;

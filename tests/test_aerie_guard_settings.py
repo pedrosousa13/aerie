@@ -208,6 +208,15 @@ class PageTest(unittest.TestCase):
         self.assertIn("searchContents(", self.TS)
         self.assertIn("'settings-aerie-guard-page'", self.TS)
 
+    def test_the_default_level_menu_has_the_md_select_sheet(self):
+        # Issue #206: the class does nothing without the sheet.
+        self.assertIn('class="md-select"', self.HTML)
+        self.assertIn(
+            "import {getCss as getMdSelectLitCss} from "
+            "'chrome://resources/cr_elements/md_select_lit.css.js';", self.TS)
+        self.assertIn("getMdSelectLitCss(),", self.TS)
+        self.assertIn('aria-labelledby="defaultLevelLabel"', self.HTML)
+
     def test_the_route_is_top_level_and_wired_like_the_hardening_page(self):
         text = added(PAGE)
         self.assertIn("r.AERIE_GUARD = r.BASIC.createSection(", text)
