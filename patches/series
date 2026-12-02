@@ -241,3 +241,8 @@ workspaces/0005-save-the-workspace-of-a-tab-in-the-session.patch
 workspaces/0006-keep-the-workspace-of-a-closed-tab-for-reopen.patch
 workspaces/0007-restore-a-tab-in-the-partition-of-its-workspace.patch
 workspaces/0008-keep-a-blank-workspace-tab-in-its-partition.patch
+
+# Permission grants and Clear browsing data (#344, ADR 0006 G2, D2, G3): a grant never crosses between Workspaces, a Workspace can ask for notifications, and Clear browsing data visits every Workspace partition.
+workspaces/0009-allow-permission-requests-in-a-workspace-partition.patch
+workspaces/0010-split-permission-grants-by-workspace.patch
+workspaces/0011-clear-browsing-data-in-every-workspace-partition.patch

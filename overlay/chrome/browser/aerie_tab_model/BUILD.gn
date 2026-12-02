@@ -53,6 +53,16 @@ source_set("workspace_hook") {
   public_deps = [ "//content/public/browser" ]
 }
 
+# The one call that "Clear browsing data" makes to learn which Workspace
+# partitions to visit (issue #344, patches/workspaces/0011). A header with no
+# dependencies of its own, for the same reason as pinned_close_hook; its
+# definition is in workspace_partitions_hook.cc.
+source_set("workspace_partitions_hook") {
+  visibility = [ "//chrome/*" ]
+  sources = [ "workspace_partitions_hook.h" ]
+  public_deps = [ "//content/public/browser" ]
+}
+
 # chrome/browser/ui/browser_tabrestore.h (chrome::AddRestoredTab, which
 # PinnedTabsController calls) is deliberately not a dependency: its target
 # depends on //chrome/browser/profiles, which depends on this one (patches/sidebar/0011), so
@@ -86,7 +96,10 @@ source_set("aerie_tab_model") {
     "tab_model_service.cc",
     "tab_model_service_factory.cc",
     "tab_strip_adapter.cc",
+    "workspace_erase_host.cc",
+    "workspace_erase_host.h",
     "workspace_hook.cc",
+    "workspace_partitions_hook.cc",
   ]
   # The headers include these.
   public_deps = [
@@ -107,7 +120,9 @@ source_set("aerie_tab_model") {
     ":pinned_close_hook",
     ":session_record_id_hook",
     ":workspace_hook",
+    ":workspace_partitions_hook",
     "//chrome/app:generated_resources",
+    "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/performance_manager",
     "//chrome/browser/ui:browser_tabrestore",
     "//chrome/browser/performance_manager/public/user_tuning",
@@ -120,6 +135,7 @@ source_set("aerie_tab_model") {
     "//chrome/common",
     "//components/aerie_design_tokens:motion",
     "//components/aerie_tab_model:prefs",
+    "//components/content_settings/core/browser",
     "//components/performance_manager",
     "//components/sessions",
     "//content/public/browser",
@@ -141,6 +157,7 @@ source_set("browser_tests") {
     "sleep_controller_browsertest.cc",
     "tab_archiver_browsertest.cc",
     "workspace_browsertest.cc",
+    "workspace_erase_browsertest.cc",
   ]
   deps = [
     ":aerie_tab_model",
@@ -154,10 +171,14 @@ source_set("browser_tests") {
     "//components/aerie_tab_model",
     "//components/aerie_tab_model:prefs",
     "//components/aerie_workspaces",
+    "//components/content_settings/core/browser",
+    "//components/content_settings/core/common",
     "//components/performance_manager",
+    "//components/permissions",
     "//components/prefs",
     "//content/public/browser",
     "//content/test:test_support",
+    "//testing/gmock",
     "//net:test_support",
     "//third_party/blink/public/common",
     "//url",

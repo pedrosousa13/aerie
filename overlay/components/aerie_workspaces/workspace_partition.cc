@@ -6,9 +6,11 @@
 
 #include <algorithm>
 
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "content/public/browser/aerie_workspace_partition.h"
 #include "content/public/browser/browser_context.h"
+#include "crypto/hash.h"
 
 namespace aerie_workspaces {
 
@@ -31,6 +33,23 @@ AerieWorkspacePartition::ConfigFor(content::BrowserContext* context,
   return content::StoragePartitionConfig::Create(
       context, content::kAerieWorkspacePartitionDomain, workspace_id,
       in_memory);
+}
+
+// static
+base::FilePath AerieWorkspacePartition::DirectoryFor(
+    const base::FilePath& profile_path,
+    std::string_view workspace_id) {
+  if (!IsValidWorkspaceId(workspace_id)) {
+    return base::FilePath();
+  }
+  // Same as content/browser/storage_partition_impl_map.cc, kPartitionNameHashBytes.
+  constexpr size_t kPartitionNameHashBytes = 6;
+  const auto hash = crypto::hash::Sha256(workspace_id);
+  return profile_path.AppendASCII("Storage")
+      .AppendASCII("ext")
+      .AppendASCII(content::kAerieWorkspacePartitionDomain)
+      .AppendASCII(base::HexEncode(
+          base::span(hash).first<kPartitionNameHashBytes>()));
 }
 
 // static

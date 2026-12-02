@@ -1,0 +1,137 @@
+"""Permission grants split by Workspace and the erase of a Workspace (issue #344, ADR 0006 G2, D2, G3).
+
+Source checks only; the behaviour is in the unit tests (components/aerie_workspaces) and the browser tests
+(overlay/chrome/browser/aerie_tab_model/workspace_erase_browsertest.cc).
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+OVERLAY = ROOT / "overlay"
+PATCHES = ROOT / "patches"
+TAB_MODEL = OVERLAY / "chrome/browser/aerie_tab_model"
+
+# The one definition and the files that may mention EraseWorkspaceData. Browser UI and the editor's handler are
+# added to this list by their own issues, and by nothing else.
+ERASE_ALLOWED = {
+    "overlay/chrome/browser/aerie_tab_model/tab_model_service.h",
+    "overlay/chrome/browser/aerie_tab_model/tab_model_service.cc",
+    "overlay/chrome/browser/aerie_tab_model/workspace_erase_browsertest.cc",
+    "overlay/chrome/browser/aerie_tab_model/workspace_erase_host.h",
+    "overlay/chrome/browser/aerie_tab_model/workspace_erase_host.cc",
+    "overlay/components/aerie_tab_model/tab_model_prefs.h",  # a comment
+    "overlay/components/aerie_workspaces/workspace_eraser.h",
+    "overlay/components/aerie_workspaces/workspace_eraser.cc",
+    "overlay/components/aerie_workspaces/workspace_eraser_unittest.cc",
+}
+
+
+def sources():
+    for base in (OVERLAY, PATCHES):
+        for path in base.rglob("*"):
+            if path.is_file() and path.suffix in {".cc", ".h", ".patch", ".js", ".ts", ".mm"}:
+                yield path
+
+
+class EraseReachabilityTest(unittest.TestCase):
+    def test_erase_is_called_from_no_extension_api_webui_handler_or_switch_path(self):
+        found = {str(p.relative_to(ROOT)) for p in sources() if "EraseWorkspaceData" in p.read_text(errors="replace")}
+        self.assertLessEqual(found, ERASE_ALLOWED)
+        self.assertIn("overlay/chrome/browser/aerie_tab_model/tab_model_service.cc", found)
+
+    def test_the_test_page_does_not_register_an_erase_message(self):
+        text = (OVERLAY / "chrome/browser/ui/webui/aerie_workspace_test/aerie_workspace_test_ui.cc").read_text()
+        for name in re.findall(r'Register(?:Message)?[A-Za-z]*\(\s*"workspaceTest\.([A-Za-z]+)"', text):
+            self.assertNotRegex(name, r"(?i)erase|delete|clear|wipe")
+        # If a later change lets the page erase, it must do so only in a test build and only with the switch.
+        if "EraseWorkspaceData" in text:
+            self.assertIn("AERIE_TEST_WORKSPACES", text)
+            self.assertIn("kTestWorkspacesSwitch", text)
+
+    def test_no_command_line_switch_or_extension_function_names_the_erase(self):
+        for path in sources():
+            text = path.read_text(errors="replace")
+            self.assertNotRegex(text, r'AppendSwitch[A-Za-z]*\(\s*"[a-z-]*erase', str(path))
+            self.assertNotRegex(text, r'kSwitch[A-Za-z]*\[\]\s*=\s*"[a-z-]*erase', str(path))
+        ext = [p for p in sources() if "extensions/api" in str(p) and "aerie" in str(p).lower()]
+        for path in ext:
+            self.assertNotIn("EraseWorkspace", path.read_text(errors="replace"))
+
+    def test_the_service_documents_that_it_is_the_only_path(self):
+        header = (TAB_MODEL / "tab_model_service.h").read_text()
+        self.assertIn("void EraseWorkspaceData(const std::string& workspace_id,", header)
+        self.assertIn("not\n  // reachable from a web page, an extension or a command-line switch", header)
+
+
+class EraseOrderTest(unittest.TestCase):
+    def test_the_eraser_closes_tabs_then_drops_records_then_starts_the_rest(self):
+        text = (OVERLAY / "components/aerie_workspaces/workspace_eraser.cc").read_text()
+        body = text[text.index("void WorkspaceEraser::Erase"):]
+        order = [body.index(x) for x in ("CloseTabs(", "DropRecords(", "ErasePartition(", "EraseGrants(", "EraseAll(")]
+        self.assertEqual(order, sorted(order))
+
+    def test_a_directory_name_is_checked_before_it_is_used(self):
+        host = (TAB_MODEL / "workspace_erase_host.cc").read_text()
+        # The ids that come back from the profile prefs pass the id check.
+        self.assertIn("IsValidWorkspaceId(value.GetString())", host)
+        part = (OVERLAY / "components/aerie_workspaces/workspace_partition.cc").read_text()
+        self.assertRegex(part, r"DirectoryFor\([^)]*\)\s*\{\s*if \(!IsValidWorkspaceId\(workspace_id\)\)")
+
+    def test_the_partitions_to_clear_all_go_through_the_id_check(self):
+        hook = (TAB_MODEL / "workspace_partitions_hook.cc").read_text()
+        self.assertIn("ConfigFor(profile,", hook)
+        self.assertIn("IsWorkspacePartition(", hook)
+
+
+class GrantSplitTest(unittest.TestCase):
+    def patch(self, name):
+        return (PATCHES / "workspaces" / name).read_text()
+
+    def test_the_read_and_the_write_fold_the_same_key(self):
+        patch = self.patch("0010-split-permission-grants-by-workspace.patch")
+        self.assertIn("+      ->GetPermissionSetting(workspace_key.Fold(requesting_origin),", patch)
+        self.assertIn("+          workspace_key.Fold(request_data.requesting_origin),", patch)
+        self.assertIn("+      ->GetContentSetting(workspace_key.Fold(requesting_origin),", patch)
+        # A write from a frame that is gone is dropped and never goes to the plain origin.
+        self.assertIn("+  if (!aerie_frame) {\n+    return;", patch)
+
+    def test_the_notifications_patch_is_the_prototype_one(self):
+        patch = self.patch("0009-allow-permission-requests-in-a-workspace-partition.patch")
+        self.assertIn("kAerieWorkspacePartitionDomain", patch)
+        self.assertIn("IsPermissionBlockedInPartition", patch)
+
+    def test_clear_browsing_data_visits_the_workspace_partitions(self):
+        patch = self.patch("0011-clear-browsing-data-in-every-workspace-partition.patch")
+        self.assertIn("UsedWorkspacePartitions(profile_)", patch)
+        self.assertIn("SetStoragePartitionConfig(partition)", patch)
+        self.assertIn("!filter_builder->GetStoragePartitionConfig().has_value()", patch)
+
+    def test_the_new_patches_are_in_the_series(self):
+        series = (PATCHES / "series").read_text()
+        for name in ("0009-allow-permission-requests-in-a-workspace-partition.patch",
+                     "0010-split-permission-grants-by-workspace.patch",
+                     "0011-clear-browsing-data-in-every-workspace-partition.patch"):
+            self.assertIn(f"workspaces/{name}\n", series)
+
+    def test_the_folded_host_is_one_no_page_can_load(self):
+        key = (OVERLAY / "content/public/browser/aerie_workspace_permission_key.h").read_text()
+        self.assertIn('".grants.aerie.invalid"', key)
+
+
+class DeleteTextTest(unittest.TestCase):
+    def test_the_confirmation_is_in_a_grdp_and_says_everything_is_erased(self):
+        grdp = (OVERLAY / "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_strings.grdp").read_text()
+        message = re.search(r'<message name="IDS_AERIE_WORKSPACE_DELETE_CONFIRM".*?</message>', grdp, re.S).group(0)
+        self.assertIn("erases everything it holds", message)
+        self.assertIn("cannot be undone", message)
+
+    def test_the_network_endpoints_are_unchanged_by_this_issue(self):
+        # No new request: nothing of this issue names a host a browser would connect to.
+        for path in (TAB_MODEL / "workspace_erase_host.cc", TAB_MODEL / "workspace_partitions_hook.cc"):
+            self.assertNotRegex(path.read_text(), r"https?://(?!\[)")
+
+
+if __name__ == "__main__":
+    unittest.main()

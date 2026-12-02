@@ -22,6 +22,7 @@ source_set("aerie_workspaces") {
     "//base",
     "//components/aerie_tab_model",
     "//content/public/browser",
+    "//crypto",
     "//url",
   ]
 }

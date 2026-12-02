@@ -17,6 +17,7 @@
 #include "chrome/browser/aerie_tab_model/restore_pass.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
+#include "chrome/browser/aerie_tab_model/workspace_erase_host.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -56,6 +57,9 @@ TabModelService::TabModelService(Profile* profile)
                         base::TaskShutdownBehavior::BLOCK_SHUTDOWN})) {
   // The read runs on the pool; only the merge comes back to this sequence.
   persistence_.Load();
+  erase_host_ = std::make_unique<WorkspaceEraseHost>(profile_, this);
+  eraser_ = std::make_unique<aerie_workspaces::WorkspaceEraser>(
+      erase_host_.get(), &eraser_registry_);
 #if BUILDFLAG(AERIE_TEST_WORKSPACES)
   for (const std::string& id : base::SplitString(
            base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
@@ -64,6 +68,12 @@ TabModelService::TabModelService(Profile* profile)
     AddTestWorkspace(id);
   }
 #endif
+  // A Workspace that was erased while its partition was loaded has a directory
+  // to remove. Before any tab can use a partition, and after the test
+  // Workspaces above, which are back and keep their directory.
+  if (!profile_->IsOffTheRecord()) {
+    erase_host_->RemovePendingDirectories();
+  }
   adapter_ = std::make_unique<TabStripAdapter>(
       profile_, &model_, base::DefaultClock::GetInstance());
   pinned_tabs_ = std::make_unique<PinnedTabsController>(profile_, &model_,
@@ -173,6 +183,38 @@ bool TabModelService::WorkspaceExists(std::string_view id) const {
 #endif
 }
 
+std::vector<std::string> TabModelService::UsedWorkspaceIds() const {
+  std::set<std::string> ids;
+  auto add = [&ids](const std::string& id) {
+    if (aerie_workspaces::IsValidWorkspaceId(id)) {
+      ids.insert(id);
+    }
+  };
+  add(model_.workspace().id);
+  add(active_workspace_id());
+  for (const auto& [record_id, tab] : model_.tabs()) {
+    add(tab.workspace_id);
+  }
+  for (const auto& [record_id, folder] : model_.folders()) {
+    add(folder.workspace_id);
+  }
+#if BUILDFLAG(AERIE_TEST_WORKSPACES)
+  for (const std::string& id : test_workspaces_) {
+    add(id);
+  }
+#endif
+  return std::vector<std::string>(ids.begin(), ids.end());
+}
+
+void TabModelService::EraseWorkspaceData(const std::string& workspace_id,
+                                         base::OnceClosure done) {
+  if (!eraser_) {
+    std::move(done).Run();
+    return;
+  }
+  eraser_->Erase(workspace_id, std::move(done));
+}
+
 aerie_workspaces::WorkspaceExistsFn TabModelService::workspace_exists_fn() {
   return base::BindRepeating(
       [](TabModelService* service, std::string_view id) {
@@ -187,6 +229,11 @@ bool TabModelService::AddTestWorkspace(const std::string& id) {
     return false;
   }
   test_workspaces_.insert(id);
+  // The Workspace is back: a directory that waited to be removed holds its new
+  // files now.
+  if (erase_host_) {
+    erase_host_->ForgetPending(id);
+  }
   return true;
 }
 
@@ -204,6 +251,8 @@ void TabModelService::Shutdown() {
   restore_pass_.reset();
   auto_file_.reset();
   pinned_tabs_.reset();
+  eraser_.reset();
+  erase_host_.reset();
   adapter_.reset();
   persistence_.FlushPendingWrite();
 }

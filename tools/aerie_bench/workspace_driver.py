@@ -19,7 +19,7 @@ needs this contract:
     workspaceTest.clientCertChoice(workspaceId, host)  the remembered choice, or null
 
 ``omnibox``, ``dnsCache``, ``setClientCertChoice`` and ``clientCertChoice`` reject with "not available yet": the
-page has no way to read those from a partition (issues #344, #345). While the page is absent, ``available()``
+page has no way to read those from a partition (issue #345). While the page is absent, ``available()``
 says so and every probe fails.
 """
 

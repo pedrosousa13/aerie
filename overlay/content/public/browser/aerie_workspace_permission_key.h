@@ -104,6 +104,24 @@ class WorkspacePermissionKey {
     return host.size() > suffix.size() && host.ends_with(suffix);
   }
 
+  // The same for a content-settings pattern as its string form (the pattern
+  // that SetContentSettingDefaultScope made from a folded URL, for example
+  // "[*.]<hex>.<id>.grants.aerie.invalid" or the same with a scheme and a
+  // port). Erasing a Workspace removes the settings whose primary pattern this
+  // says is its own.
+  bool OwnsPattern(std::string_view pattern) const {
+    if (!is_workspace()) {
+      return false;
+    }
+    const std::string suffix = "." + workspace_id_ + kHostSuffix;
+    const size_t at = pattern.find(suffix);
+    if (at == std::string_view::npos) {
+      return false;
+    }
+    const size_t end = at + suffix.size();
+    return end == pattern.size() || pattern[end] == ':' || pattern[end] == '/';
+  }
+
   friend bool operator==(const WorkspacePermissionKey&,
                          const WorkspacePermissionKey&) = default;
 

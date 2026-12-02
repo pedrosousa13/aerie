@@ -80,6 +80,19 @@ TEST(WorkspacePermissionKeyTest, OwnsOnlyTheKeysOfItsOwnWorkspace) {
   EXPECT_FALSE(WorkspacePermissionKey().Owns(a.Fold(Origin())));
 }
 
+TEST(WorkspacePermissionKeyTest, OwnsAPatternOfItsOwnKeyOnly) {
+  const WorkspacePermissionKey a("ws-a");
+  const std::string host = a.Fold(Origin()).host();
+  EXPECT_TRUE(a.OwnsPattern("[*.]" + host));
+  EXPECT_TRUE(a.OwnsPattern("https://[*.]" + host + ":8443"));
+  EXPECT_TRUE(a.OwnsPattern(host));
+  EXPECT_FALSE(WorkspacePermissionKey("ws-b").OwnsPattern("[*.]" + host));
+  EXPECT_FALSE(WorkspacePermissionKey("a").OwnsPattern("[*.]" + host));
+  EXPECT_FALSE(a.OwnsPattern("[*.]example.test"));
+  EXPECT_FALSE(a.OwnsPattern("[*.]" + host + "x"));
+  EXPECT_FALSE(WorkspacePermissionKey().OwnsPattern("[*.]" + host));
+}
+
 TEST(WorkspacePermissionKeyTest, ABadIdIsTheDefaultKey) {
   for (const char* bad : {"", "..", "a/b", "A", "a.b", "a b"}) {
     EXPECT_FALSE(WorkspacePermissionKey(bad).is_workspace()) << bad;

@@ -41,7 +41,7 @@ class RepoOverlayTest(unittest.TestCase):
                                             "chrome/browser/resources/settings/appearance_page/aerie_recent_tabs_row.",
                                             "chrome/browser/resources/settings/appearance_page/aerie_preview_card_row.",
                                             "content/public/browser/aerie_created_window_info.h",
-                                            "components/aerie_tab_model/", "chrome/browser/aerie_tab_model/", "components/aerie_workspaces/", "chrome/browser/ui/webui/aerie_workspace_test/", "content/public/browser/aerie_workspace_partition.h", "chrome/browser/aerie_network/", "chrome/browser/aerie_picture_in_picture/", "services/network/aerie/", "components/aerie_alpha_notice/",
+                                            "components/aerie_tab_model/", "chrome/browser/aerie_tab_model/", "components/aerie_workspaces/", "chrome/browser/ui/webui/aerie_workspace_test/", "content/public/browser/aerie_workspace_partition.h", "content/public/browser/aerie_workspace_permission_key.h", "chrome/browser/aerie_network/", "chrome/browser/aerie_picture_in_picture/", "services/network/aerie/", "components/aerie_alpha_notice/",
                                             "components/aerie_sidebar/", "chrome/browser/ui/views/aerie_sidebar/",
                                             "components/aerie_frame/", "chrome/browser/ui/views/aerie_frame/",
                                             "tools/metrics/histograms/metadata/aerie/",

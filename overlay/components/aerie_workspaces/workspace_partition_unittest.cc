@@ -42,6 +42,30 @@ TEST_F(WorkspacePartitionTest, AnIdOfLettersDigitsAndDashesIsValid) {
   EXPECT_TRUE(IsValidWorkspaceId(std::string(kMaxWorkspaceIdLength, 'x')));
 }
 
+TEST_F(WorkspacePartitionTest, TheDirectoryIsNamedByAHashOfTheId) {
+  const base::FilePath profile(FILE_PATH_LITERAL("/profile"));
+  // The expected names are the first 6 bytes of SHA-256("personal") and
+  // SHA-256("ws-a"), worked out outside the code (sha256sum).
+  EXPECT_EQ(AerieWorkspacePartition::DirectoryFor(profile, "personal"),
+            profile.AppendASCII("Storage")
+                .AppendASCII("ext")
+                .AppendASCII("aerieworkspace")
+                .AppendASCII("4A0A339B0C6D"));
+  EXPECT_EQ(AerieWorkspacePartition::DirectoryFor(profile, "ws-a"),
+            profile.AppendASCII("Storage")
+                .AppendASCII("ext")
+                .AppendASCII("aerieworkspace")
+                .AppendASCII("4E4FF5527149"));
+}
+
+TEST_F(WorkspacePartitionTest, ABadIdHasNoDirectory) {
+  const base::FilePath profile(FILE_PATH_LITERAL("/profile"));
+  for (const char* bad : {"", "..", "../x", "a/b", "A"}) {
+    EXPECT_TRUE(AerieWorkspacePartition::DirectoryFor(profile, bad).empty())
+        << bad;
+  }
+}
+
 TEST_F(WorkspacePartitionTest, ABadIdMakesNoConfig) {
   const std::string bad_ids[] = {
       "",

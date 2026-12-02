@@ -32,6 +32,7 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/aerie_workspace_permission_key.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/render_frame_host.h"
@@ -341,8 +342,10 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     Reply(args, base::Value(base::DictValue()));
   }
 
-  // Grants and history are per profile until their own issues split them by
-  // Workspace; the Workspace argument is checked and otherwise unused.
+  // A grant is made for one Workspace: it is written under that Workspace's
+  // key, the way a prompt answered in a tab of the Workspace writes it (issue
+  // #344, patches/workspaces/0010). History is per profile until its own issue
+  // splits it by Workspace.
   void HandleSetPermission(const base::ListValue& args) {
     BrowserWindowInterface* browser = GetBrowser();
     if (!browser || args.size() != 5 || !args[1].is_string() ||
@@ -378,8 +381,13 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     if (!origin.is_valid()) {
       return Fail(args, "bad origin");
     }
+    const aerie_workspaces::WorkspacePermissionKey key(WorkspaceArg(args, 4));
+    if (!key.is_workspace()) {
+      return Fail(args, "bad workspace");
+    }
     HostContentSettingsMapFactory::GetForProfile(browser->GetProfile())
-        ->SetContentSettingDefaultScope(origin, GURL(), type, setting);
+        ->SetContentSettingDefaultScope(key.Fold(origin), GURL(), type,
+                                        setting);
     Reply(args, base::Value(base::DictValue()));
   }
 

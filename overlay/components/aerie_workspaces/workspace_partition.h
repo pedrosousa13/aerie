@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 
+#include "base/files/file_path.h"
 #include "content/public/browser/storage_partition_config.h"
 
 namespace content {
@@ -40,6 +41,15 @@ class AerieWorkspacePartition {
       content::BrowserContext* context,
       std::string_view workspace_id,
       bool in_memory = false);
+
+  // Where a persistent Workspace partition keeps its files:
+  // <profile>/Storage/ext/aerieworkspace/<hash of the id>. Chromium makes the
+  // same name (StoragePartitionImplMap::GetStoragePartitionPath: the first 6
+  // bytes of the SHA-256 of the name, in hex), and the browser test compares the
+  // two. The directory name is a hash, so it cannot be turned back into an id.
+  // Empty for an id that fails IsValidWorkspaceId.
+  static base::FilePath DirectoryFor(const base::FilePath& profile_path,
+                                     std::string_view workspace_id);
 
   // True when `config` is a Workspace partition: the Workspace domain and a
   // valid id as the name.

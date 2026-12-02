@@ -20,6 +20,7 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterBooleanPref(kFolderRulesEnabled, true);
   registry->RegisterBooleanPref(kTidyTitles, true);
   registry->RegisterListPref(kTidyOffSites);
+  registry->RegisterListPref(kPendingWorkspaceErase);
   registry->RegisterBooleanPref(kRenameRulesEnabled, true);
   registry->RegisterListPref(kRenameRules);
 }

@@ -10,10 +10,12 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/memory/raw_ptr.h"
 #include "base/time/time.h"
 #include "chrome/browser/aerie_tab_model/buildflags.h"
+#include "components/aerie_workspaces/workspace_eraser.h"
 #include "components/aerie_workspaces/workspace_tabs.h"
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/aerie_tab_model/tab_model_persistence.h"
@@ -32,6 +34,7 @@ class AutoFileController;
 class PinnedTabsController;
 class RestorePass;
 class TabStripAdapter;
+class WorkspaceEraseHost;
 
 // The Tab Model of one profile (issue #176). The sidebar observes `model()`;
 // the settings it reads (archive and sleep delays) are the aerie.tabs.* prefs.
@@ -78,6 +81,28 @@ class TabModelService : public KeyedService {
   // The injected "exists" check of WorkspaceTabs and the navigator hook.
   bool WorkspaceExists(std::string_view id) const;
   aerie_workspaces::WorkspaceExistsFn workspace_exists_fn();
+  // Every Workspace id this profile may have data for: the Tab Model's own (the
+  // Workspace, the Workspace of every tab and folder) and, in test builds, the
+  // test Workspaces. Every id passed the Workspace id check.
+  std::vector<std::string> UsedWorkspaceIds() const;
+
+  // Erases everything a Workspace holds (issue #344, ADR 0006 gap G3): closes
+  // its tabs, drops its records (the Archive's among them), then erases its
+  // partition (cookies, logins, every storage type, caches), its permission
+  // grants and whatever other issues registered with eraser_registry(). `done`
+  // runs after the last of them. Works for the Private Workspace (issue #259),
+  // whose partition is in memory, in the same call.
+  //
+  // This is the only way to remove the data of a Workspace, and only browser
+  // UI calls it: the sidebar's delete flow and the editor's handler. It is not
+  // reachable from a web page, an extension or a command-line switch.
+  void EraseWorkspaceData(const std::string& workspace_id,
+                          base::OnceClosure done);
+  // The hook other issues add to the erase (history, issue #345).
+  aerie_workspaces::WorkspaceEraserRegistry* eraser_registry() {
+    return &eraser_registry_;
+  }
+
 #if BUILDFLAG(AERIE_TEST_WORKSPACES)
   // The switch that turns chrome://workspace-test on. Its value may list ids,
   // separated by commas, that exist from the start: a browser test that
@@ -112,6 +137,9 @@ class TabModelService : public KeyedService {
   std::unique_ptr<TabStripAdapter> adapter_;
   std::unique_ptr<PinnedTabsController> pinned_tabs_;
   std::unique_ptr<AutoFileController> auto_file_;
+  aerie_workspaces::WorkspaceEraserRegistry eraser_registry_;
+  std::unique_ptr<WorkspaceEraseHost> erase_host_;
+  std::unique_ptr<aerie_workspaces::WorkspaceEraser> eraser_;
   // Ends the restore pass (issue #223). Declared after the adapter, so it is
   // destroyed first.
   std::unique_ptr<RestorePass> restore_pass_;
