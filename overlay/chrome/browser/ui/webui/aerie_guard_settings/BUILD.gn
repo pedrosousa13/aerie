@@ -19,6 +19,7 @@ source_set("handler") {
     "//content/public/browser",
   ]
   deps = [
+    "//chrome/app:generated_resources",
     "//chrome/browser/profiles:profile",
     ":list_source",
     "//components/aerie_adblock/browser:catalogue",

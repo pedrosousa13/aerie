@@ -9,7 +9,7 @@ compares the names with the grdp.
 
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -1679,6 +1679,56 @@
+@@ -1679,6 +1679,61 @@
    html_source->AddLocalizedStrings(kLocalizedStrings);
  }
  
@@ -26,6 +26,11 @@ compares the names with the grdp.
 +      {"aerieGuardCustomSummary", IDS_SETTINGS_AERIE_GUARD_CUSTOM_SUMMARY},
 +      {"aerieGuardCustomSummaryOff",
 +       IDS_SETTINGS_AERIE_GUARD_CUSTOM_SUMMARY_OFF},
++      {"aerieGuardCustomSummaryNone",
++       IDS_SETTINGS_AERIE_GUARD_CUSTOM_SUMMARY_NONE},
++      {"aerieGuardCustomSummaryNoneOff",
++       IDS_SETTINGS_AERIE_GUARD_CUSTOM_SUMMARY_NONE_OFF},
++      {"aerieGuardCustomRulesJoin", IDS_SETTINGS_AERIE_GUARD_CUSTOM_RULES_JOIN},
 +      {"aerieGuardCustomIssuesHeading",
 +       IDS_SETTINGS_AERIE_GUARD_CUSTOM_ISSUES_HEADING},
 +      {"aerieGuardCustomIssueLine", IDS_SETTINGS_AERIE_GUARD_CUSTOM_ISSUE_LINE},
@@ -66,7 +71,7 @@ compares the names with the grdp.
  void AddOnStartupStrings(content::WebUIDataSource* html_source) {
    static constexpr webui::LocalizedString kLocalizedStrings[] = {
        {"onStartup", IDS_SETTINGS_ON_STARTUP},
-@@ -4787,6 +4837,7 @@
+@@ -4787,6 +4842,7 @@
    AddA11yStrings(html_source);
    AddAboutStrings(html_source, profile);
    AddAerieGuardStrings(html_source);
