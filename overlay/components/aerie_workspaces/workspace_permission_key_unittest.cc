@@ -82,7 +82,7 @@ TEST(WorkspacePermissionKeyTest, OwnsOnlyTheKeysOfItsOwnWorkspace) {
 
 TEST(WorkspacePermissionKeyTest, OwnsAPatternOfItsOwnKeyOnly) {
   const WorkspacePermissionKey a("ws-a");
-  const std::string host = a.Fold(Origin()).host();
+  const std::string host(a.Fold(Origin()).host());
   EXPECT_TRUE(a.OwnsPattern("[*.]" + host));
   EXPECT_TRUE(a.OwnsPattern("https://[*.]" + host + ":8443"));
   EXPECT_TRUE(a.OwnsPattern(host));
