@@ -20,7 +20,9 @@ namespace aerie_workspaces {
 // The longest Workspace id that names a partition.
 inline constexpr size_t kMaxWorkspaceIdLength = 64;
 
-// A Workspace id is 1 to kMaxWorkspaceIdLength ASCII letters, digits and '-'.
+// A Workspace id is 1 to kMaxWorkspaceIdLength lowercase ASCII letters,
+// digits and '-' (ids are random UUIDs, ADR 0006; Chromium wants a lowercase
+// partition name).
 // The id becomes the partition name, so nothing else may reach it (ADR 0006,
 // issue #343): no '/', no "..", no empty id.
 bool IsValidWorkspaceId(std::string_view id);

@@ -86,6 +86,9 @@ def cmd_build(args: argparse.Namespace) -> int:
         if args.clean:
             raise pipeline.BuildError("--dry-run-layers cannot be combined with --clean")
         return pipeline.show_layer_changes(ctx)
+    if args.release:
+        # A build to ship: no test-only WebUI page (chrome://workspace-test). Read by pipeline.configure.
+        os.environ[pipeline.OFFICIAL_BUILD_ENV] = "1"
     with _locked(ctx, args):
         binary = pipeline.build(ctx, clean=args.clean)
     print(binary)
@@ -355,6 +358,10 @@ def main(argv: list[str] | None = None) -> int:
         "or the official Chromium tarball if Helium's host is unreachable)",
     )
     p_build.add_argument("--clean", action="store_true", help="delete the source tree and the pristine snapshot first and start over (after a Helium bump)")
+    p_build.add_argument("--release", action="store_true",
+                         help="build to ship: the test-only pages (chrome://workspace-test) are compiled out and the "
+                              "build fails if args.gn still has them on (same as env AERIE_OFFICIAL_BUILD=1). "
+                              "Every release build must use it; the default build is for development and Bench")
     p_build.add_argument(
         "--dry-run-layers",
         action="store_true",

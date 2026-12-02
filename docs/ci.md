@@ -186,6 +186,18 @@ and `worktrees/`. It is not inside the build root, because `./aerie` refuses a
 checkout inside its build root and each gate worktree is a checkout. The tree,
 downloads and `build.lock` stay in the build root.
 
+## Release builds and the test pages
+
+`./aerie build` is a development build: it keeps the test-only WebUI page `chrome://workspace-test`
+(GN arg `aerie_test_workspaces = true`), because Bench and the browser tests share one output directory with
+`./aerie test-cpp`, and flipping the arg between the two would rebuild and relink each time. The page also
+answers only when the browser starts with `--aerie-test-workspaces`.
+
+A build that ships must be made with `./aerie build --release` (or `AERIE_OFFICIAL_BUILD=1`). It sets
+`aerie_test_workspaces = false`, which compiles the page and its handler out, and the build fails if
+`args.gn` does not say so. No release pipeline exists yet; the one that does (#130, #132) must call
+`./aerie build --release`. `tests/test_workspace_test_page.py` checks the arg, the flag and this section.
+
 ## The build-tree lock
 
 `<build root>/build.lock` is an exclusive `flock`. `./aerie build`, `./aerie test-cpp`,

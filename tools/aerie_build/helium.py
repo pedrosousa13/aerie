@@ -54,7 +54,9 @@ def gn_args(core_flags: str, platform_flags: str, arch: str, cc_wrapper: str | N
     """args.gn contents, built the way helium-linux/scripts/shared.sh write_gn_args does.
 
     The test page chrome://workspace-test (issue #343) is built unless ``official``: a build for release
-    (``AERIE_OFFICIAL_BUILD=1``) has neither the page nor the code that serves it."""
+    (``./aerie build --release``, env ``AERIE_OFFICIAL_BUILD=1``) has neither the page nor the code that serves it.
+    The development build keeps it on because Bench and the browser tests share one output directory, and
+    flipping the argument between ``./aerie build`` and ``./aerie test-cpp`` would rebuild and relink each time."""
     parts = [core_flags.rstrip("\n"), platform_flags.rstrip("\n")]
     problems = safe_browsing_problems("\n".join(parts))
     if problems:

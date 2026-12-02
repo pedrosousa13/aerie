@@ -40,6 +40,28 @@ class TestPageGateTest(unittest.TestCase):
         self.assertIn("aerie_test_workspaces = false", official.splitlines())
         self.assertIn("aerie_test_workspaces = true", normal.splitlines())
 
+    def test_build_release_turns_the_test_page_off_and_a_plain_build_leaves_it_on(self):
+        import os
+        import tempfile
+        from unittest import mock
+        from aerie_build import cli, pipeline
+        for argv, want in ((["build", "--release"], "1"), (["build"], None)):
+            with tempfile.TemporaryDirectory() as root, \
+                    mock.patch.dict(os.environ, {}, clear=False), \
+                    mock.patch.object(pipeline, "build", return_value=Path("/x/aerie")):
+                os.environ.pop(pipeline.OFFICIAL_BUILD_ENV, None)
+                cli.main([*argv[:1], "--build-root", root, *argv[1:]])
+                self.assertEqual(os.environ.get(pipeline.OFFICIAL_BUILD_ENV), want, argv)
+
+    def test_configure_refuses_a_release_build_that_would_keep_the_page(self):
+        pipe = (ROOT / "tools/aerie_build/pipeline.py").read_text()
+        self.assertIn("a release build must have aerie_test_workspaces = false", pipe)
+
+    def test_the_docs_tell_a_release_to_use_the_release_flag(self):
+        text = (ROOT / "docs/ci.md").read_text()
+        self.assertIn("./aerie build --release", text)
+        self.assertIn("aerie_test_workspaces = false", text)
+
     def test_the_test_page_handlers_log_nothing_about_partitions(self):
         for path in list(PAGE.glob("*.cc")) + list(
                 (ROOT / "overlay/chrome/browser/aerie_tab_model").glob("workspace_hook.cc")) + list(

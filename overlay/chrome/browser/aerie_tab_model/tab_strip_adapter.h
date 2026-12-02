@@ -73,6 +73,9 @@ class TabStripAdapter : public BrowserCollectionObserver,
 
   // The record id of a live tab, or an empty string.
   std::string RecordIdForTab(const tabs::TabInterface* tab) const;
+  // The Workspace of the record of a live tab, or an empty string when the tab
+  // has no record.
+  std::string WorkspaceIdForTab(const tabs::TabInterface* tab) const;
   // The record id to save in the session for `tab`: its id when its record is a
   // Today record, else an empty string.
   std::string SessionRecordIdForTab(const tabs::TabInterface* tab) const;

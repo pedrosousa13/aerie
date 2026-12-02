@@ -17,6 +17,7 @@
 #include "base/test/run_until.h"
 #include "chrome/browser/aerie_tab_model/browser_workspace_tabs.h"
 #include "chrome/browser/aerie_tab_model/restore_pass.h"
+#include "chrome/browser/aerie_tab_model/session_record_id_hook.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
@@ -367,6 +368,55 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
   EXPECT_EQ(PartitionOf(contents), std::nullopt);
   EXPECT_FALSE(
       AerieWorkspacePartition::ConfigFor(incognito->GetProfile(), "ws-a"));
+}
+
+// A popup or app window is not a window with Workspaces: its tabs get no
+// Workspace partition.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
+                       APopupWindowGetsNoWorkspacePartition) {
+  BrowserWindowInterface* popup = CreateBrowserForPopup(profile_);
+  ASSERT_TRUE(popup);
+  ASSERT_EQ(popup->GetType(), BrowserWindowInterface::TYPE_POPUP);
+  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+      popup, embedded_test_server()->GetURL("/title1.html"),
+      WindowOpenDisposition::kCurrentTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  EXPECT_EQ(PartitionOf(popup->GetTabStripModel()->GetActiveWebContents()),
+            std::nullopt);
+  EXPECT_EQ(TabModelService::ForWorkspaceWindow(popup), nullptr);
+}
+
+// Session data from before Workspaces has no saved Workspace: the tab belongs to
+// the active one, never to the default partition. A saved id that differs from
+// the tab's record cannot move it into another Workspace.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
+                       ATabWithNoSavedWorkspaceRestoresInTheActiveOne) {
+  bool blank = true;
+  scoped_refptr<content::SiteInstance> instance = SiteInstanceForRestoredTab(
+      browser(), {}, embedded_test_server()->GetURL("/title1.html"), &blank);
+  ASSERT_TRUE(instance);
+  EXPECT_FALSE(blank);
+  EXPECT_EQ(
+      AerieWorkspacePartition::WorkspaceIdOf(
+          instance->GetSecurityPrincipal().GetStoragePartitionConfig()),
+      service_->active_workspace_id());
+}
+
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
+                       ASavedWorkspaceThatDiffersFromTheRecordDoesNotWin) {
+  const std::string id = OpenIn("ws-a", "/title1.html");
+  ASSERT_FALSE(id.empty());
+  bool blank = true;
+  scoped_refptr<content::SiteInstance> instance = SiteInstanceForRestoredTab(
+      browser(),
+      {{kSessionRecordIdKey, id}, {kSessionWorkspaceIdKey, "ws-b"}},
+      embedded_test_server()->GetURL("/title1.html"), &blank);
+  ASSERT_TRUE(instance);
+  EXPECT_FALSE(blank);
+  EXPECT_EQ(
+      AerieWorkspacePartition::WorkspaceIdOf(
+          instance->GetSecurityPrincipal().GetStoragePartitionConfig()),
+      "ws-a");
 }
 
 // chrome://workspace-test answers with the switch, to a browser that is

@@ -13,13 +13,13 @@
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "components/aerie_workspaces/workspace_partition.h"
-#include "content/public/browser/site_instance.h"
-#include "url/gurl.h"
 #include "components/aerie_tab_model/session_record_id.h"
 #include "components/aerie_tab_model/tab_model.h"
+#include "components/aerie_workspaces/workspace_partition.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
+#include "url/gurl.h"
 
 namespace aerie_tab_model {
 
@@ -96,9 +96,7 @@ std::string WorkspaceIdToSave(content::WebContents* contents) {
   if (!service || !service->adapter() || !tab) {
     return std::string();
   }
-  const TabRecord* record = service->model()->GetTab(
-      service->adapter()->RecordIdForTab(tab));
-  return record ? record->workspace_id : std::string();
+  return service->adapter()->WorkspaceIdForTab(tab);
 }
 
 scoped_refptr<content::SiteInstance> SiteInstanceForRestoredTab(
@@ -107,20 +105,41 @@ scoped_refptr<content::SiteInstance> SiteInstanceForRestoredTab(
     const GURL& url,
     bool* blank) {
   *blank = false;
-  Profile* profile = browser->GetProfile();
-  if (profile->IsOffTheRecord() ||
-      browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
-    return nullptr;
-  }
-  TabModelService* service = TabModelServiceFactory::GetForProfile(profile);
+  TabModelService* service = TabModelService::ForWorkspaceWindow(browser);
   if (!service) {
     return nullptr;
   }
+  Profile* profile = browser->GetProfile();
+  // The Workspace of the tab, in this order:
+  //  1. Its Tab Model record, when the record is known: the record is the
+  //     truth, so a saved id that differs from it cannot move the tab into
+  //     another Workspace.
+  //  2. The id saved with the tab in the session. It is untrusted: it must be
+  //     a Workspace that exists, else the tab comes back blank.
+  //  3. None saved, which is session data from before Workspaces existed (or a
+  //     tab that never had a Workspace): the tab belongs to the active
+  //     Workspace. Today that is the only Workspace, and no tab may be made in
+  //     the default partition.
   std::string workspace = service->active_workspace_id();
-  auto saved = extra_data.find(kSessionWorkspaceIdKey);
-  if (saved != extra_data.end()) {
-    if (service->WorkspaceExists(saved->second)) {
-      workspace = saved->second;
+  std::string saved_workspace;
+  bool has_saved = false;
+  auto record_id = extra_data.find(kSessionRecordIdKey);
+  if (record_id != extra_data.end()) {
+    if (const TabRecord* record = service->model()->GetTab(record_id->second)) {
+      saved_workspace = record->workspace_id;
+      has_saved = true;
+    }
+  }
+  if (!has_saved) {
+    auto saved = extra_data.find(kSessionWorkspaceIdKey);
+    if (saved != extra_data.end()) {
+      saved_workspace = saved->second;
+      has_saved = true;
+    }
+  }
+  if (has_saved) {
+    if (service->WorkspaceExists(saved_workspace)) {
+      workspace = saved_workspace;
     } else {
       *blank = true;
     }

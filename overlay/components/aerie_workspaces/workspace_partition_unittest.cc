@@ -53,6 +53,8 @@ TEST_F(WorkspacePartitionTest, ABadIdMakesNoConfig) {
       "a.b",
       "a b",
       "a_b",
+      "Ab",
+      "AB-1",
       std::string("a\0b", 3),
       "caf\xC3\xA9",
       std::string(kMaxWorkspaceIdLength + 1, 'x'),

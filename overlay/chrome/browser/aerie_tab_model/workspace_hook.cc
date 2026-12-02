@@ -7,7 +7,6 @@
 #include <string>
 
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
-#include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -37,10 +36,9 @@ std::string SourceWorkspace(TabModelService& service,
     tabs::TabInterface* tab =
         tabs::TabInterface::MaybeGetFromContents(params.source_contents);
     if (tab) {
-      const TabRecord* record =
-          service.model()->GetTab(service.adapter()->RecordIdForTab(tab));
-      if (record) {
-        return record->workspace_id;
+      const std::string workspace = service.adapter()->WorkspaceIdForTab(tab);
+      if (!workspace.empty()) {
+        return workspace;
       }
     }
   }
@@ -60,15 +58,12 @@ std::optional<content::StoragePartitionConfig> PartitionForNewTab(
   if (!params.browser) {
     return std::nullopt;
   }
-  Profile* profile = params.browser->GetProfile();
-  if (profile->IsOffTheRecord() ||
-      params.browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
-    return std::nullopt;
-  }
-  TabModelService* service = TabModelServiceFactory::GetForProfile(profile);
+  TabModelService* service =
+      TabModelService::ForWorkspaceWindow(params.browser);
   if (!service) {
     return std::nullopt;
   }
+  Profile* profile = params.browser->GetProfile();
   if (params.storage_partition_config) {
     const std::optional<std::string> asked =
         aerie_workspaces::AerieWorkspacePartition::WorkspaceIdOf(

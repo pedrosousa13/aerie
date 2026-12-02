@@ -611,6 +611,9 @@ def fetch_webui_test_data(ctx: Context, log: Logger, env: dict) -> None:
         raise BuildError(f"webui test data: {exc}") from exc
 
 
+OFFICIAL_BUILD_ENV = "AERIE_OFFICIAL_BUILD"
+
+
 def configure(ctx: Context, log: Logger, env: dict) -> None:
     marker = ctx.tree / fallback.SOURCE_MARKER
     if marker.is_file() and marker.read_text().strip() == "official":
@@ -624,10 +627,12 @@ def configure(ctx: Context, log: Logger, env: dict) -> None:
             (ctx.platform / "flags.linux.gn").read_text(),
             ARCH,
             str(ctx.ccache_bin),
-            official=os.environ.get("AERIE_OFFICIAL_BUILD") == "1",
+            official=os.environ.get(OFFICIAL_BUILD_ENV) == "1",
         )
     except helium.SafeBrowsingEnabled as exc:
         raise BuildError(f"Google Safe Browsing must stay off (the local list is the only check): {exc}") from exc
+    if os.environ.get(OFFICIAL_BUILD_ENV) == "1" and "aerie_test_workspaces = false" not in args.splitlines():
+        raise BuildError("a release build must have aerie_test_workspaces = false")
     (ctx.out_dir / "args.gn").write_text(args)
     log("args.gn:\n" + args)
     run(log, [ctx.tree / "buildtools" / "linux64" / "gn", "gen", "out/Default",

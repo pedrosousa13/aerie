@@ -15,7 +15,7 @@ namespace aerie_workspaces {
 bool IsValidWorkspaceId(std::string_view id) {
   return !id.empty() && id.size() <= kMaxWorkspaceIdLength &&
          std::ranges::all_of(id, [](char c) {
-           return base::IsAsciiAlphaNumeric(c) || c == '-';
+           return base::IsAsciiLower(c) || base::IsAsciiDigit(c) || c == '-';
          });
 }
 

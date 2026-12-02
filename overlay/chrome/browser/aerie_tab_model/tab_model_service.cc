@@ -15,9 +15,11 @@
 #include "base/time/default_tick_clock.h"
 #include "chrome/browser/aerie_tab_model/pinned_tabs_controller.h"
 #include "chrome/browser/aerie_tab_model/restore_pass.h"
+#include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_restore.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "components/aerie_design_tokens/aerie_motion.h"
 #include "components/aerie_tab_model/auto_file_controller.h"
 #include "components/aerie_tab_model/tab_model_prefs.h"
@@ -130,6 +132,20 @@ std::optional<base::TimeDelta> TabModelService::archive_after() const {
 
 std::optional<base::TimeDelta> TabModelService::sleep_after() const {
   return GetSleepAfter(*profile_->GetPrefs());
+}
+
+// static
+TabModelService* TabModelService::ForWorkspaceWindow(
+    BrowserWindowInterface* browser) {
+  if (!browser) {
+    return nullptr;
+  }
+  Profile* profile = browser->GetProfile();
+  if (profile->IsOffTheRecord() ||
+      browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+    return nullptr;
+  }
+  return TabModelServiceFactory::GetForProfile(profile);
 }
 
 std::string TabModelService::active_workspace_id() const {

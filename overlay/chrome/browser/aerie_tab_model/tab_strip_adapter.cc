@@ -409,6 +409,12 @@ bool TabStripAdapter::RecordMatchesWorkspace(
   return !record || record->workspace_id == partition_workspace;
 }
 
+std::string TabStripAdapter::WorkspaceIdForTab(
+    const tabs::TabInterface* tab) const {
+  const TabRecord* record = model_->GetTab(RecordIdForTab(tab));
+  return record ? record->workspace_id : std::string();
+}
+
 void TabStripAdapter::SaveRecordIdSoon(tabs::TabInterface* tab) {
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE, base::BindOnce(&TabStripAdapter::SaveRecordId,
@@ -435,9 +441,8 @@ void TabStripAdapter::SaveRecordId(tabs::TabHandle handle) {
                            SessionRecordIdForTab(tab));
   // The Workspace goes with the record id (issue #343): the partition is lost
   // by Chromium's session format. It comes from the record, not the contents.
-  const TabRecord* record = model_->GetTab(RecordIdForTab(tab));
   service->AddTabExtraData(window_id, tab_id, kSessionWorkspaceIdKey,
-                           record ? record->workspace_id : std::string());
+                           WorkspaceIdForTab(tab));
 }
 
 void TabStripAdapter::TouchActive(tabs::TabInterface* tab) {

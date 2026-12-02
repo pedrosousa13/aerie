@@ -19,6 +19,7 @@
 #include "components/aerie_tab_model/tab_model_persistence.h"
 #include "components/keyed_service/core/keyed_service.h"
 
+class BrowserWindowInterface;
 class Profile;
 
 namespace tabs {
@@ -70,6 +71,10 @@ class TabModelService : public KeyedService {
   //
   // The Workspace that a tab with no source tab opens in. Always a valid id.
   std::string active_workspace_id() const;
+  // The service for a window that has Workspaces, or null: an off-the-record
+  // window, a window that is not a normal browser window (popup, app) and a
+  // profile with no Tab Model have none. Every Workspace hook starts here.
+  static TabModelService* ForWorkspaceWindow(BrowserWindowInterface* browser);
   // The injected "exists" check of WorkspaceTabs and the navigator hook.
   bool WorkspaceExists(std::string_view id) const;
   aerie_workspaces::WorkspaceExistsFn workspace_exists_fn();
