@@ -578,6 +578,15 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
   list->GetViewAccessibility().SetName(
       l10n_util::GetStringUTF16(IDS_AERIE_SIDEBAR_TODAY));
   list_ = scroll_->SetContents(std::move(list));
+  // A long list keeps views for the rows near the viewport only (issue #227).
+  scrolled_subscription_ = scroll_->AddContentsScrolledCallback(
+      base::BindRepeating(&AerieSidebarView::ApplyBand,
+                          base::Unretained(this), /*force=*/false));
+  scroll_->RegisterPostLayoutCallback(base::BindRepeating(
+      [](AerieSidebarView* self, views::ScrollView*) {
+        self->OnTodayScrollLaidOut();
+      },
+      base::Unretained(this)));
   // Right-click on the empty part of a section offers New folder.
   list_->set_context_menu_controller(this);
   pinned_list_->set_context_menu_controller(this);
@@ -1056,6 +1065,14 @@ void AerieSidebarView::ApplyDensity() {
       0, kPinnedMaxVisibleRows * (sizes_.row_height + kPinnedRingRoom) +
              2 * kPinnedRingRoom);
   new_tab_row_->SetPreferredSize(gfx::Size(0, sizes_.row_height));
+  // The spacers of the rows that have no view are as high as those rows were
+  // at the old density.
+  if (list_ && !spacers_.empty()) {
+    OrderRows(list_, rows_);
+    list_->InvalidateLayout();
+  }
+  band_key_ = BandKey();
+  ApplyBand(/*force=*/true);
   UpdateRail(sizes_.icons_only);
   UpdateRailInset();
   InvalidateLayout();
@@ -1194,7 +1211,9 @@ void AerieSidebarView::ApplyPalette() {
   AerieSidebarFocusRing::Get(new_tab_row_)
       ->SetStyle(palette_.accent, palette_.focus_ring_width);
   for (const Row& row : rows_) {
-    row.view->SetPalette(palette_);
+    if (row.view) {
+      row.view->SetPalette(palette_);
+    }
   }
   for (AerieSidebarRowView* row : closing_rows_) {
     row->SetPalette(palette_);
@@ -1522,6 +1541,13 @@ AerieSidebarView::Reconciled AerieSidebarView::ReconcileRows(
     AerieSidebarTodayTree* list,
     bool today) {
   Reconciled result;
+  // A long list of Today makes the views of the rows near the viewport only
+  // (issue #227); every other row is an entry with no view.
+  std::vector<bool> band;
+  if (today) {
+    band = BandFor(wanted);
+  }
+  size_t index = 0;
   // Keep the views of rows that stay, drop the others, add the new ones.
   std::map<std::string, Row> existing;
   for (size_t i = 0; i < current.size(); ++i) {
@@ -1534,13 +1560,26 @@ AerieSidebarView::Reconciled AerieSidebarView::ReconcileRows(
     existing[row.tab_id] = row;
   }
   for (const aerie_tab_model::TreeRow& entry : wanted) {
+    const bool in_band = !today || band[index];
+    ++index;
     auto it = existing.find(entry.id);
     if (it != existing.end()) {
       Row row = it->second;
       row.item_count = entry.item_count;
-      row.view->SetLevel(entry.level);
+      if (row.view) {
+        row.view->SetLevel(entry.level);
+      } else if (in_band) {
+        // A row that comes into the band: a view, and no motion.
+        row.view = MakeRow(entry, list, today);
+        row.view->SetLevel(entry.level);
+      }
       result.next.push_back(row);
       existing.erase(it);
+      continue;
+    }
+    if (!in_band) {
+      result.next.push_back(
+          {entry.id, nullptr, entry.is_folder, entry.item_count});
       continue;
     }
     AerieSidebarRowView* view = MakeRow(entry, list, today);
@@ -1559,6 +1598,40 @@ AerieSidebarView::Reconciled AerieSidebarView::ReconcileRows(
 
 void AerieSidebarView::OrderRows(AerieSidebarTodayTree* list,
                                  const std::vector<Row>& rows) {
+  // What takes a place in the list, in order: the view of a row, or one spacer
+  // for a run of rows that have no view (issue #227). The spacer is as high as
+  // the run, rows and the room between them: `list` spaces its children by
+  // `kFocusRingRoom`.
+  std::vector<views::View*> slots;
+  if (list == list_) {
+    for (const Spacer& spacer : spacers_) {
+      list->RemoveChildViewT(spacer.view.get());
+    }
+    spacers_.clear();
+  }
+  for (size_t i = 0; i < rows.size();) {
+    if (rows[i].view) {
+      slots.push_back(rows[i].view);
+      ++i;
+      continue;
+    }
+    CHECK(list == list_);
+    size_t end = i;
+    while (end < rows.size() && !rows[end].view) {
+      ++end;
+    }
+    const size_t count = end - i;
+    const int height =
+        static_cast<int>(count) * sizes_.row_height +
+        static_cast<int>(count - 1) * aerie_sidebar::kFocusRingRoom;
+    auto spacer = std::make_unique<views::View>();
+    spacer->SetPreferredSize(gfx::Size(1, height));
+    spacer->GetViewAccessibility().SetIsIgnored(true);
+    views::View* added = list->AddChildView(std::move(spacer));
+    spacers_.push_back({added, i, count});
+    slots.push_back(added);
+    i = end;
+  }
   // The live rows in order; a row that still closes or collapses keeps its
   // place.
   std::vector<views::View*> order;
@@ -1570,7 +1643,10 @@ void AerieSidebarView::OrderRows(AerieSidebarTodayTree* list,
         std::find(closing_rows_.begin(), closing_rows_.end(), child) !=
             closing_rows_.end() ||
         folders_.IsCollapsingView(child);
-    order.push_back(keeps_place ? child : rows[next_live++].view.get());
+    if (!keeps_place) {
+      CHECK_LT(next_live, slots.size());
+    }
+    order.push_back(keeps_place ? child : slots[next_live++]);
   }
   for (size_t i = 0; i < order.size(); ++i) {
     list->ReorderChildView(order[i], i);
@@ -1588,6 +1664,10 @@ void AerieSidebarView::SyncRows(
   // place (HandleListKey: the same index, or the new last row).
   int refocus_index = -1;
   for (Row& row : result.gone) {
+    // A row that had no view leaves nothing behind (issue #227).
+    if (!row.view) {
+      continue;
+    }
     if (folders_.KeepAsCollapsing(row)) {
       continue;
     }
@@ -1636,10 +1716,14 @@ void AerieSidebarView::SyncRows(
   if (refocus_index >= 0) {
     refocus_after_close_id_.clear();
   }
+  today_places_ = PlacesOf(wanted);
   OrderRows(list_, rows_);
+  ApplyPlaces(rows_, today_places_);
   UpdateRows();
   UpdateTabStop();
   list_->InvalidateLayout();
+  // The rows that left the band lose their views, once no motion runs.
+  ApplyBand(/*force=*/true);
 
   if (refocus_index >= 0 && !rows_.empty()) {
     FocusRow(std::min(refocus_index, static_cast<int>(rows_.size()) - 1));
@@ -1649,6 +1733,203 @@ void AerieSidebarView::SyncRows(
       view->PlayOpen(prefs);
     }
   }
+}
+
+std::vector<AerieSidebarView::SiblingPlace> AerieSidebarView::PlacesOf(
+    const std::vector<aerie_tab_model::TreeRow>& tree) {
+  // The place of a row among the rows that share its folder: what a screen
+  // reader says as "3 of 300", and what it needs for rows that do not exist.
+  std::map<std::string, int> sizes;
+  std::vector<SiblingPlace> places;
+  places.reserve(tree.size());
+  for (const aerie_tab_model::TreeRow& row : tree) {
+    places.push_back({++sizes[row.parent], 0});
+  }
+  for (size_t i = 0; i < tree.size(); ++i) {
+    places[i].set_size = sizes[tree[i].parent];
+  }
+  return places;
+}
+
+void AerieSidebarView::ApplyPlace(AerieSidebarRowView* view,
+                                  const SiblingPlace& place) {
+  views::ViewAccessibility& ax = view->GetViewAccessibility();
+  ax.SetPosInSet(place.position);
+  ax.SetSetSize(place.set_size);
+}
+
+void AerieSidebarView::ApplyPlaces(const std::vector<Row>& rows,
+                                   const std::vector<SiblingPlace>& places) {
+  if (rows.size() != places.size()) {
+    return;
+  }
+  for (size_t i = 0; i < rows.size(); ++i) {
+    if (rows[i].view) {
+      ApplyPlace(rows[i].view, places[i]);
+    }
+  }
+}
+
+bool AerieSidebarView::FocusIsIn(const views::View* view) const {
+  const views::FocusManager* focus = view ? view->GetFocusManager() : nullptr;
+  const views::View* focused = focus ? focus->GetFocusedView() : nullptr;
+  return focused && view->Contains(focused);
+}
+
+std::vector<bool> AerieSidebarView::BandFor(
+    const std::vector<aerie_tab_model::TreeRow>& wanted) const {
+  std::vector<bool> band(wanted.size(), true);
+  if (wanted.size() <= kVirtualiseRowsAbove || !scroll_ || !list_) {
+    return band;
+  }
+  constexpr int kUnsizedViewportRows = 20;
+  const int pitch = sizes_.row_height + aerie_sidebar::kFocusRingRoom;
+  const int viewport = scroll_->height() > 0
+                           ? scroll_->height()
+                           : kUnsizedViewportRows * pitch;
+  const int scrolled = std::max(0, -list_->y());
+  const int first =
+      std::max(0, (scrolled - aerie_sidebar::kFocusRingRoom) / pitch);
+  const int last = std::max(
+      first, (scrolled + viewport - aerie_sidebar::kFocusRingRoom) / pitch);
+  // The band moves in quarter-screen steps and keeps a step on each side, so
+  // that a scroll of a few rows changes nothing.
+  const int step = std::max(2, ((viewport + pitch - 1) / pitch) / 4);
+  const int begin = std::max(0, (first / step) * step - step);
+  const int end = (last / step) * step + 2 * step;
+  std::fill(band.begin(), band.end(), false);
+  for (int i = begin; i <= end && i < static_cast<int>(band.size()); ++i) {
+    band[i] = true;
+  }
+  // A row that the keyboard, the open tab, a rename or a drag still needs keeps
+  // its view wherever it is.
+  std::set<std::string> keep;
+  if (const std::string active = ActiveRecordId(); !active.empty()) {
+    keep.insert(active);
+  }
+  if (drag_controller_ && drag_controller_->active()) {
+    keep.insert(drag_controller_->dragged_id());
+  }
+  if (folder_sheet_) {
+    keep.insert(folder_sheet_->folder_id());  // The sheet's anchor.
+  }
+  for (const Row& row : rows_) {
+    if (row.view &&
+        (FocusIsIn(row.view) || row.view->is_tab_stop() ||
+         row.view->renaming() || row.view->height_animating() ||
+         row.view->is_closing())) {
+      keep.insert(row.tab_id);
+    }
+  }
+  for (size_t i = 0; i < wanted.size(); ++i) {
+    if (keep.count(wanted[i].id)) {
+      band[i] = true;
+    }
+  }
+  return band;
+}
+
+void AerieSidebarView::FillNewRow(Row* row, size_t index) {
+  const aerie_tab_model::TreeRow& entry = today_tree_rows_[index];
+  AerieSidebarRowView* view = MakeRow(entry, list_, /*today=*/true);
+  view->SetLevel(entry.level);
+  row->view = view;
+  UpdateRow(*row);
+  view->SetMultiSelected(selection_.IsSelected(row->tab_id));
+  if (index < today_places_.size()) {
+    ApplyPlace(view, today_places_[index]);
+  }
+}
+
+AerieSidebarRowView* AerieSidebarView::MaterialiseRow(size_t index) {
+  Row& row = rows_[index];
+  if (row.view) {
+    return row.view;
+  }
+  {
+    const std::map<std::string, tabs::TabInterface*> lookup = BuildTabLookup();
+    base::AutoReset<raw_ptr<const std::map<std::string, tabs::TabInterface*>>>
+        use_lookup(&tab_lookup_, &lookup);
+    FillNewRow(&row, index);
+  }
+  OrderRows(list_, rows_);
+  // The row has its place now, for the scroll that follows.
+  list_->DeprecatedLayoutImmediately();
+  return row.view;
+}
+
+void AerieSidebarView::ApplyBand(bool force) {
+  if (!list_ || !scroll_ || applying_band_ ||
+      rows_.size() != today_tree_rows_.size()) {
+    return;
+  }
+  const BandKey key{std::max(0, -list_->y()), scroll_->height(),
+                    sizes_.row_height, rows_.size()};
+  if (!force && key == band_key_) {
+    return;
+  }
+  band_key_ = key;
+  if (rows_.size() <= kVirtualiseRowsAbove && spacers_.empty()) {
+    return;
+  }
+  base::AutoReset<bool> applying(&applying_band_, true);
+  const std::vector<bool> band = BandFor(today_tree_rows_);
+  // The views go only when nothing moves: a motion holds the rows it plays.
+  const bool may_drop = !(folders_.group() && folders_.group()->running()) &&
+                        folders_.collapsing_row_count() == 0u;
+  std::vector<size_t> to_make;
+  bool changed = false;
+  for (size_t i = 0; i < rows_.size(); ++i) {
+    Row& row = rows_[i];
+    if (band[i] && !row.view) {
+      to_make.push_back(i);
+    } else if (!band[i] && row.view && may_drop &&
+               !row.view->height_animating() && !row.view->is_closing()) {
+      list_->RemoveChildViewT(row.view.get());
+      row.view = nullptr;
+      changed = true;
+    }
+  }
+  if (!to_make.empty()) {
+    const std::map<std::string, tabs::TabInterface*> lookup = BuildTabLookup();
+    base::AutoReset<raw_ptr<const std::map<std::string, tabs::TabInterface*>>>
+        use_lookup(&tab_lookup_, &lookup);
+    for (size_t i : to_make) {
+      FillNewRow(&rows_[i], i);
+    }
+    changed = true;
+  }
+  if (!changed) {
+    return;
+  }
+  OrderRows(list_, rows_);
+  UpdateTabStop();
+  list_->InvalidateLayout();
+}
+
+void AerieSidebarView::OnTodayScrollLaidOut() {
+  ApplyBand(/*force=*/false);
+}
+
+gfx::Rect AerieSidebarView::TodayRowRect(size_t index) const {
+  if (index >= rows_.size()) {
+    return gfx::Rect();
+  }
+  if (const AerieSidebarRowView* view = rows_[index].view) {
+    return views::View::ConvertRectToTarget(list_, this, view->bounds());
+  }
+  for (const Spacer& spacer : spacers_) {
+    if (index >= spacer.first && index < spacer.first + spacer.count) {
+      const int pitch = sizes_.row_height + aerie_sidebar::kFocusRingRoom;
+      const gfx::Rect bounds = spacer.view->bounds();
+      return views::View::ConvertRectToTarget(
+          list_, this,
+          gfx::Rect(bounds.x(),
+                    bounds.y() + static_cast<int>(index - spacer.first) * pitch,
+                    bounds.width(), sizes_.row_height));
+    }
+  }
+  return gfx::Rect();
 }
 
 void AerieSidebarView::SyncAll(bool allow_flip) {
@@ -1706,7 +1987,9 @@ std::map<std::string, gfx::Point> AerieSidebarView::CapturePositions() const {
     record(row.tab_id, row.view);
   }
   for (const Row& row : rows_) {
-    record(row.tab_id, row.view);
+    if (row.view) {
+      record(row.tab_id, row.view);
+    }
   }
   return positions;
 }
@@ -1728,7 +2011,7 @@ void AerieSidebarView::PlayFlip(const std::map<std::string, gfx::Point>& before,
   auto play_rows = [&](const std::vector<Row>& rows) {
     for (const Row& row : rows) {
       gfx::Vector2d delta;
-      if (!delta_of(row.tab_id, row.view, &delta)) {
+      if (!row.view || !delta_of(row.tab_id, row.view, &delta)) {
         continue;
       }
       if (row.tab_id == moved_id) {
@@ -1863,6 +2146,7 @@ void AerieSidebarView::SyncPinned(
   pinned_rows_ = std::move(result.next);
   pinned_tree_rows_ = wanted;
   OrderRows(pinned_list_, pinned_rows_);
+  ApplyPlaces(pinned_rows_, PlacesOf(wanted));
   pinned_scroll_->SetVisible(
       !pinned_rows_.empty() ||
       folders_.HasCollapsingRowIn(pinned_list_));
@@ -2162,7 +2446,7 @@ AerieSidebarRowView* AerieSidebarView::closing_row_at(size_t index) const {
 
 AerieSidebarRowView* AerieSidebarView::tab_stop_row() const {
   for (const Row& row : rows_) {
-    if (row.view->is_tab_stop()) {
+    if (row.view && row.view->is_tab_stop()) {
       return row.view;
     }
   }
@@ -2219,24 +2503,33 @@ void AerieSidebarView::UpdateTabStop() {
   // selected row, so that Tab enters the list at the open tab; else the first.
   AerieSidebarRowView* stop = nullptr;
   for (const Row& row : rows_) {
-    if (row.view->HasFocus()) {
+    if (row.view && row.view->HasFocus()) {
       stop = row.view;
       break;
     }
   }
   if (!stop) {
     for (const Row& row : rows_) {
-      if (row.view->selected()) {
+      if (row.view && row.view->selected()) {
         stop = row.view;
         break;
       }
     }
   }
-  if (!stop && !rows_.empty()) {
-    stop = rows_.front().view;
+  if (!stop) {
+    // The first row that has a view (the first row, unless the list is long
+    // and scrolled).
+    for (const Row& row : rows_) {
+      if (row.view) {
+        stop = row.view;
+        break;
+      }
+    }
   }
   for (const Row& row : rows_) {
-    row.view->SetTabStop(row.view == stop);
+    if (row.view) {
+      row.view->SetTabStop(row.view == stop);
+    }
   }
 }
 
@@ -2244,11 +2537,15 @@ void AerieSidebarView::FocusRow(int index) {
   if (index < 0 || index >= static_cast<int>(rows_.size())) {
     return;
   }
-  AerieSidebarRowView* target = rows_[index].view;
+  // A row that has no view yet (issue #227) gets it now, and its place in the
+  // layout, so that it can be scrolled to.
+  AerieSidebarRowView* target = MaterialiseRow(index);
   // Roving: only the row that is the stop can be focused by RequestFocus, so
   // the stop moves first.
   for (const Row& row : rows_) {
-    row.view->SetTabStop(row.view == target);
+    if (row.view) {
+      row.view->SetTabStop(row.view == target);
+    }
   }
   target->RequestFocus();
   target->ScrollViewToVisible();
@@ -2260,7 +2557,7 @@ void AerieSidebarView::FocusTabStop() {
   }
   UpdateTabStop();
   for (size_t i = 0; i < rows_.size(); ++i) {
-    if (rows_[i].view->is_tab_stop()) {
+    if (rows_[i].view && rows_[i].view->is_tab_stop()) {
       FocusRow(static_cast<int>(i));
       return;
     }
@@ -2376,6 +2673,10 @@ void AerieSidebarView::UpdateFolderRow(const Row& row) {
 }
 
 void AerieSidebarView::UpdateRow(const Row& row) {
+  // A row with no view (issue #227) is read when it gets one.
+  if (!row.view) {
+    return;
+  }
   if (row.is_folder) {
     UpdateFolderRow(row);
     return;
@@ -2490,7 +2791,7 @@ void AerieSidebarView::UpdateKeptMarks(
   // Every row of the tab: its own, and the rows it has inside smart folders.
   for (const std::vector<Row>* rows : {&rows_, &pinned_rows_}) {
     for (const Row& row : *rows) {
-      if (!row.is_folder && RealTabId(row.tab_id) == record.id) {
+      if (row.view && !row.is_folder && RealTabId(row.tab_id) == record.id) {
         row.view->SetKeptLoaded(record.keep_loaded);
       }
     }
@@ -2517,7 +2818,7 @@ void AerieSidebarView::OnTabChanged(const aerie_tab_model::TabRecord& record) {
     for (const Row& row : *rows) {
       std::optional<aerie_tab_model::SmartRowRef> ref =
           aerie_tab_model::ParseSmartRowId(row.tab_id);
-      if (ref && ref->tab_id == record.id) {
+      if (row.view && ref && ref->tab_id == record.id) {
         row.view->SetSleeping(record.sleeping,
                               browser_->GetProfile()->GetPrefs());
       }
@@ -2552,6 +2853,11 @@ void AerieSidebarView::OnTabChanged(const aerie_tab_model::TabRecord& record) {
   for (const Row& row : rows_) {
     if (row.tab_id != record.id) {
       continue;
+    }
+    if (!row.view) {
+      // No view yet (issue #227): it reads the record when it is made, and the
+      // summary counts records.
+      break;
     }
     if (tabs::TabInterface* tab = FindTab(record.id)) {
       UpdateRowTitle(row, tab, &record);
@@ -2682,6 +2988,19 @@ AerieSidebarRowView* AerieSidebarView::RowForId(const std::string& id) const {
   return (place->today ? rows_ : pinned_rows_)[place->index].view;
 }
 
+AerieSidebarRowView* AerieSidebarView::EnsureRowForId(const std::string& id) {
+  const std::optional<RowPlace> place = FindRow(id);
+  if (!place) {
+    return nullptr;
+  }
+  AerieSidebarRowView* row = place->today ? MaterialiseRow(place->index)
+                                          : pinned_rows_[place->index].view.get();
+  if (row) {
+    row->ScrollViewToVisible();
+  }
+  return row;
+}
+
 AerieSidebarFolderRowView* AerieSidebarView::FolderRowForId(
     const std::string& id) const {
   return AerieSidebarFolderRowView::From(RowForId(id));
@@ -2720,7 +3039,8 @@ void AerieSidebarView::SetFolderExpanded(const std::string& folder_id,
   if (!expanded) {
     for (const std::vector<Row>* rows : {&rows_, &pinned_rows_}) {
       for (const Row& row : *rows) {
-        if (row.view->HasFocus() && IsInsideFolder(folder_id, row.tab_id)) {
+        if (row.view && FocusIsIn(row.view) &&
+            IsInsideFolder(folder_id, row.tab_id)) {
           refocus_folder_id_ = folder_id;
         }
       }
@@ -3196,7 +3516,7 @@ bool AerieSidebarView::StartRename(const std::string& tab_id) {
   if (const aerie_tab_model::FolderRecord* folder =
           model_ ? model_->GetFolder(tab_id) : nullptr) {
     // A folder row renames in place with the field of a tab row.
-    if (AerieSidebarRowView* row = RowForId(tab_id)) {
+    if (AerieSidebarRowView* row = EnsureRowForId(tab_id)) {
       row->BeginRename(base::UTF8ToUTF16(folder->name),
                        browser_->GetProfile()->GetPrefs());
       return row->renaming();
@@ -3218,7 +3538,7 @@ bool AerieSidebarView::StartRename(const std::string& tab_id) {
       shown_title.source == aerie_tab_model::TitleSource::kManual
           ? shown_title.text
           : tab->GetTitle();
-  if (AerieSidebarRowView* row = RowForId(tab_id)) {
+  if (AerieSidebarRowView* row = EnsureRowForId(tab_id)) {
     row->BeginRename(initial, prefs);
     return row->renaming();
   }
@@ -3541,7 +3861,7 @@ void AerieSidebarView::OpenFolderSheet(const std::string& folder_id) {
       return;
     }
   }
-  AerieSidebarRowView* row = RowForId(folder_id);
+  AerieSidebarRowView* row = EnsureRowForId(folder_id);
   if (!row) {
     return;
   }
@@ -3807,7 +4127,9 @@ void AerieSidebarView::ApplySelection() {
   }
   for (const std::vector<Row>* list : {&pinned_rows_, &rows_}) {
     for (const Row& row : *list) {
-      row.view->SetMultiSelected(selection_.IsSelected(row.tab_id));
+      if (row.view) {
+        row.view->SetMultiSelected(selection_.IsSelected(row.tab_id));
+      }
     }
   }
   if (selection_.size() < 2) {

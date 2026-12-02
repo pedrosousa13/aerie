@@ -10,8 +10,10 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -481,8 +483,47 @@ class AerieSidebarView : public views::View,
                            const std::vector<aerie_tab_model::TreeRow>& wanted,
                            AerieSidebarTodayTree* list,
                            bool today);
-  // Puts the live rows of `list` in the order of `rows`.
+  // Puts the live rows of `list` in the order of `rows`. In Today, a run of
+  // rows that have no view is one spacer of the height of the run.
   void OrderRows(AerieSidebarTodayTree* list, const std::vector<Row>& rows);
+  // Row views of a long Today list (issue #227). Only the rows near the
+  // viewport have a view; far rows are height-only spacers, the band moves in
+  // quarter-screen steps as the list scrolls, and a row that has keyboard focus,
+  // the Tab stop, the open tab, a rename or a drag keeps its view.
+  //
+  // For each row of `wanted`: whether it has a view.
+  std::vector<bool> BandFor(
+      const std::vector<aerie_tab_model::TreeRow>& wanted) const;
+  // Makes the views that came into the band and drops those that left it.
+  // `force` runs it even when the viewport and the rows are as they were.
+  void ApplyBand(bool force = false);
+  // Gives row `index` of Today a view now (Tab stop, keyboard focus).
+  AerieSidebarRowView* MaterialiseRow(size_t index);
+  // The view of a new row of Today, filled like the rows of a sync.
+  void FillNewRow(Row* row, size_t index);
+  // Where row `index` of Today is, or would be, in this view's coordinates.
+  gfx::Rect TodayRowRect(size_t index) const;
+  // The place of each row among its siblings, for a screen reader: position
+  // and size of its set, by row.
+  struct SiblingPlace {
+    int position = 0;
+    int set_size = 0;
+  };
+  static std::vector<SiblingPlace> PlacesOf(
+      const std::vector<aerie_tab_model::TreeRow>& tree);
+  static void ApplyPlace(AerieSidebarRowView* view, const SiblingPlace& place);
+  static void ApplyPlaces(const std::vector<Row>& rows,
+                          const std::vector<SiblingPlace>& places);
+  // True when keyboard focus is on `view` or on a view inside it (a button of
+  // the row, its rename field).
+  bool FocusIsIn(const views::View* view) const;
+  // The view of the row `id` of either tree, made first when it is a row of a
+  // long Today list that has none, and scrolled into view. For every action
+  // that needs the row on screen (rename, the folder sheet).
+  AerieSidebarRowView* EnsureRowForId(const std::string& id);
+  void OnTodayScrollLaidOut();
+  // Above this many rows, the Today list keeps views for the band only.
+  static constexpr size_t kVirtualiseRowsAbove = 100;
   // The row of a tab or a folder in either tree: its tree and index.
   struct RowPlace {
     bool today = false;
@@ -770,6 +811,27 @@ class AerieSidebarView : public views::View,
   raw_ptr<AerieSidebarTodayTree> list_ = nullptr;
   raw_ptr<views::ScrollView> scroll_ = nullptr;
   std::vector<Row> rows_;
+  // The spacers of the rows of Today that have no view, and the first row and
+  // the count of the run each one stands for.
+  struct Spacer {
+    raw_ptr<views::View> view;
+    size_t first = 0;
+    size_t count = 0;
+  };
+  std::vector<Spacer> spacers_;
+  // The place of each row of Today among its siblings: (position, set size).
+  std::vector<SiblingPlace> today_places_;
+  // What the band was made for, to skip the work when nothing moved.
+  struct BandKey {
+    int top = -1;
+    int height = -1;
+    int row_height = -1;
+    size_t rows = 0;
+    bool operator==(const BandKey&) const = default;
+  };
+  BandKey band_key_;
+  bool applying_band_ = false;
+  base::CallbackListSubscription scrolled_subscription_;
   // The Favorites grid and the Pinned list (issue #180).
   raw_ptr<AerieSidebarFavoritesGrid> favorites_grid_ = nullptr;
   std::u16string last_announcement_;

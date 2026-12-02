@@ -71,7 +71,8 @@ bool AerieSidebarDragHost::CanBeginDrag() {
   }
   for (const auto* rows : {&view_->rows_, &view_->pinned_rows_}) {
     for (const AerieSidebarView::Row& row : *rows) {
-      if (row.view->height_animating() || row.view->is_closing()) {
+      if (row.view &&
+          (row.view->height_animating() || row.view->is_closing())) {
         return false;
       }
     }
@@ -88,7 +89,10 @@ AerieSidebarDragController::MeasuredLayout AerieSidebarDragHost::Measure() {
       return;
     }
     for (size_t i = 0; i < rows.size(); ++i) {
-      out->push_back({tree[i], RectIn(view_, rows[i].view)});
+      // A row of a long Today list that has no view is a place in a spacer
+      // (issue #227): a drop on it still has a target.
+      out->push_back({tree[i], rows[i].view ? RectIn(view_, rows[i].view)
+                                            : view_->TodayRowRect(i)});
     }
   };
   if (view_->scroll_->GetVisible()) {
