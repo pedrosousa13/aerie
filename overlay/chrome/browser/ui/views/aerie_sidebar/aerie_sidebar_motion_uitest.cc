@@ -19,8 +19,8 @@
 #include <vector>
 
 #include "base/run_loop.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/scoped_observation.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/run_until.h"
 #include "base/time/time.h"
@@ -65,6 +65,7 @@
 #include "ui/compositor/test/layer_animator_test_controller.h"
 #include "ui/events/event.h"
 #include "ui/gfx/animation/animation_test_api.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/gfx/geometry/point_conversions.h"
 #include "ui/views/view.h"
 #include "ui/views/view_observer.h"
@@ -582,6 +583,49 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarMotionUiTest, ThePageIsUnderTheCardAfterHideA
   settle("hidden");
   slide("showing");
   settle("shown again");
+}
+
+// The card gives up its layer when its animation ends, whatever the length of
+// the slide: at four times the duration (a slow machine, a janky frame) the
+// layer is still there where a fixed timer would have fired, and it is gone
+// after the end with the page exactly under the card.
+IN_PROC_BROWSER_TEST_F(AerieSidebarMotionUiTest, ASlowSlideKeepsTheCardLayerUntilItEndsAndThenTheNativePageIsExact) {
+  ForceReducedMotion(false);
+  ASSERT_TRUE(base::test::RunUntil([&] { return region()->width() > 0; }));
+  gfx::ScopedAnimationDurationScaleMode slow(
+      gfx::ScopedAnimationDurationScaleMode::SLOW_DURATION);
+  views::Widget* widget = browser_view()->GetWidget();
+  content::WebContents* contents = browser()->tab_strip_model()->GetActiveWebContents();
+  auto page_is_exact = [&](const char* when) {
+    gfx::Point expected =
+        browser_view()->multi_contents_view()->GetActiveContentsView()->GetBoundsInScreen().origin();
+    expected -= widget->GetWindowBoundsInScreen().OffsetFromOrigin();
+    EXPECT_EQ(PageLayerOrigin(contents, widget), expected) << when;
+  };
+  // A hide, then a show: both slide for about 800 ms and 1120 ms. The hide of
+  // the column leaves the layout at its unscaled duration, which does not
+  // matter to the card.
+  for (const char* when : {"hide", "show"}) {
+    chrome::ExecuteCommand(browser(), IDC_CTRL_S_SHORTCUT);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return card()->layer() && card()->layer()->GetAnimator()->is_animating();
+    })) << when;
+    // Well past the 250 ms of the old release timer: still sliding, still on
+    // its own layer.
+    const base::TimeTicks past_the_old_timer = base::TimeTicks::Now() + base::Milliseconds(450);
+    base::test::RunUntil([&] { return base::TimeTicks::Now() >= past_the_old_timer; });
+    ASSERT_TRUE(card()->layer()) << when;
+    EXPECT_TRUE(card()->layer()->GetAnimator()->is_animating()) << when;
+    // It ends by itself, and lets go of the layer.
+    ASSERT_TRUE(base::test::RunUntil([&] { return !card()->layer(); })) << when;
+    // The page's final layout runs in the next layout pass.
+    const base::TimeTicks settled = base::TimeTicks::Now() + base::Milliseconds(200);
+    base::test::RunUntil([&] { return base::TimeTicks::Now() >= settled; });
+    page_is_exact(when);
+    if (std::string(when) == "hide") {
+      ASSERT_TRUE(base::test::RunUntil([&] { return region()->aerie_sidebar_hidden(); }));
+    }
+  }
 }
 
 IN_PROC_BROWSER_TEST_P(AerieSidebarReducedMotionUiTest, ReducedMotionFadesTheColumnAndTheCardSnaps) {
