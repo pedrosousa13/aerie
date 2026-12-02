@@ -1,0 +1,22 @@
+Aerie-Purpose: Keep the Workspace of a closed tab in its tab restore entry, so Reopen closed tab opens it in the same Workspace.
+Aerie-Upstream-Area: chrome/browser/ui (browser_live_tab_context.cc)
+Aerie-Kind: hook
+
+Issue #343 (ADR 0006, constraint 4, gap G4). BrowserLiveTabContext::GetExtraDataForTab already keeps the Tab
+Model record id of a closed tab (patches/sidebar/0041). It now keeps aerie.tab_workspace_id too: the
+Workspace id of the tab's record (aerie_tab_model::WorkspaceIdToSave, overlay, session_record_id_hook.h).
+
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -226,6 +226,11 @@
+   if (!aerie_record_id.empty()) {
+     extra_data[aerie_tab_model::kSessionRecordIdKey] = aerie_record_id;
+   }
++  const std::string aerie_workspace_id = aerie_tab_model::WorkspaceIdToSave(
++      tab_strip_model_->GetWebContentsAt(index));
++  if (!aerie_workspace_id.empty()) {
++    extra_data[aerie_tab_model::kSessionWorkspaceIdKey] = aerie_workspace_id;
++  }
+ 
+   return extra_data;
+ }

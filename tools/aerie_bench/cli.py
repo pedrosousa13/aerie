@@ -65,7 +65,7 @@ def add_arguments(p: argparse.ArgumentParser, *, binary_required: bool) -> None:
                         "then exit. Review the diff of the lock and commit it")
     p.add_argument("--workspaces-enforce", action="store_true",
                    help="workspace_isolation: judge every probe for real. Without it the probes listed in "
-                        "EXPECTED_TO_FAIL (all of them until Workspaces ship) may fail and the check reports xfail")
+                        "EXPECTED_TO_FAIL (the probes of #344 and #345 until they ship) may fail and the check reports xfail")
     p.add_argument("--baseline", metavar="PATH",
                    help="also run zero_traffic on this browser (an unmodified Helium build, or any browser "
                         "that talks to Google) and require it to FAIL; if it passes the check is vacuous")

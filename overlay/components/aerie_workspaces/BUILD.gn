@@ -1,0 +1,51 @@
+# Copyright 2026 The Aerie Authors
+# You can use, redistribute, and/or modify this source code under
+# the terms of the GPL-3.0 license that can be found in the LICENSE file.
+
+import("//testing/test.gni")
+
+# The Workspace storage partition and the Tab Model API of Workspaces (issue
+# #343, ADR 0006): which ids may name a partition, the partition config of a
+# Workspace, and opening and moving tabs between Workspaces. The browser side
+# (WebContents, tab strips, the navigator) is in //chrome/browser/aerie_tab_model
+# and //chrome/browser/aerie_workspaces.
+source_set("aerie_workspaces") {
+  sources = [
+    "workspace_partition.cc",
+    "workspace_partition.h",
+    "workspace_tabs.cc",
+    "workspace_tabs.h",
+  ]
+  public_deps = [
+    "//base",
+    "//components/aerie_tab_model",
+    "//content/public/browser",
+    "//url",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [
+    "workspace_partition_unittest.cc",
+    "workspace_tabs_unittest.cc",
+  ]
+  deps = [
+    ":aerie_workspaces",
+    "//base",
+    "//base/test:test_support",
+    "//content/public/browser",
+    "//content/test:test_support",
+    "//testing/gtest",
+    "//url",
+  ]
+}
+
+# Needs a content environment (a BrowserContext), so it runs headless like
+# aerie_adblock_content_unittests.
+test("aerie_workspaces_unittests") {
+  deps = [
+    ":unit_tests",
+    "//components/test:run_all_unittests",
+  ]
+}

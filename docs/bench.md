@@ -963,13 +963,19 @@ see `tools/aerie_bench/workspace_driver.py` for the JavaScript calls M5's page h
 A test reads the ADR and fails if a row that says "split" has neither a probe nor an entry in `WAIVED_ROWS` (empty today).
 
 **Known gaps.** No split row of the ADR is left without a probe, so `WAIVED_ROWS` is empty.
-The `dns` and `client_cert` probes use the driver calls `resolve`, `dnsCache`, `setClientCertChoice` and
-`clientCertChoice`, which the train 8 test page does not have yet.
+Since issue #343 the test page `chrome://workspace-test` exists in test builds, and `two_logins`, `cookies`,
+`dom_storage`, `noopener`, `renderer_process`, `tab_move` and `external_link` are no longer in `EXPECTED_TO_FAIL`.
+So are `cache_storage`, `http_cache`, `code_cache`, `service_workers`, `hsts`, `sockets`, `http_auth` and
+`fingerprint`: the first run of the real browser showed they pass with the partition alone, and an xpass fails the run.
+The page cannot yet read the host cache or the client certificate choice of a partition, so `dnsCache`,
+`setClientCertChoice` and `clientCertChoice` reject with "not available yet" and `dns` and `client_cert` stay
+expected to fail. `omnibox`, `history` and `setPermission` read or write the whole profile, so `history` and
+`permissions` stay expected to fail until their own issues (#344, #345) split them by Workspace.
 
 The `sockets` probe reads the NetLog's source dependencies (URL request, stream job, socket). The parser is tested
 on synthetic logs and was checked by hand against one real NetLog from a Bench run (that log is not kept in the repo); it has not seen a log with two
 Workspaces. The `history`, `permissions` and `external_link` probes also need calls (`history`, `omnibox`,
-`setPermission`, `activateWorkspace`, `openExternal`) that the train 8 test page does not have yet.
+`setPermission`) that split by Workspace only after those issues.
 
 ### Writing a check
 

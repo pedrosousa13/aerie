@@ -73,6 +73,9 @@ class TabStripAdapter : public BrowserCollectionObserver,
 
   // The record id of a live tab, or an empty string.
   std::string RecordIdForTab(const tabs::TabInterface* tab) const;
+  // The Workspace of the record of a live tab, or an empty string when the tab
+  // has no record.
+  std::string WorkspaceIdForTab(const tabs::TabInterface* tab) const;
   // The record id to save in the session for `tab`: its id when its record is a
   // Today record, else an empty string.
   std::string SessionRecordIdForTab(const tabs::TabInterface* tab) const;
@@ -139,6 +142,11 @@ class TabStripAdapter : public BrowserCollectionObserver,
   void EraseId(tabs::TabHandle handle);
 
   bool Watches(BrowserWindowInterface* browser) const;
+  // True when the record of `record_id` may be claimed by a tab made in the
+  // partition of `partition_workspace` (empty: the tab is in no Workspace
+  // partition). A record never moves to a tab of another Workspace (issue #343).
+  bool RecordMatchesWorkspace(const std::string& record_id,
+                              const std::string& partition_workspace) const;
   // True when the record of a tab that goes away with its closing window should
   // stay, because session restore will bring the tab back.
   bool KeepRecordWithClosingWindow(TabStripModel* tab_strip_model,

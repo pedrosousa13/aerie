@@ -1,0 +1,72 @@
+Aerie-Purpose: Test builds only: build and register chrome://workspace-test, the page the Bench and the browser tests drive Workspaces with.
+Aerie-Upstream-Area: chrome/browser/ui/webui (BUILD.gn, chrome_web_ui_configs.cc)
+Aerie-Kind: hook
+
+Issue #343 (ADR 0006, constraint 8). The page itself is in the overlay,
+chrome/browser/ui/webui/aerie_workspace_test. It exists only when the GN arg aerie_test_workspaces is true
+(chrome/browser/aerie_tab_model/aerie_test_workspaces.gni, true in a development build and false in
+`./aerie build --release`, which every release build must use). With the arg false the target is not a dependency and the C++ that
+registers the page is not compiled (BUILDFLAG(AERIE_TEST_WORKSPACES)), so an official binary has neither the page
+nor its handler. Where it is built, the page answers only when the browser was started with
+--aerie-test-workspaces.
+
+--- a/chrome/browser/ui/webui/BUILD.gn
++++ b/chrome/browser/ui/webui/BUILD.gn
+@@ -2,6 +2,7 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
++import("//chrome/browser/aerie_tab_model/aerie_test_workspaces.gni")
+ import("//chrome/common/features.gni")
+ import("//chrome/test/include_js_tests.gni")
+ import("//chromeos/dbus/config/use_real_dbus_clients.gni")
+@@ -48,6 +49,7 @@
+     ":signin_internals_ui",
+     ":webui",
+     "//chrome/browser/actor/ui:actor_overlay",
++    "//chrome/browser/aerie_tab_model:buildflags",
+     "//chrome/browser/browser_actuator/internals",
+     "//chrome/browser/contextual_tasks:ui",
+     "//chrome/browser/glic",
+@@ -175,6 +177,10 @@
+     ]
+   }
+ 
++  if (aerie_test_workspaces) {
++    deps += [ "//chrome/browser/ui/webui/aerie_workspace_test" ]
++  }
++
+   if (enable_webui_tabstrip_ntb) {
+     deps += [ "//chrome/browser/ui/webui/tabstrip_ntb" ]
+   }
+--- a/chrome/browser/ui/webui/chrome_web_ui_configs.cc
++++ b/chrome/browser/ui/webui/chrome_web_ui_configs.cc
+@@ -7,6 +7,7 @@
+ #include "build/android_buildflags.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#include "chrome/browser/aerie_tab_model/buildflags.h"
+ #include "chrome/browser/browser_actuator/internals/browser_actuator_internals_ui.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_ui.h"
+ #include "chrome/browser/glic/experimental_opt_in/glic_experimental_opt_in_ui.h"
+@@ -143,6 +144,9 @@
+ #include "chrome/browser/ui/webui/tab_search/tab_search_ui.h"
+ #include "chrome/browser/ui/webui/aerie_guard/aerie_guard_ui.h"
+ #include "chrome/browser/ui/webui/aerie_guard_settings/aerie_list_source_ui.h"
++#if BUILDFLAG(AERIE_TEST_WORKSPACES)
++#include "chrome/browser/ui/webui/aerie_workspace_test/aerie_workspace_test_ui.h"
++#endif
+ #include "chrome/browser/ui/webui/user_education_internals/user_education_internals_ui.h"
+ #include "chrome/browser/ui/webui/web_app_internals/web_app_internals_ui.h"
+ #include "chrome/browser/ui/webui/webnn_internals/webnn_internals_ui.h"
+@@ -412,6 +416,10 @@
+   map.AddWebUIConfig(std::make_unique<aerie_guard::AerieGuardUIConfig>());
+   map.AddWebUIConfig(
+       std::make_unique<aerie_guard::AerieListSourceUIConfig>());
++#if BUILDFLAG(AERIE_TEST_WORKSPACES)
++  map.AddWebUIConfig(
++      std::make_unique<aerie_workspaces::WorkspaceTestUIConfig>());
++#endif
+   map.AddWebUIConfig(std::make_unique<TabsFromOtherDevicesUIConfig>());
+   map.AddWebUIConfig(std::make_unique<TermsUIConfig>());
+   map.AddWebUIConfig(std::make_unique<UserEducationInternalsUIConfig>());

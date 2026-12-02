@@ -1,0 +1,29 @@
+Aerie-Purpose: Save the Workspace of every tab with a Tab Model record in Chromium's session file, because the session format loses the storage partition.
+Aerie-Upstream-Area: chrome/browser/sessions (session_service.cc)
+Aerie-Kind: hook
+
+Issue #343 (ADR 0006, constraint 4, gap G4). Beside the record id of patches/sidebar/0039, SessionService::
+BuildCommandsForTab appends the per-tab extra data aerie.tab_workspace_id, the Workspace id of the tab's Tab
+Model record (aerie_tab_model::WorkspaceIdToSave, overlay, session_record_id_hook.h). It reads the record,
+never the WebContents. The live save, when a tab gets its record, is TabStripAdapter calling
+SessionService::AddTabExtraData.
+
+--- a/chrome/browser/sessions/session_service.cc
++++ b/chrome/browser/sessions/session_service.cc
+@@ -692,6 +692,16 @@
+             session_id, aerie_tab_model::kSessionRecordIdKey,
+             aerie_record_id));
+   }
++  // Aerie: the Workspace of the tab, from its record (issue #343). Chromium's
++  // session format has no storage partition.
++  const std::string aerie_workspace_id =
++      aerie_tab_model::WorkspaceIdToSave(tab);
++  if (!aerie_workspace_id.empty()) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddTabExtraDataCommand(
++            session_id, aerie_tab_model::kSessionWorkspaceIdKey,
++            aerie_workspace_id));
++  }
+ }
+ 
+ void SessionService::ScheduleResetCommands() {

@@ -1,0 +1,12 @@
+# Copyright 2026 The Aerie Authors
+# You can use, redistribute, and/or modify this source code under
+# the terms of the GPL-3.0 license that can be found in the LICENSE file.
+
+declare_args() {
+  # Builds chrome://workspace-test, the page that drives Workspaces for the
+  # Bench and the browser tests (issue #343). The page answers only to
+  # --aerie-test-workspaces. `./aerie build` turns this on; an official build
+  # (AERIE_OFFICIAL_BUILD=1) leaves it off, so neither the page nor the calls
+  # that serve it are in the binary.
+  aerie_test_workspaces = false
+}

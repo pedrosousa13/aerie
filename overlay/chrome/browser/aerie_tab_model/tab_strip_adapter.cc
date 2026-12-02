@@ -23,10 +23,31 @@
 #include "components/aerie_tab_model/folder_tree.h"
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/aerie_tab_model/tab_model_types.h"
+#include "components/aerie_workspaces/workspace_partition.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "content/public/browser/security_principal.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 
 namespace aerie_tab_model {
+
+namespace {
+
+// The Workspace of the partition that `contents` was made in: set once, when
+// the tab is inserted and its record made (issue #343). Empty for a tab in the
+// default partition.
+std::string PartitionWorkspaceId(content::WebContents* contents) {
+  if (!contents) {
+    return std::string();
+  }
+  return aerie_workspaces::AerieWorkspacePartition::WorkspaceIdOf(
+             contents->GetSiteInstance()
+                 ->GetSecurityPrincipal()
+                 .GetStoragePartitionConfig())
+      .value_or(std::string());
+}
+
+}  // namespace
 
 TabStripAdapter::TabStripAdapter(Profile* profile,
                                  TabModel* model,
@@ -303,7 +324,10 @@ void TabStripAdapter::TabInserted(tabs::TabInterface* tab, int index) {
   // the run that saved the session (issue #223). The value is untrusted: the
   // model checks it and only looks it up.
   const std::string restored_id = TakeRestoredRecordId(tab->GetContents());
-  if (!restored_id.empty() && model_->loaded()) {
+  const std::string partition_workspace =
+      PartitionWorkspaceId(tab->GetContents());
+  if (!restored_id.empty() && model_->loaded() &&
+      RecordMatchesWorkspace(restored_id, partition_workspace)) {
     std::string claimed = model_->ClaimRestoredTab(restored_id);
     if (!claimed.empty()) {
       // Section, folder, position and name are in the record already.
@@ -316,6 +340,9 @@ void TabStripAdapter::TabInserted(tabs::TabInterface* tab, int index) {
   record.section = Section::kToday;
   record.position = index;
   record.last_active = clock_->Now();
+  // The tab's Workspace is set once, here, from the partition it was made in.
+  // Empty (no Workspace partition) becomes the model's Workspace.
+  record.workspace_id = partition_workspace;
   std::string id = model_->AddTab(std::move(record));
   if (!id.empty()) {
     if (!next_tab_after_.empty()) {
@@ -323,7 +350,8 @@ void TabStripAdapter::TabInserted(tabs::TabInterface* tab, int index) {
       MoveTabAfter(*model_, id, std::exchange(next_tab_after_, std::string()));
     }
     AssignId(tab->GetHandle(), id);
-    if (!restored_id.empty() && !model_->loaded()) {
+    if (!restored_id.empty() && !model_->loaded() &&
+        RecordMatchesWorkspace(restored_id, partition_workspace)) {
       // The stored records are not here yet: try again when they are.
       deferred_claims_.emplace(tab->GetHandle(), restored_id);
     }
@@ -345,6 +373,11 @@ void TabStripAdapter::OnModelLoaded() {
     if (!tab || it == ids_.end()) {
       continue;
     }
+    // A record is only claimed by a tab in its own Workspace's partition.
+    if (!RecordMatchesWorkspace(
+            restored_id, PartitionWorkspaceId(tab->GetContents()))) {
+      continue;
+    }
     std::string claimed =
         model_->ClaimRestoredTabInPlaceOf(it->second, restored_id);
     if (!claimed.empty()) {
@@ -363,6 +396,23 @@ void TabStripAdapter::OnTabMoved(const TabRecord& tab, const Placement& from) {
   if (tabs::TabInterface* live = TabForRecord(tab.id)) {
     SaveRecordIdSoon(live);
   }
+}
+
+bool TabStripAdapter::RecordMatchesWorkspace(
+    const std::string& record_id,
+    const std::string& partition_workspace) const {
+  if (partition_workspace.empty()) {
+    return true;
+  }
+  const TabRecord* record = model_->GetTab(record_id);
+  // An unknown id is left to the model, which refuses it.
+  return !record || record->workspace_id == partition_workspace;
+}
+
+std::string TabStripAdapter::WorkspaceIdForTab(
+    const tabs::TabInterface* tab) const {
+  const TabRecord* record = model_->GetTab(RecordIdForTab(tab));
+  return record ? record->workspace_id : std::string();
 }
 
 void TabStripAdapter::SaveRecordIdSoon(tabs::TabInterface* tab) {
@@ -389,6 +439,10 @@ void TabStripAdapter::SaveRecordId(tabs::TabHandle handle) {
   // Today).
   service->AddTabExtraData(window_id, tab_id, kSessionRecordIdKey,
                            SessionRecordIdForTab(tab));
+  // The Workspace goes with the record id (issue #343): the partition is lost
+  // by Chromium's session format. It comes from the record, not the contents.
+  service->AddTabExtraData(window_id, tab_id, kSessionWorkspaceIdKey,
+                           WorkspaceIdForTab(tab));
 }
 
 void TabStripAdapter::TouchActive(tabs::TabInterface* tab) {
