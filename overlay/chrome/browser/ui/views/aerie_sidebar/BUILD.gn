@@ -31,6 +31,8 @@ source_set("aerie_sidebar") {
     "aerie_sidebar_drag_overlay.cc",
     "aerie_sidebar_drag_overlay.h",
     "aerie_sidebar_card_fade.cc",
+    "aerie_sidebar_card_follow.cc",
+    "aerie_sidebar_card_follow.h",
     "aerie_sidebar_card_fade.h",
     "aerie_sidebar_audio_state.h",
     "aerie_sidebar_audio_watcher.cc",

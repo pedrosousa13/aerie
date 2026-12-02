@@ -1,0 +1,86 @@
+Aerie-Purpose: Make the page card follow the Aerie sidebar with a transform when it shows or hides, with the card's new bounds in one step.
+Aerie-Upstream-Area: chrome/browser/ui/views/frame (vertical_tab_strip_region_view.*, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #219 (the follow-up of #215 item 5). The logic is in the overlay (AerieSidebarCardFollow,
+chrome/browser/ui/views/aerie_sidebar); these hooks only call it. The region view watches the contents card (the multi contents
+view) and arms the follower in OnAerieVisibleChanged before the layout that moves the card. The follower takes the card's layer
+transform off while that layout places the page, then starts a transform animation from the distance the card's edge moved.
+Reduced motion never arms it, so the card snaps. The room the page takes and the floating column are 0033's.
+
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -554,6 +554,7 @@
+     ":custom_corners_background",
+     ":frame",
+     ":frame_separator",
++    ":multi_contents_view",
+     ":safe_invoke",
+     ":shadow",
+     "//chrome/app:generated_resources",
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -43,6 +43,7 @@
+ #include "chrome/browser/ui/view_ids.h"
+ #include "chrome/browser/ui/views/frame/custom_corners_background.h"
+ #include "chrome/browser/ui/views/frame/frame_separator.h"
++#include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/frame/safe_invoke/safe_invoke.h"
+ #include "chrome/browser/ui/views/frame/shadow_frame_view.h"
+ #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
+@@ -983,6 +984,16 @@
+   const int edge = on_right ? 1 : -1;
+   const int column_width = target_collapse_state_.uncollapsed_width;
+   ui::Layer* const column = layer();
++  // The page card follows the column with a transform while its bounds change
++  // in one step in the next layout. Reduced motion: the card snaps.
++  if (views::View* card = browser_view()->multi_contents_view()) {
++    if (!aerie_card_follow_.observing()) {
++      aerie_card_follow_.Observe(card);
++    }
++  }
++  if (reduced) {
++    aerie_card_follow_.Cancel();
++  }
+ 
+   if (visible) {
+     // A hide that is still sliding out has not taken the column out of the
+@@ -994,6 +1005,9 @@
+     InvalidateLayout();
+     const aerie_sidebar::SlideMotion slide =
+         aerie_sidebar::ShowMotion(column_width, edge, reduced);
++    if (!reduced) {
++      aerie_card_follow_.Arm(edge, slide.duration, slide.easing, prefs);
++    }
+     aerie::motion::LayerMotion target;
+     if (slide.animate_transform) {
+       if (was_hidden) {
+@@ -1026,6 +1040,9 @@
+                                               slide.easing, prefs);
+   // The layout gives the room to the page now, in one step; the column slides
+   // out over it, floating at its own width (issue #237).
++  if (!reduced) {
++    aerie_card_follow_.Arm(edge, slide.duration, slide.easing, prefs);
++  }
+   aerie_sidebar::FloatHidingColumn(this, aerie_hide_slide_, column_width);
+   aerie_hide_timer_.Start(
+       FROM_HERE, base::Milliseconds(slide.duration_ms),
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -14,6 +14,7 @@
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "components/aerie_design_tokens/aerie_motion.h"
++#include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_card_follow.h"
+ #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_floating.h"
+ #include "components/aerie_sidebar/aerie_sidebar_motion.h"
+ #include "components/prefs/pref_change_registrar.h"
+@@ -276,6 +277,8 @@
+   // While a hide slides out the layout already gives the room to the page and
+   // the column floats over it at its own width (issues #215, #237).
+   aerie_sidebar::HideSlide aerie_hide_slide_;
++  // The page card follows the column with a transform (issue #219).
++  AerieSidebarCardFollow aerie_card_follow_;
+   aerie::motion::MotionHandle aerie_motion_;
+   raw_ptr<views::ResizeArea> resize_area_ = nullptr;
+   raw_ptr<ShadowFrameView> shadow_frame_ = nullptr;
