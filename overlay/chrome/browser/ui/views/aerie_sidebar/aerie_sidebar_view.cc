@@ -1065,6 +1065,14 @@ void AerieSidebarView::ApplyDensity() {
       0, kPinnedMaxVisibleRows * (sizes_.row_height + kPinnedRingRoom) +
              2 * kPinnedRingRoom);
   new_tab_row_->SetPreferredSize(gfx::Size(0, sizes_.row_height));
+  // The spacers of the rows that have no view are as high as those rows were
+  // at the old density.
+  if (list_ && !spacers_.empty()) {
+    OrderRows(list_, rows_);
+    list_->InvalidateLayout();
+  }
+  band_key_ = BandKey();
+  ApplyBand(/*force=*/true);
   UpdateRail(sizes_.icons_only);
   UpdateRailInset();
   InvalidateLayout();
@@ -1727,35 +1735,45 @@ void AerieSidebarView::SyncRows(
   }
 }
 
-std::vector<std::pair<int, int>> AerieSidebarView::PlacesOf(
+std::vector<AerieSidebarView::SiblingPlace> AerieSidebarView::PlacesOf(
     const std::vector<aerie_tab_model::TreeRow>& tree) {
   // The place of a row among the rows that share its folder: what a screen
   // reader says as "3 of 300", and what it needs for rows that do not exist.
   std::map<std::string, int> sizes;
-  std::vector<std::pair<int, int>> places;
+  std::vector<SiblingPlace> places;
   places.reserve(tree.size());
   for (const aerie_tab_model::TreeRow& row : tree) {
     places.push_back({++sizes[row.parent], 0});
   }
   for (size_t i = 0; i < tree.size(); ++i) {
-    places[i].second = sizes[tree[i].parent];
+    places[i].set_size = sizes[tree[i].parent];
   }
   return places;
 }
 
-void AerieSidebarView::ApplyPlaces(
-    const std::vector<Row>& rows,
-    const std::vector<std::pair<int, int>>& places) {
+void AerieSidebarView::ApplyPlace(AerieSidebarRowView* view,
+                                  const SiblingPlace& place) {
+  views::ViewAccessibility& ax = view->GetViewAccessibility();
+  ax.SetPosInSet(place.position);
+  ax.SetSetSize(place.set_size);
+}
+
+void AerieSidebarView::ApplyPlaces(const std::vector<Row>& rows,
+                                   const std::vector<SiblingPlace>& places) {
   if (rows.size() != places.size()) {
     return;
   }
   for (size_t i = 0; i < rows.size(); ++i) {
     if (rows[i].view) {
-      views::ViewAccessibility& ax = rows[i].view->GetViewAccessibility();
-      ax.SetPosInSet(places[i].first);
-      ax.SetSetSize(places[i].second);
+      ApplyPlace(rows[i].view, places[i]);
     }
   }
+}
+
+bool AerieSidebarView::FocusIsIn(const views::View* view) const {
+  const views::FocusManager* focus = view ? view->GetFocusManager() : nullptr;
+  const views::View* focused = focus ? focus->GetFocusedView() : nullptr;
+  return focused && view->Contains(focused);
 }
 
 std::vector<bool> AerieSidebarView::BandFor(
@@ -1794,7 +1812,7 @@ std::vector<bool> AerieSidebarView::BandFor(
   }
   for (const Row& row : rows_) {
     if (row.view &&
-        (row.view->HasFocus() || row.view->is_tab_stop() ||
+        (FocusIsIn(row.view) || row.view->is_tab_stop() ||
          row.view->renaming() || row.view->height_animating() ||
          row.view->is_closing())) {
       keep.insert(row.tab_id);
@@ -1816,9 +1834,7 @@ void AerieSidebarView::FillNewRow(Row* row, size_t index) {
   UpdateRow(*row);
   view->SetMultiSelected(selection_.IsSelected(row->tab_id));
   if (index < today_places_.size()) {
-    views::ViewAccessibility& ax = view->GetViewAccessibility();
-    ax.SetPosInSet(today_places_[index].first);
-    ax.SetSetSize(today_places_[index].second);
+    ApplyPlace(view, today_places_[index]);
   }
 }
 
@@ -1844,7 +1860,8 @@ void AerieSidebarView::ApplyBand(bool force) {
       rows_.size() != today_tree_rows_.size()) {
     return;
   }
-  const BandKey key{std::max(0, -list_->y()), scroll_->height(), rows_.size()};
+  const BandKey key{std::max(0, -list_->y()), scroll_->height(),
+                    sizes_.row_height, rows_.size()};
   if (!force && key == band_key_) {
     return;
   }
@@ -2968,6 +2985,19 @@ AerieSidebarRowView* AerieSidebarView::RowForId(const std::string& id) const {
   return (place->today ? rows_ : pinned_rows_)[place->index].view;
 }
 
+AerieSidebarRowView* AerieSidebarView::EnsureRowForId(const std::string& id) {
+  const std::optional<RowPlace> place = FindRow(id);
+  if (!place) {
+    return nullptr;
+  }
+  AerieSidebarRowView* row = place->today ? MaterialiseRow(place->index)
+                                          : pinned_rows_[place->index].view.get();
+  if (row) {
+    row->ScrollViewToVisible();
+  }
+  return row;
+}
+
 AerieSidebarFolderRowView* AerieSidebarView::FolderRowForId(
     const std::string& id) const {
   return AerieSidebarFolderRowView::From(RowForId(id));
@@ -3006,7 +3036,7 @@ void AerieSidebarView::SetFolderExpanded(const std::string& folder_id,
   if (!expanded) {
     for (const std::vector<Row>* rows : {&rows_, &pinned_rows_}) {
       for (const Row& row : *rows) {
-        if (row.view && row.view->HasFocus() &&
+        if (row.view && FocusIsIn(row.view) &&
             IsInsideFolder(folder_id, row.tab_id)) {
           refocus_folder_id_ = folder_id;
         }
@@ -3483,7 +3513,7 @@ bool AerieSidebarView::StartRename(const std::string& tab_id) {
   if (const aerie_tab_model::FolderRecord* folder =
           model_ ? model_->GetFolder(tab_id) : nullptr) {
     // A folder row renames in place with the field of a tab row.
-    if (AerieSidebarRowView* row = RowForId(tab_id)) {
+    if (AerieSidebarRowView* row = EnsureRowForId(tab_id)) {
       row->BeginRename(base::UTF8ToUTF16(folder->name),
                        browser_->GetProfile()->GetPrefs());
       return row->renaming();
@@ -3505,7 +3535,7 @@ bool AerieSidebarView::StartRename(const std::string& tab_id) {
       shown_title.source == aerie_tab_model::TitleSource::kManual
           ? shown_title.text
           : tab->GetTitle();
-  if (AerieSidebarRowView* row = RowForId(tab_id)) {
+  if (AerieSidebarRowView* row = EnsureRowForId(tab_id)) {
     row->BeginRename(initial, prefs);
     return row->renaming();
   }
@@ -3828,7 +3858,7 @@ void AerieSidebarView::OpenFolderSheet(const std::string& folder_id) {
       return;
     }
   }
-  AerieSidebarRowView* row = RowForId(folder_id);
+  AerieSidebarRowView* row = EnsureRowForId(folder_id);
   if (!row) {
     return;
   }

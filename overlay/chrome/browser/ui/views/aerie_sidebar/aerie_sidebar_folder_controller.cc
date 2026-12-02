@@ -79,7 +79,8 @@ bool AerieSidebarFolderController::KeepAsCollapsing(const Row& row) {
   // A row that goes because its folder shut keeps its place until the collapse
   // has played, then goes (issue #181). Keyboard focus in it went to the folder
   // row (AerieSidebarView::SetFolderExpanded).
-  if (!host_->CanAnimateRows() || !toggle_.shutting() ||
+  // A row that has no view (a far row of a long list) has nothing to slide.
+  if (!row.view || !host_->CanAnimateRows() || !toggle_.shutting() ||
       !host_->IsInsideFolder(toggle_.pending().folder_id, row.tab_id)) {
     return false;
   }

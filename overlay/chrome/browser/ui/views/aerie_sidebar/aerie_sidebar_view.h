@@ -505,10 +505,22 @@ class AerieSidebarView : public views::View,
   gfx::Rect TodayRowRect(size_t index) const;
   // The place of each row among its siblings, for a screen reader: position
   // and size of its set, by row.
-  static std::vector<std::pair<int, int>> PlacesOf(
+  struct SiblingPlace {
+    int position = 0;
+    int set_size = 0;
+  };
+  static std::vector<SiblingPlace> PlacesOf(
       const std::vector<aerie_tab_model::TreeRow>& tree);
+  static void ApplyPlace(AerieSidebarRowView* view, const SiblingPlace& place);
   static void ApplyPlaces(const std::vector<Row>& rows,
-                          const std::vector<std::pair<int, int>>& places);
+                          const std::vector<SiblingPlace>& places);
+  // True when keyboard focus is on `view` or on a view inside it (a button of
+  // the row, its rename field).
+  bool FocusIsIn(const views::View* view) const;
+  // The view of the row `id` of either tree, made first when it is a row of a
+  // long Today list that has none, and scrolled into view. For every action
+  // that needs the row on screen (rename, the folder sheet).
+  AerieSidebarRowView* EnsureRowForId(const std::string& id);
   void OnTodayScrollLaidOut();
   // Above this many rows, the Today list keeps views for the band only.
   static constexpr size_t kVirtualiseRowsAbove = 100;
@@ -808,11 +820,12 @@ class AerieSidebarView : public views::View,
   };
   std::vector<Spacer> spacers_;
   // The place of each row of Today among its siblings: (position, set size).
-  std::vector<std::pair<int, int>> today_places_;
+  std::vector<SiblingPlace> today_places_;
   // What the band was made for, to skip the work when nothing moved.
   struct BandKey {
     int top = -1;
     int height = -1;
+    int row_height = -1;
     size_t rows = 0;
     bool operator==(const BandKey&) const = default;
   };
