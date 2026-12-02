@@ -65,6 +65,9 @@ TEST_BINARIES = (
     ("aerie_design_tokens_unittests", ()),
     # The Tab Model: records, the model, its saved state and the aerie.tabs.* prefs (issue #176).
     ("aerie_tab_model_unittests", ()),
+    # The Workspace storage partition, its id rules, and opening and moving tabs between Workspaces (issue #343).
+    # Content test support starts Aura; headless Ozone needs no X server.
+    ("aerie_workspaces_unittests", ("--ozone-platform=headless",)),
     # The sidebar layout, width limits and keyboard steps, and the aerie.sidebar.* prefs (issue #177).
     ("aerie_sidebar_unittests", ()),
     # The window frame's palette, paint and repaint gate, and when the tint is on (issue #178).

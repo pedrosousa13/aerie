@@ -72,6 +72,7 @@ source_set("aerie_tab_model") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip_model_observer",
     "//components/aerie_tab_model",
+    "//components/aerie_workspaces",
     "//components/keyed_service/content",
     "//components/keyed_service/core",
     "//components/prefs",
