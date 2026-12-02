@@ -10,9 +10,11 @@
 
 #include "base/functional/bind.h"
 #include "base/strings/string_split.h"
+#include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/webui/aerie_guard_settings/aerie_list_source_ui.h"
+#include "chrome/grit/generated_resources.h"
 #include "components/aerie_adblock/browser/aerie_guard_prefs.h"
 #include "components/aerie_adblock/browser/blocking_level.h"
 #include "components/aerie_adblock/browser/catalogue.h"
@@ -25,6 +27,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/common/referrer.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "url/gurl.h"
@@ -72,6 +75,15 @@ base::DictValue CustomRulesToValue(const aerie_adblock::CustomRules& rules) {
   out.Set("text", rules.text);
   out.Set("networkRules", rules.network_rules);
   out.Set("hideRules", rules.hide_rules);
+  // The phrases are plural strings of the grd; the page joins them with its
+  // own template (issue #204).
+  out.Set("blockingRulesText",
+          base::UTF16ToUTF8(l10n_util::GetPluralStringFUTF16(
+              IDS_SETTINGS_AERIE_GUARD_CUSTOM_BLOCKING_RULES,
+              rules.network_rules)));
+  out.Set("hidingRulesText",
+          base::UTF16ToUTF8(l10n_util::GetPluralStringFUTF16(
+              IDS_SETTINGS_AERIE_GUARD_CUSTOM_HIDING_RULES, rules.hide_rules)));
   out.Set("ignoredExceptions", rules.ignored_exceptions);
   out.Set("dropped", rules.dropped);
   out.Set("issueCount", rules.issue_count);

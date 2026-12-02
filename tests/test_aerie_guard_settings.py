@@ -172,7 +172,9 @@ class StringsTest(unittest.TestCase):
     def test_every_message_is_given_to_the_page_and_every_name_exists(self):
         used = set(re.findall(r"\bIDS_SETTINGS_AERIE_GUARD_\w+",
                               added(BACKEND) + added(LIST_STRINGS) + added(LEVEL_STRINGS) + added(CUSTOM_STRINGS)
-                              + added(CATALOGUE_STRINGS) + added(SUBSCRIPTION_STRINGS)))
+                              + added(CATALOGUE_STRINGS) + added(SUBSCRIPTION_STRINGS)
+                              # The two plural phrases of the own-rules summary are read by the handler (#204).
+                              + (STRINGS.parent / "aerie_guard_settings_handler.cc").read_text()))
         self.assertEqual(used, set(self.messages()))
 
     def test_no_upstream_product_name(self):
@@ -416,13 +418,28 @@ class CustomRulesTest(unittest.TestCase):
         given = re.sub(r"\s+", " ", added(CUSTOM_STRINGS))
         self.assertIn('{"aerieGuardCustomSummaryOff", IDS_SETTINGS_AERIE_GUARD_CUSTOM_SUMMARY_OFF}', given)
         text = STRINGS.read_text(encoding="utf-8")
-        on = re.search(r'CUSTOM_SUMMARY"[^>]*>\s*(.*?)\s*</message>', text, re.S).group(1)
-        off = re.search(r'CUSTOM_SUMMARY_OFF"[^>]*>\s*(.*?)\s*</message>', text, re.S).group(1)
+
+        def message(name):
+            return re.search(r'"IDS_SETTINGS_AERIE_GUARD_' + name + r'"[^>]*>\s*(.*?)\s*</message>', text, re.S).group(1)
+
+        on = message("CUSTOM_SUMMARY")
+        off = message("CUSTOM_SUMMARY_OFF")
         self.assertTrue(on.startswith("In use:"))
         self.assertTrue(off.startswith("Not in use:"))
-        for message in (on, off):
-            self.assertIn("$1", message)
-            self.assertIn("$2", message)
+        for m in (on, off):
+            self.assertIn("$1", m)
+            self.assertNotIn("$2", m)  # The counts are already words: no bare number is glued to "rules".
+        # The empty state is a sentence of its own, not "0 blocking rules and 0 hiding rules".
+        self.assertIn("no rules saved", message("CUSTOM_SUMMARY_NONE"))
+        self.assertTrue(message("CUSTOM_SUMMARY_NONE_OFF").startswith("Not in use:"))
+        self.assertIn("$2", message("CUSTOM_RULES_JOIN"))
+        for kind, word in (("BLOCKING", "blocking"), ("HIDING", "hiding")):
+            plural = message("CUSTOM_" + kind + "_RULES")
+            self.assertIn("{COUNT, plural,", plural)
+            self.assertRegex(plural, r"=1 \{# " + word + r" rule\}")
+            self.assertRegex(plural, r"other \{# " + word + r" rules\}")
+        for name in ("aerieGuardCustomSummaryNone", "aerieGuardCustomSummaryNoneOff", "aerieGuardCustomRulesJoin"):
+            self.assertIn('"' + name + '"', given)
 
     def test_the_patch_hunk_counts_match_its_lines(self):
         lines = patch(CUSTOM_STRINGS).splitlines()

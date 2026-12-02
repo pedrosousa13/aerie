@@ -168,11 +168,30 @@
   <message name="IDS_SETTINGS_AERIE_GUARD_CUSTOM_SAVED" desc="Short message shown after the user's own filter rules were saved.">
     The rules are saved and in use.
   </message>
-  <message name="IDS_SETTINGS_AERIE_GUARD_CUSTOM_SUMMARY" desc="Line under the text box of the user's own filter rules. The first placeholder is the number of blocking rules and the second is the number of hiding rules that are in use.">
-    In use: <ph name="BLOCKING">$1<ex>12</ex></ph> blocking rules and <ph name="HIDING">$2<ex>3</ex></ph> hiding rules.
+  <message name="IDS_SETTINGS_AERIE_GUARD_CUSTOM_BLOCKING_RULES" desc="The number of blocking rules (rules that stop a request) in the user's own filter rules. It is the first or only part of the line under the text box.">
+    {COUNT, plural,
+      =1 {# blocking rule}
+      other {# blocking rules}}
   </message>
-  <message name="IDS_SETTINGS_AERIE_GUARD_CUSTOM_SUMMARY_OFF" desc="Line under the text box of the user's own filter rules when they are not in use, because the switch is off or the engine could not be rebuilt. The first placeholder is the number of blocking rules and the second is the number of hiding rules in the saved text.">
-    Not in use: the saved text has <ph name="BLOCKING">$1<ex>12</ex></ph> blocking rules and <ph name="HIDING">$2<ex>3</ex></ph> hiding rules.
+  <message name="IDS_SETTINGS_AERIE_GUARD_CUSTOM_HIDING_RULES" desc="The number of hiding rules (rules that hide part of a page) in the user's own filter rules. It is the second or only part of the line under the text box.">
+    {COUNT, plural,
+      =1 {# hiding rule}
+      other {# hiding rules}}
+  </message>
+  <message name="IDS_SETTINGS_AERIE_GUARD_CUSTOM_RULES_JOIN" desc="Joins the number of blocking rules and the number of hiding rules of the user's own filter rules, when there are some of both. Each placeholder is a phrase such as 1 blocking rule or 2 hiding rules.">
+    <ph name="BLOCKING">$1<ex>1 blocking rule</ex></ph> and <ph name="HIDING">$2<ex>2 hiding rules</ex></ph>
+  </message>
+  <message name="IDS_SETTINGS_AERIE_GUARD_CUSTOM_SUMMARY" desc="Line under the text box of the user's own filter rules when the rules are in use. The placeholder is what the rules are, such as 1 blocking rule or 1 blocking rule and 2 hiding rules.">
+    In use: <ph name="RULES">$1<ex>12 blocking rules and 1 hiding rule</ex></ph>.
+  </message>
+  <message name="IDS_SETTINGS_AERIE_GUARD_CUSTOM_SUMMARY_OFF" desc="Line under the text box of the user's own filter rules when they are not in use, because the switch is off or the engine could not be rebuilt. The placeholder is what the saved text holds, such as 1 blocking rule or 1 blocking rule and 2 hiding rules.">
+    Not in use: the saved text has <ph name="RULES">$1<ex>12 blocking rules and 1 hiding rule</ex></ph>.
+  </message>
+  <message name="IDS_SETTINGS_AERIE_GUARD_CUSTOM_SUMMARY_NONE" desc="Line under the text box of the user's own filter rules when the switch is on but the saved text holds no rule.">
+    Nothing in use: no rules saved.
+  </message>
+  <message name="IDS_SETTINGS_AERIE_GUARD_CUSTOM_SUMMARY_NONE_OFF" desc="Line under the text box of the user's own filter rules when they are not in use and the saved text holds no rule.">
+    Not in use: no rules saved.
   </message>
   <message name="IDS_SETTINGS_AERIE_GUARD_CUSTOM_ISSUES_HEADING" desc="Heading of the list of rules, in the user's own filter rules, that are dropped or ignored.">
     Rules that are not used

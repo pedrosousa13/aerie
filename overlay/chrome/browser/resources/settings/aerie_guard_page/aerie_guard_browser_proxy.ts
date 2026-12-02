@@ -71,6 +71,10 @@ export interface AerieGuardCustomRules {
   text: string;
   networkRules: number;
   hideRules: number;
+  /** "1 blocking rule", "2 blocking rules": a plural string of the browser. */
+  blockingRulesText: string;
+  /** "1 hiding rule", "2 hiding rules". */
+  hidingRulesText: string;
   ignoredExceptions: number;
   dropped: number;
   /** All issues; `issues` holds the first ones only. */

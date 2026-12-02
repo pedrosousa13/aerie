@@ -183,6 +183,8 @@ export class SettingsAerieGuardPageElement extends
     text: '',
     networkRules: 0,
     hideRules: 0,
+    blockingRulesText: '',
+    hidingRulesText: '',
     ignoredExceptions: 0,
     dropped: 0,
     issueCount: 0,
@@ -664,10 +666,22 @@ export class SettingsAerieGuardPageElement extends
   protected customSummaryText_(): string {
     const entry = this.lists_.find(l => l.id === 'custom');
     const inUse = !!entry && entry.enabled && !entry.errorCode;
+    const {networkRules, hideRules, blockingRulesText, hidingRulesText} =
+        this.customRules_;
+    // The plural phrases come from the browser (ICU plural strings); the page
+    // only picks which to show and joins them with a template.
+    if (networkRules === 0 && hideRules === 0) {
+      return loadTimeData.getString(
+          inUse ? 'aerieGuardCustomSummaryNone' :
+                  'aerieGuardCustomSummaryNoneOff');
+    }
+    const rules = networkRules > 0 && hideRules > 0 ?
+        loadTimeData.getStringF(
+            'aerieGuardCustomRulesJoin', blockingRulesText, hidingRulesText) :
+        (networkRules > 0 ? blockingRulesText : hidingRulesText);
     return loadTimeData.getStringF(
         inUse ? 'aerieGuardCustomSummary' : 'aerieGuardCustomSummaryOff',
-        this.customRules_.networkRules.toLocaleString(),
-        this.customRules_.hideRules.toLocaleString());
+        rules);
   }
 
   protected issueLineText_(issue: AerieGuardCustomIssue): string {

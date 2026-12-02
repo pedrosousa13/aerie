@@ -20,6 +20,7 @@
 #include "base/files/file_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
 #include "base/path_service.h"
 #include "base/test/run_until.h"
 #include "base/threading/thread_restrictions.h"
@@ -318,6 +319,122 @@ IN_PROC_BROWSER_TEST_F(AerieGuardSettingsBrowserTest,
         manager_->state().Find(entry.id);
     EXPECT_FALSE(list && list->enabled) << entry.id;
   }
+}
+
+// The own-rules summary (issue #204): "1 blocking rule", never "1 blocking
+// rules", and an empty state that is a sentence of its own. The tests read
+// the text the page shows in #customSummary.
+//
+// |blocking| network rules and |hiding| cosmetic rules, one per line.
+std::string RulesText(int blocking, int hiding) {
+  std::string text = "! the user's own rules\n";
+  for (int i = 0; i < blocking; ++i) {
+    text += "||ads" + base::NumberToString(i) + ".example^\n";
+  }
+  for (int i = 0; i < hiding; ++i) {
+    text += "##.ad" + base::NumberToString(i) + "\n";
+  }
+  return text;
+}
+
+std::string JsString(const std::string& text) {
+  std::string json;
+  base::JSONWriter::Write(base::Value(text), &json);
+  return json;
+}
+
+class AerieGuardCustomSummaryBrowserTest
+    : public AerieGuardSettingsBrowserTest {
+ public:
+  // Saves |text| as the user's own rules and waits for the answer.
+  void Save(const std::string& text) {
+    base::DictValue answer = Call("setCustomRules", "[" + JsString(text) + "]");
+    ASSERT_EQ(true, answer.FindBool("ok")) << text;
+    ASSERT_TRUE(base::test::RunUntil([&] { return !manager_->busy(); }));
+  }
+
+  // The text of #customSummary once it is |expected|, or what it was after a
+  // wait of a few seconds.
+  std::string SummaryText(const std::string& expected) {
+    const std::string script = R"((async () => {
+      const deep = (root) => {
+        if (!root) { return null; }
+        if (root.localName === 'settings-aerie-guard-page') { return root; }
+        const kids = [...(root.shadowRoot ? root.shadowRoot.children : []),
+                      ...(root.children || [])];
+        for (const kid of kids) {
+          const found = deep(kid);
+          if (found) { return found; }
+        }
+        return null;
+      };
+      const read = () => {
+        const page = deep(document.body);
+        const el = page && page.shadowRoot &&
+            page.shadowRoot.querySelector('#customSummary');
+        return el ? el.textContent.trim().replace(/\s+/g, ' ') : null;
+      };
+      for (let i = 0; i < 100 && read() !== )" + JsString(expected) +
+                               R"(; ++i) {
+        await new Promise(r => setTimeout(r, 50));
+      }
+      return String(read());
+    })())";
+    return content::EvalJs(web_contents(), script).ExtractString();
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(AerieGuardCustomSummaryBrowserTest,
+                       TheSummaryUsesTheSingularAndThePluralOfEachKind) {
+  struct Case {
+    int blocking;
+    int hiding;
+    const char* expected;
+  };
+  const Case kCases[] = {
+      {1, 0, "In use: 1 blocking rule."},
+      {0, 1, "In use: 1 hiding rule."},
+      {2, 0, "In use: 2 blocking rules."},
+      {0, 2, "In use: 2 hiding rules."},
+      {1, 1, "In use: 1 blocking rule and 1 hiding rule."},
+      {1, 2, "In use: 1 blocking rule and 2 hiding rules."},
+      {2, 1, "In use: 2 blocking rules and 1 hiding rule."},
+      {2, 2, "In use: 2 blocking rules and 2 hiding rules."},
+      // No rule of one kind is not mentioned.
+      {0, 0, "Nothing in use: no rules saved."},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(testing::Message() << c.blocking << "," << c.hiding);
+    Save(RulesText(c.blocking, c.hiding));
+    EXPECT_EQ(c.expected, SummaryText(c.expected));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(AerieGuardCustomSummaryBrowserTest,
+                       ASummaryOfRulesThatAreNotInUseSaysSoWithTheSameForms) {
+  struct Case {
+    int blocking;
+    int hiding;
+    const char* expected;
+  };
+  const Case kCases[] = {
+      {1, 1, "Not in use: the saved text has 1 blocking rule and 1 hiding "
+             "rule."},
+      {2, 0, "Not in use: the saved text has 2 blocking rules."},
+      {0, 1, "Not in use: the saved text has 1 hiding rule."},
+      {0, 0, "Not in use: no rules saved."},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(testing::Message() << c.blocking << "," << c.hiding);
+    Save(RulesText(c.blocking, c.hiding));
+    base::DictValue off = Call("setListEnabled", R"(["custom", false])");
+    ASSERT_EQ(true, off.FindBool("ok"));
+    EXPECT_EQ(c.expected, SummaryText(c.expected));
+  }
+  // No rules saved at all: the entry is gone and the line says so.
+  Save("");
+  EXPECT_EQ("Not in use: no rules saved.",
+            SummaryText("Not in use: no rules saved."));
 }
 
 IN_PROC_BROWSER_TEST_F(AerieGuardSettingsBrowserTest,

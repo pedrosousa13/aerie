@@ -10,7 +10,7 @@ adblock/0028.
 
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -1784,6 +1784,32 @@
+@@ -1789,6 +1789,32 @@
    html_source->AddLocalizedStrings(kLocalizedStrings);
  }
  
@@ -43,7 +43,7 @@ adblock/0028.
  void AddOnStartupStrings(content::WebUIDataSource* html_source) {
    static constexpr webui::LocalizedString kLocalizedStrings[] = {
        {"onStartup", IDS_SETTINGS_ON_STARTUP},
-@@ -4894,6 +4920,7 @@
+@@ -4899,6 +4925,7 @@
    AddAerieGuardStrings(html_source);
    AddAerieGuardCustomRulesStrings(html_source);
    AddAerieGuardCatalogueStrings(html_source);

@@ -16,7 +16,7 @@ id the catalogue does not have.
 
 --- a/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
 +++ b/chrome/browser/ui/webui/settings/settings_localized_strings_provider.cc
-@@ -1729,6 +1729,61 @@
+@@ -1734,6 +1734,61 @@
    html_source->AddLocalizedStrings(kLocalizedStrings);
  }
  
@@ -78,7 +78,7 @@ id the catalogue does not have.
  void AddOnStartupStrings(content::WebUIDataSource* html_source) {
    static constexpr webui::LocalizedString kLocalizedStrings[] = {
        {"onStartup", IDS_SETTINGS_ON_STARTUP},
-@@ -4838,6 +4893,7 @@
+@@ -4843,6 +4898,7 @@
    AddAboutStrings(html_source, profile);
    AddAerieGuardStrings(html_source);
    AddAerieGuardCustomRulesStrings(html_source);
