@@ -5,7 +5,8 @@
 // The motion of the sidebar (issue #215, items 4 and 5; docs/sidebar-design.md,
 // "Performance rules" 1, 2 and 6): the tests read the layer animators and
 // assert that only transform and opacity animate, that the page card follows
-// the sidebar with a transform while its bounds change in one step, and that
+// the sidebar with a transform only while its bounds change in one step (and the
+// page, a native view, stays under it frame by frame), and that
 // under reduced motion no transform animates and every opacity animation lasts
 // 140 ms or less. Run with ./aerie test-cpp --target aerie_interactive_ui_tests.
 
@@ -19,6 +20,7 @@
 
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/run_until.h"
 #include "base/time/time.h"
@@ -63,6 +65,7 @@
 #include "ui/compositor/test/layer_animator_test_controller.h"
 #include "ui/events/event.h"
 #include "ui/gfx/animation/animation_test_api.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/gfx/geometry/point_conversions.h"
 #include "ui/views/view.h"
 #include "ui/views/view_observer.h"
@@ -321,7 +324,10 @@ IN_PROC_BROWSER_TEST_P(AerieSidebarReducedMotionUiTest, ReducedMotionOpensAndClo
   ASSERT_TRUE(base::test::RunUntil([&] { return sidebar()->closing_row_count() == 0u; }));
 }
 
-IN_PROC_BROWSER_TEST_F(AerieSidebarMotionUiTest, HideAndShowAnimateOnlyTheColumnAndTheCardSnaps) {
+// With motion on the card follows the column, and only its transform animates:
+// its bounds are the new ones in one step and nothing lays out per frame. The
+// card gets a layer for the slide and gives it up when the slide has ended.
+IN_PROC_BROWSER_TEST_F(AerieSidebarMotionUiTest, HideAndShowAnimateOnlyTheTransformOfTheColumnAndTheCard) {
   ForceReducedMotion(false);
   ASSERT_TRUE(base::test::RunUntil([&] { return region()->width() > 0; }));
   const int column_width = region()->width();
@@ -334,29 +340,39 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarMotionUiTest, HideAndShowAnimateOnlyTheColumn
   EXPECT_FALSE(Animates(column, ui::LayerAnimationElement::OPACITY));
   EXPECT_TRUE(OnlyTransformAndOpacityAnimate(column));
 
-  // The card has its new bounds in one step and never gets a layer of its own:
-  // a card transform cannot move the page (see the next test).
+  // The card has its new bounds in one step, and a layer that animates its
+  // transform and nothing else (no bounds, no opacity).
   ASSERT_TRUE(base::test::RunUntil([&] { return card()->width() > card_before.width(); }));
   const gfx::Rect card_after = card()->bounds();
   EXPECT_GE(card_after.width() - card_before.width(), column_width - 2);
-  EXPECT_FALSE(card()->layer());
+  ASSERT_TRUE(card()->layer());
+  EXPECT_TRUE(Animates(card()->layer(), ui::LayerAnimationElement::TRANSFORM));
+  EXPECT_FALSE(Animates(card()->layer(), ui::LayerAnimationElement::OPACITY));
+  EXPECT_FALSE(Animates(card()->layer(), ui::LayerAnimationElement::BOUNDS));
+  EXPECT_TRUE(OnlyTransformAndOpacityAnimate(card()->layer()));
+  EXPECT_EQ(card()->layer()->GetTargetTransform(), gfx::Transform());
 
   // Nothing lays out per frame: the card's bounds stay what they are for the
-  // whole animation.
+  // whole animation, and the card does not keep its layer afterwards.
   ASSERT_TRUE(base::test::RunUntil([&] { return region()->aerie_sidebar_hidden(); }));
   EXPECT_EQ(card()->bounds(), card_after);
-  EXPECT_FALSE(card()->layer());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !card()->layer(); }));
+  EXPECT_EQ(card()->bounds(), card_after);
 
-  // Show: the card is narrower at once.
+  // Show: the card is narrower at once, and follows.
   chrome::ExecuteCommand(browser(), IDC_CTRL_S_SHORTCUT);
   EXPECT_TRUE(Animates(region()->layer(), ui::LayerAnimationElement::TRANSFORM));
   EXPECT_TRUE(OnlyTransformAndOpacityAnimate(region()->layer()));
   ASSERT_TRUE(base::test::RunUntil([&] { return card()->width() < card_after.width(); }));
   const gfx::Rect card_shown = card()->bounds();
-  EXPECT_FALSE(card()->layer());
+  ASSERT_TRUE(card()->layer());
+  EXPECT_TRUE(Animates(card()->layer(), ui::LayerAnimationElement::TRANSFORM));
+  EXPECT_FALSE(Animates(card()->layer(), ui::LayerAnimationElement::OPACITY));
+  EXPECT_TRUE(OnlyTransformAndOpacityAnimate(card()->layer()));
   const base::TimeTicks until = base::TimeTicks::Now() + base::Milliseconds(400);
   base::test::RunUntil([&] { return base::TimeTicks::Now() >= until; });
   EXPECT_EQ(card()->bounds(), card_shown);
+  EXPECT_FALSE(card()->layer());
 }
 
 // A hide that slides draws: the column keeps real bounds, at its own width, for
@@ -506,28 +522,110 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarMotionUiTest, ThePageIsUnderTheCardAfterHideA
   ASSERT_TRUE(base::test::RunUntil([&] { return region()->width() > 0; }));
   views::Widget* widget = browser_view()->GetWidget();
   content::WebContents* contents = browser()->tab_strip_model()->GetActiveWebContents();
-  auto expect_the_page_under_the_card = [&](const char* when) {
-    // Let the card's follow and its release timer finish.
-    const base::TimeTicks until = base::TimeTicks::Now() + base::Milliseconds(700);
-    base::test::RunUntil([&] { return base::TimeTicks::Now() >= until; });
+  // The page's layers are where the card draws its contents view, now: the
+  // contents view's screen position folds in the card's current transform, so
+  // the same expectation holds at rest and on every frame of a slide. At rest
+  // the two are the same pixel; in flight the transform is fractional, and the
+  // view's position rounds it down where the layer's rounds it to nearest, so
+  // `tolerance` is 1 px there.
+  auto expect_the_page_under_the_card = [&](const std::string& when, int tolerance) {
     gfx::Point expected =
         browser_view()->multi_contents_view()->GetActiveContentsView()->GetBoundsInScreen().origin();
     expected -= widget->GetWindowBoundsInScreen().OffsetFromOrigin();
-    EXPECT_EQ(PageLayerOrigin(contents, widget), expected) << when;
+    auto expect_near = [&](gfx::Point actual, const std::string& what) {
+      EXPECT_LE(std::abs(actual.x() - expected.x()), tolerance) << what << ": " << actual.ToString() << " against " << expected.ToString();
+      EXPECT_LE(std::abs(actual.y() - expected.y()), tolerance) << what << ": " << actual.ToString() << " against " << expected.ToString();
+    };
+    expect_near(PageLayerOrigin(contents, widget), when);
     // And the layer of the page's own view inside it, which the compositor
     // draws the web content in.
     gfx::PointF inner;
     ui::Layer::ConvertPointToLayer(
         contents->GetRenderWidgetHostView()->GetNativeView()->layer(),
         widget->GetLayer(), /*use_target_transform=*/false, &inner);
-    EXPECT_EQ(gfx::ToRoundedPoint(inner), expected) << when << " (render widget view)";
+    expect_near(gfx::ToRoundedPoint(inner), when + " (render widget view)");
   };
-  expect_the_page_under_the_card("before");
-  chrome::ExecuteCommand(browser(), IDC_CTRL_S_SHORTCUT);
+  auto settle = [&](const char* when) {
+    // Let the card's follow finish and give up its layer.
+    const base::TimeTicks until = base::TimeTicks::Now() + base::Milliseconds(700);
+    base::test::RunUntil([&] { return base::TimeTicks::Now() >= until; });
+    EXPECT_FALSE(card()->layer()) << when;
+    expect_the_page_under_the_card(when, /*tolerance=*/0);
+  };
+  // Toggles the sidebar and checks the page on every frame the test can see of
+  // the slide, until the card is at rest. Returns how many of them were in
+  // flight (the card still off its resting place).
+  auto slide = [&](const char* when) {
+    const std::string at = when;
+    chrome::ExecuteCommand(browser(), IDC_CTRL_S_SHORTCUT);
+    bool started = false;
+    int frames = 0;
+    int in_flight = 0;
+    base::test::RunUntil([&] {
+      ui::Layer* layer = card()->layer();
+      if (layer && layer->GetAnimator()->is_animating()) {
+        started = true;
+        ++frames;
+        if (!layer->transform().IsIdentity()) {
+          ++in_flight;
+        }
+        expect_the_page_under_the_card(at + ", frame " + base::NumberToString(frames), /*tolerance=*/1);
+      }
+      return started && !(layer && layer->GetAnimator()->is_animating());
+    });
+    EXPECT_TRUE(started) << at;
+    EXPECT_GE(in_flight, 2) << at << ": the slide was not seen mid-way";
+    return in_flight;
+  };
+  settle("before");
+  slide("hiding");
   ASSERT_TRUE(base::test::RunUntil([&] { return region()->aerie_sidebar_hidden(); }));
-  expect_the_page_under_the_card("hidden");
-  chrome::ExecuteCommand(browser(), IDC_CTRL_S_SHORTCUT);
-  expect_the_page_under_the_card("shown again");
+  settle("hidden");
+  slide("showing");
+  settle("shown again");
+}
+
+// The card gives up its layer when its animation ends, whatever the length of
+// the slide: at four times the duration (a slow machine, a janky frame) the
+// layer is still there where a fixed timer would have fired, and it is gone
+// after the end with the page exactly under the card.
+IN_PROC_BROWSER_TEST_F(AerieSidebarMotionUiTest, ASlowSlideKeepsTheCardLayerUntilItEndsAndThenTheNativePageIsExact) {
+  ForceReducedMotion(false);
+  ASSERT_TRUE(base::test::RunUntil([&] { return region()->width() > 0; }));
+  gfx::ScopedAnimationDurationScaleMode slow(
+      gfx::ScopedAnimationDurationScaleMode::SLOW_DURATION);
+  views::Widget* widget = browser_view()->GetWidget();
+  content::WebContents* contents = browser()->tab_strip_model()->GetActiveWebContents();
+  auto page_is_exact = [&](const char* when) {
+    gfx::Point expected =
+        browser_view()->multi_contents_view()->GetActiveContentsView()->GetBoundsInScreen().origin();
+    expected -= widget->GetWindowBoundsInScreen().OffsetFromOrigin();
+    EXPECT_EQ(PageLayerOrigin(contents, widget), expected) << when;
+  };
+  // A hide, then a show: both slide for about 800 ms and 1120 ms. The hide of
+  // the column leaves the layout at its unscaled duration, which does not
+  // matter to the card.
+  for (const char* when : {"hide", "show"}) {
+    chrome::ExecuteCommand(browser(), IDC_CTRL_S_SHORTCUT);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return card()->layer() && card()->layer()->GetAnimator()->is_animating();
+    })) << when;
+    // Well past the 250 ms of the old release timer: still sliding, still on
+    // its own layer.
+    const base::TimeTicks past_the_old_timer = base::TimeTicks::Now() + base::Milliseconds(450);
+    base::test::RunUntil([&] { return base::TimeTicks::Now() >= past_the_old_timer; });
+    ASSERT_TRUE(card()->layer()) << when;
+    EXPECT_TRUE(card()->layer()->GetAnimator()->is_animating()) << when;
+    // It ends by itself, and lets go of the layer.
+    ASSERT_TRUE(base::test::RunUntil([&] { return !card()->layer(); })) << when;
+    // The page's final layout runs in the next layout pass.
+    const base::TimeTicks settled = base::TimeTicks::Now() + base::Milliseconds(200);
+    base::test::RunUntil([&] { return base::TimeTicks::Now() >= settled; });
+    page_is_exact(when);
+    if (std::string(when) == "hide") {
+      ASSERT_TRUE(base::test::RunUntil([&] { return region()->aerie_sidebar_hidden(); }));
+    }
+  }
 }
 
 IN_PROC_BROWSER_TEST_P(AerieSidebarReducedMotionUiTest, ReducedMotionFadesTheColumnAndTheCardSnaps) {
@@ -546,19 +644,14 @@ IN_PROC_BROWSER_TEST_P(AerieSidebarReducedMotionUiTest, ReducedMotionFadesTheCol
 
   // The card snaps: new bounds, no animation on its layer.
   ASSERT_TRUE(base::test::RunUntil([&] { return card()->width() > card_before.width(); }));
-  if (card()->layer()) {
-    EXPECT_FALSE(card()->layer()->GetAnimator()->is_animating());
-    EXPECT_TRUE(card()->layer()->transform().IsIdentity());
-  }
+  EXPECT_FALSE(card()->layer());
 
   ASSERT_TRUE(base::test::RunUntil([&] { return region()->aerie_sidebar_hidden(); }));
   chrome::ExecuteCommand(browser(), IDC_CTRL_S_SHORTCUT);
   EXPECT_FALSE(Animates(region()->layer(), ui::LayerAnimationElement::TRANSFORM));
   EXPECT_LE(OpacityDuration(region()->layer()), base::Milliseconds(140));
   ASSERT_TRUE(base::test::RunUntil([&] { return card()->width() < card_before.width() + 1; }));
-  if (card()->layer()) {
-    EXPECT_FALSE(card()->layer()->GetAnimator()->is_animating());
-  }
+  EXPECT_FALSE(card()->layer());
 }
 
 // The tab drag tests (item 8, and issue #182) are in aerie_sidebar_drag_uitest.cc.

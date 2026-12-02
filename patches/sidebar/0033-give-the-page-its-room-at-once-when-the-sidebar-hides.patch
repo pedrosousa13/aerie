@@ -2,9 +2,8 @@ Aerie-Purpose: Give the page its room in one step when the Aerie sidebar hides, 
 Aerie-Upstream-Area: chrome/browser/ui/views/frame (vertical_tab_strip_region_view.*)
 Aerie-Kind: hook
 
-Issue #215 (item 5 of the rest of #177). The page card does not follow the column with a transform: it takes its new bounds in one
-step and only the column animates. A card transform cannot move the page. The page's native view is a layer of the window, not of the
-card, and NativeViewHost::Layout places it in window coordinates with the card's layer transform at that moment folded in; the layout that
+Issue #215 (item 5 of the rest of #177). The page card takes its new bounds in one step. (Since #219, patch 0059, the card then follows
+the column with a transform that starts after the layout.) A card transform that is on while the layout runs puts the page off. NativeViewHost::Layout places the page's native view in window coordinates with the card's layer transform at that moment folded in; the layout that
 follows a bounds change ran after the transform started, so the page stayed one column width off (right after a hide, left after a show).
 
 A show already gave the page its room in one step. A hide used to hold the room until the slide had ended; now it gives it at once and

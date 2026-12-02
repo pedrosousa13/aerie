@@ -228,3 +228,6 @@ sidebar/0057-add-the-recent-tabs-row-to-the-sidebar-section-of-settings.patch
 
 # Tab preview card (#270): the snapshots switch in Settings.
 sidebar/0058-add-the-tab-preview-card-row-to-the-sidebar-section-of-settings.patch
+
+# The page card slides with the sidebar (#219): the card's transform follows the column, set after the layout that places the page.
+sidebar/0059-make-the-page-card-follow-the-sidebar-with-a-transform.patch
