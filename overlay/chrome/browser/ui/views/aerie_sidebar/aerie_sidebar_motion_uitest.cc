@@ -546,7 +546,7 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarMotionUiTest, ThePageIsUnderTheCardAfterHideA
     expect_near(gfx::ToRoundedPoint(inner), when + " (render widget view)");
   };
   auto settle = [&](const char* when) {
-    // Let the card's follow and its release timer finish.
+    // Let the card's follow finish and give up its layer.
     const base::TimeTicks until = base::TimeTicks::Now() + base::Milliseconds(700);
     base::test::RunUntil([&] { return base::TimeTicks::Now() >= until; });
     EXPECT_FALSE(card()->layer()) << when;
