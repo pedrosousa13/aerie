@@ -207,7 +207,7 @@ void WorkspaceEraseHost::ErasePartition(const std::string& workspace_id,
 void WorkspaceEraseHost::EraseGrants(const std::string& workspace_id,
                                      base::OnceClosure done) {
   const aerie_workspaces::WorkspacePermissionKey key(workspace_id);
-  content_settings::HostContentSettingsMap* map =
+  HostContentSettingsMap* map =
       HostContentSettingsMapFactory::GetForProfile(profile_);
   if (map && key.is_workspace()) {
     for (const auto* info :

@@ -36,6 +36,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/test/base/ui_test_utils.h"
 #include "components/aerie_tab_model/archive.h"
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/aerie_tab_model/tab_model_prefs.h"
@@ -46,7 +47,12 @@
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browsing_data_remover.h"
+#include "content/public/browser/permission_controller.h"
+#include "content/public/browser/permission_descriptor_util.h"
+#include "content/public/browser/permission_result.h"
+#include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "content/public/browser/aerie_workspace_permission_key.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_instance.h"
@@ -260,6 +266,14 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   content::WebContents* a = OpenIn("ws-a");
   ASSERT_TRUE(a);
   AutoRespond(a, permissions::PermissionRequestManager::ACCEPT_ALL);
+  {
+    auto r = profile_->GetPermissionController()->GetPermissionResultForCurrentDocument(
+        content::PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
+            blink::PermissionType::NOTIFICATIONS),
+        a->GetPrimaryMainFrame());
+    LOG(ERROR) << "DIAG before: status=" << static_cast<int>(r.status)
+               << " source=" << static_cast<int>(r.source);
+  }
   EXPECT_EQ("granted", RequestNotifications(a));
   EXPECT_EQ("granted", NotificationPermission(a));
   // A second tab of the same Workspace reads the grant.
@@ -375,8 +389,10 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
 
   EXPECT_EQ("", content::EvalJs(a, "document.cookie"));
   EXPECT_EQ("", content::EvalJs(b, "document.cookie"));
-  EXPECT_EQ(nullptr, content::EvalJs(a, "localStorage.getItem('who')"));
-  EXPECT_EQ(nullptr, content::EvalJs(b, "localStorage.getItem('who')"));
+  EXPECT_EQ(true,
+            content::EvalJs(a, "localStorage.getItem('who') === null"));
+  EXPECT_EQ(true,
+            content::EvalJs(b, "localStorage.getItem('who') === null"));
 }
 
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
@@ -461,7 +477,8 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   content::WebContents* back = OpenIn("ws-a");
   ASSERT_TRUE(back);
   EXPECT_EQ("", content::EvalJs(back, "document.cookie"));
-  EXPECT_EQ(nullptr, content::EvalJs(back, "localStorage.getItem('who')"));
+  EXPECT_EQ(true,
+            content::EvalJs(back, "localStorage.getItem('who') === null"));
   EXPECT_EQ("default", NotificationPermission(back));
   EXPECT_EQ("who=B", content::EvalJs(b, "document.cookie"));
   EXPECT_EQ("B", content::EvalJs(b, "localStorage.getItem('who')"));
@@ -486,8 +503,8 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
       AerieWorkspacePartition::DirectoryFor(profile_->GetPath(), "ws-a");
   const base::FilePath dir_b =
       AerieWorkspacePartition::DirectoryFor(profile_->GetPath(), "ws-b");
-  EXPECT_EQ(dir_a, a->GetSiteInstance()->GetStoragePartition()->GetPath());
-  EXPECT_EQ(dir_b, b->GetSiteInstance()->GetStoragePartition()->GetPath());
+  EXPECT_EQ(dir_a, a->GetPrimaryMainFrame()->GetProcess()->GetStoragePartition()->GetPath());
+  EXPECT_EQ(dir_b, b->GetPrimaryMainFrame()->GetProcess()->GetStoragePartition()->GetPath());
   {
     base::ScopedAllowBlockingForTesting allow_blocking;
     ASSERT_TRUE(base::DirectoryExists(dir_a));
@@ -557,7 +574,8 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   content::WebContents* again = OpenPrivate("ws-private");
   ASSERT_TRUE(again);
   EXPECT_EQ("", content::EvalJs(again, "document.cookie"));
-  EXPECT_EQ(nullptr, content::EvalJs(again, "localStorage.getItem('who')"));
+  EXPECT_EQ(true,
+            content::EvalJs(again, "localStorage.getItem('who') === null"));
   // It never had a directory, and has none now.
   base::ScopedAllowBlockingForTesting allow_blocking;
   EXPECT_FALSE(base::PathExists(AerieWorkspacePartition::DirectoryFor(
@@ -590,9 +608,12 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
                                         "typeof chrome.send === 'undefined'"));
 
   // The test page answers only to the switch, and offers no erase.
-  content::WebContents* test_page = content::WebContents::Create(
-      content::WebContents::CreateParams(profile_));
-  ASSERT_TRUE(content::NavigateToURL(test_page, GURL("chrome://workspace-test/")));
+  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+      browser(), GURL("chrome://workspace-test/"),
+      WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  content::WebContents* test_page =
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ("object", content::EvalJs(test_page, "typeof workspaceTest"));
   EXPECT_EQ(false,
             content::EvalJs(test_page,
