@@ -1,0 +1,486 @@
+// Copyright 2026 The Aerie Authors
+// You can use, redistribute, and/or modify this source code under
+// the terms of the GPL-3.0 license that can be found in the LICENSE file.
+
+#include "chrome/browser/ui/webui/aerie_workspace_test/aerie_workspace_test_ui.h"
+
+#include <memory>
+#include <string>
+#include <utility>
+
+#include "base/command_line.h"
+#include "base/functional/bind.h"
+#include "base/memory/ref_counted_memory.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
+#include "base/values.h"
+#include "chrome/browser/aerie_tab_model/browser_workspace_tabs.h"
+#include "chrome/browser/aerie_tab_model/tab_model_service.h"
+#include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
+#include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/aerie_workspaces/workspace_partition.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/content_settings/core/common/content_settings.h"
+#include "components/content_settings/core/common/content_settings_types.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/history_types.h"
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/devtools_agent_host.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
+#include "content/public/browser/storage_partition.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_ui.h"
+#include "content/public/browser/web_ui_data_source.h"
+#include "content/public/browser/web_ui_message_handler.h"
+#include "mojo/public/cpp/bindings/pending_remote.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/remote.h"
+#include "net/base/host_port_pair.h"
+#include "net/base/network_anonymization_key.h"
+#include "services/network/public/mojom/host_resolver.mojom.h"
+#include "services/network/public/mojom/network_context.mojom.h"
+#include "url/gurl.h"
+
+namespace aerie_workspaces {
+
+namespace {
+
+// The page has no text a person reads: it is a test tool.
+constexpr char kHtml[] = R"(<!doctype html>
+<meta charset="utf-8">
+<title>workspace-test</title>
+<pre id="out"></pre>
+<script src="workspace_test.js"></script>
+)";
+
+// cr.sendWithPromise without cr.js: the handler answers cr.webUIResponse.
+constexpr char kJs[] = R"(
+const pending = new Map();
+let nextId = 0;
+window.cr = {
+  webUIResponse(id, ok, value) {
+    const p = pending.get(id);
+    pending.delete(id);
+    if (p) { ok ? p.resolve(value) : p.reject(value); }
+  },
+  webUIListenerCallback() {},
+};
+function call(name, ...args) {
+  const id = 'ws' + (nextId++);
+  return new Promise((resolve, reject) => {
+    pending.set(id, {resolve, reject});
+    chrome.send('workspaceTest.' + name, [id, ...args]);
+  });
+}
+window.workspaceTest = {
+  open: (url, ws, background) => call('open', url, ws || '', !!background),
+  list: () => call('list'),
+  move: (index, ws) => call('move', index, ws),
+  activate: (index) => call('activate', index),
+  close: (index) => call('close', index),
+  activateWorkspace: (ws) => call('activateWorkspace', ws),
+  openExternal: (url) => call('openExternal', url),
+  setPermission: (origin, name, value, ws) =>
+      call('setPermission', origin, name, value, ws),
+  history: (ws) => call('history', ws),
+  omnibox: (ws, text) => call('omnibox', ws, text),
+  resolve: (ws, host) => call('resolve', ws, host),
+  dnsCache: (ws) => call('dnsCache', ws),
+  setClientCertChoice: (ws, host, cert) =>
+      call('setClientCertChoice', ws, host, cert),
+  clientCertChoice: (ws, host) => call('clientCertChoice', ws, host),
+};
+)";
+
+// Answers one ResolveHost call, then deletes itself.
+class ResolveHostWaiter : public network::mojom::ResolveHostClient {
+ public:
+  using Done = base::OnceCallback<void(int net_error)>;
+  ResolveHostWaiter(
+      Done done,
+      mojo::PendingReceiver<network::mojom::ResolveHostClient> receiver)
+      : done_(std::move(done)), receiver_(this, std::move(receiver)) {
+    receiver_.set_disconnect_handler(
+        base::BindOnce(&ResolveHostWaiter::OnComplete, base::Unretained(this),
+                       -1, net::ResolveErrorInfo(-1), std::nullopt,
+                       std::nullopt));
+  }
+
+  void OnTextResults(const std::vector<std::string>&) override {}
+  void OnHostnameResults(const std::vector<net::HostPortPair>&) override {}
+  void OnComplete(int32_t result,
+                  const net::ResolveErrorInfo& resolve_error_info,
+                  const std::optional<net::AddressList>& resolved_addresses,
+                  const std::optional<net::HostResolverEndpointResults>&
+                      endpoint_results_with_metadata) override {
+    std::move(done_).Run(result);
+    delete this;
+  }
+
+ private:
+  Done done_;
+  mojo::Receiver<network::mojom::ResolveHostClient> receiver_;
+};
+
+class WorkspaceTestHandler : public content::WebUIMessageHandler {
+ public:
+  WorkspaceTestHandler() = default;
+  ~WorkspaceTestHandler() override = default;
+
+  void RegisterMessages() override {
+    Register("workspaceTest.open", &WorkspaceTestHandler::HandleOpen);
+    Register("workspaceTest.list", &WorkspaceTestHandler::HandleList);
+    Register("workspaceTest.move", &WorkspaceTestHandler::HandleMove);
+    Register("workspaceTest.activate", &WorkspaceTestHandler::HandleActivate);
+    Register("workspaceTest.close", &WorkspaceTestHandler::HandleClose);
+    Register("workspaceTest.activateWorkspace",
+             &WorkspaceTestHandler::HandleActivateWorkspace);
+    Register("workspaceTest.openExternal",
+             &WorkspaceTestHandler::HandleOpenExternal);
+    Register("workspaceTest.setPermission",
+             &WorkspaceTestHandler::HandleSetPermission);
+    Register("workspaceTest.history", &WorkspaceTestHandler::HandleHistory);
+    Register("workspaceTest.resolve", &WorkspaceTestHandler::HandleResolve);
+    Register("workspaceTest.omnibox", &WorkspaceTestHandler::HandleNotYet);
+    Register("workspaceTest.dnsCache", &WorkspaceTestHandler::HandleNotYet);
+    Register("workspaceTest.setClientCertChoice",
+             &WorkspaceTestHandler::HandleNotYet);
+    Register("workspaceTest.clientCertChoice",
+             &WorkspaceTestHandler::HandleNotYet);
+  }
+
+ private:
+  using Handler = void (WorkspaceTestHandler::*)(const base::ListValue&);
+  void Register(const char* name, Handler handler) {
+    web_ui()->RegisterMessageCallback(
+        name, base::BindRepeating(handler, base::Unretained(this)));
+  }
+
+  BrowserWindowInterface* GetBrowser() {
+    tabs::TabInterface* tab =
+        tabs::TabInterface::MaybeGetFromContents(web_ui()->GetWebContents());
+    return tab ? tab->GetBrowserWindowInterface() : nullptr;
+  }
+
+  aerie_tab_model::TabModelService* Service() {
+    BrowserWindowInterface* browser = GetBrowser();
+    return browser ? aerie_tab_model::TabModelServiceFactory::GetForProfile(
+                         browser->GetProfile())
+                   : nullptr;
+  }
+
+  void Reply(const base::ListValue& args, base::Value value) {
+    AllowJavascript();
+    ResolveJavascriptCallback(args[0], value);
+  }
+
+  void Fail(const base::ListValue& args, const char* why) {
+    AllowJavascript();
+    RejectJavascriptCallback(args[0], base::Value(why));
+  }
+
+  int IndexArg(const base::ListValue& args, size_t i, TabStripModel* strip) {
+    if (args.size() <= i || !args[i].is_int()) {
+      return -1;
+    }
+    const int index = args[i].GetInt();
+    return (index >= 0 && index < strip->count()) ? index : -1;
+  }
+
+  // A Workspace id from the page: validated, and created as a test Workspace
+  // when the page has not seen it. Empty when it is not a valid id.
+  std::string WorkspaceArg(const base::ListValue& args, size_t i) {
+    auto* service = Service();
+    if (!service || args.size() <= i || !args[i].is_string()) {
+      return std::string();
+    }
+    const std::string& id = args[i].GetString();
+    return service->AddTestWorkspace(id) ? id : std::string();
+  }
+
+  void HandleOpen(const base::ListValue& args) {
+    BrowserWindowInterface* browser = GetBrowser();
+    if (!browser || args.size() != 4 || !args[1].is_string() ||
+        !args[2].is_string() || !args[3].is_bool()) {
+      return Fail(args, "bad open");
+    }
+    NavigateParams params(browser, GURL(args[1].GetString()),
+                          ui::PAGE_TRANSITION_TYPED);
+    params.disposition = args[3].GetBool()
+                             ? WindowOpenDisposition::kNewBackgroundTab
+                             : WindowOpenDisposition::kNewForegroundTab;
+    if (!args[2].GetString().empty()) {
+      const std::string workspace = WorkspaceArg(args, 2);
+      if (workspace.empty()) {
+        return Fail(args, "bad workspace");
+      }
+      params.storage_partition_config =
+          AerieWorkspacePartition::ConfigFor(browser->GetProfile(), workspace);
+    }
+    Navigate(&params);
+    base::DictValue result;
+    result.Set("index", browser->GetTabStripModel()->GetIndexOfWebContents(
+                            params.navigated_or_inserted_contents));
+    Reply(args, base::Value(std::move(result)));
+  }
+
+  void HandleOpenExternal(const base::ListValue& args) {
+    BrowserWindowInterface* browser = GetBrowser();
+    if (!browser || args.size() != 2 || !args[1].is_string()) {
+      return Fail(args, "bad openExternal");
+    }
+    // What a link from another app does: a new foreground tab, no source tab and
+    // no Workspace asked for. The window's active Workspace takes it.
+    NavigateParams params(browser, GURL(args[1].GetString()),
+                          ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+    params.disposition = WindowOpenDisposition::kNewForegroundTab;
+    Navigate(&params);
+    Reply(args, base::Value(base::DictValue()));
+  }
+
+  void HandleList(const base::ListValue& args) {
+    BrowserWindowInterface* browser = GetBrowser();
+    auto* service = Service();
+    if (!browser || !service) {
+      return Fail(args, "no browser");
+    }
+    TabStripModel* strip = browser->GetTabStripModel();
+    base::ListValue tabs;
+    for (int i = 0; i < strip->count(); ++i) {
+      content::WebContents* contents = strip->GetWebContentsAt(i);
+      // The Workspace is the tab's own, from its Tab Model record.
+      const aerie_tab_model::TabRecord* record = service->model()->GetTab(
+          service->adapter()->RecordIdForTab(strip->GetTabAtIndex(i)));
+      base::DictValue tab;
+      tab.Set("index", i);
+      tab.Set("targetId",
+              content::DevToolsAgentHost::GetOrCreateFor(contents)->GetId());
+      tab.Set("url", contents->GetLastCommittedURL().spec());
+      tab.Set("title", contents->GetTitle());
+      tab.Set("workspace", record ? record->workspace_id : std::string());
+      const base::Process& process =
+          contents->GetPrimaryMainFrame()->GetProcess()->GetProcess();
+      if (process.IsValid()) {
+        tab.Set("pid", static_cast<int>(process.Pid()));
+      }
+      tab.Set("active", strip->active_index() == i);
+      tabs.Append(std::move(tab));
+    }
+    Reply(args, base::Value(std::move(tabs)));
+  }
+
+  void HandleMove(const base::ListValue& args) {
+    BrowserWindowInterface* browser = GetBrowser();
+    auto* service = Service();
+    if (!browser || !service) {
+      return Fail(args, "no browser");
+    }
+    TabStripModel* strip = browser->GetTabStripModel();
+    const int index = IndexArg(args, 1, strip);
+    const std::string workspace = WorkspaceArg(args, 2);
+    if (index < 0 || args.size() != 3 || workspace.empty()) {
+      return Fail(args, "bad move");
+    }
+    const std::string tab_id =
+        service->adapter()->RecordIdForTab(strip->GetTabAtIndex(index));
+    aerie_tab_model::BrowserWorkspaceTabs tabs(service, browser);
+    if (tabs.tabs().MoveToWorkspace(tab_id, workspace).empty()) {
+      return Fail(args, "move refused");
+    }
+    Reply(args, base::Value(base::DictValue()));
+  }
+
+  void HandleActivate(const base::ListValue& args) {
+    BrowserWindowInterface* browser = GetBrowser();
+    if (!browser) {
+      return Fail(args, "no browser");
+    }
+    const int index = IndexArg(args, 1, browser->GetTabStripModel());
+    if (index < 0) {
+      return Fail(args, "bad activate");
+    }
+    const double ms = base::Time::Now().InMillisecondsFSinceUnixEpoch();
+    browser->GetTabStripModel()->ActivateTabAt(index);
+    base::DictValue result;
+    result.Set("ms", ms);
+    Reply(args, base::Value(std::move(result)));
+  }
+
+  void HandleClose(const base::ListValue& args) {
+    BrowserWindowInterface* browser = GetBrowser();
+    if (!browser) {
+      return Fail(args, "no browser");
+    }
+    const int index = IndexArg(args, 1, browser->GetTabStripModel());
+    if (index < 0) {
+      return Fail(args, "bad close");
+    }
+    browser->GetTabStripModel()->CloseWebContentsAt(index,
+                                                    TabCloseTypes::CLOSE_NONE);
+    Reply(args, base::Value(base::DictValue()));
+  }
+
+  void HandleActivateWorkspace(const base::ListValue& args) {
+    auto* service = Service();
+    const std::string workspace = WorkspaceArg(args, 1);
+    if (!service || workspace.empty() ||
+        !service->ActivateTestWorkspace(workspace)) {
+      return Fail(args, "bad workspace");
+    }
+    Reply(args, base::Value(base::DictValue()));
+  }
+
+  // Grants and history are per profile until their own issues split them by
+  // Workspace; the Workspace argument is checked and otherwise unused.
+  void HandleSetPermission(const base::ListValue& args) {
+    BrowserWindowInterface* browser = GetBrowser();
+    if (!browser || args.size() != 5 || !args[1].is_string() ||
+        !args[2].is_string() || !args[3].is_string() ||
+        WorkspaceArg(args, 4).empty()) {
+      return Fail(args, "bad setPermission");
+    }
+    ContentSettingsType type;
+    const std::string& name = args[2].GetString();
+    if (name == "notifications") {
+      type = ContentSettingsType::NOTIFICATIONS;
+    } else if (name == "geolocation") {
+      type = ContentSettingsType::GEOLOCATION;
+    } else if (name == "camera") {
+      type = ContentSettingsType::MEDIA_STREAM_CAMERA;
+    } else if (name == "microphone") {
+      type = ContentSettingsType::MEDIA_STREAM_MIC;
+    } else {
+      return Fail(args, "unknown permission");
+    }
+    ContentSetting setting;
+    const std::string& value = args[3].GetString();
+    if (value == "allow") {
+      setting = CONTENT_SETTING_ALLOW;
+    } else if (value == "block") {
+      setting = CONTENT_SETTING_BLOCK;
+    } else if (value == "default") {
+      setting = CONTENT_SETTING_DEFAULT;
+    } else {
+      return Fail(args, "unknown value");
+    }
+    const GURL origin(args[1].GetString());
+    if (!origin.is_valid()) {
+      return Fail(args, "bad origin");
+    }
+    HostContentSettingsMapFactory::GetForProfile(browser->GetProfile())
+        ->SetContentSettingDefaultScope(origin, GURL(), type, setting);
+    Reply(args, base::Value(base::DictValue()));
+  }
+
+  void HandleHistory(const base::ListValue& args) {
+    BrowserWindowInterface* browser = GetBrowser();
+    history::HistoryService* history =
+        browser ? HistoryServiceFactory::GetForProfile(
+                      browser->GetProfile(), ServiceAccessType::EXPLICIT_ACCESS)
+                : nullptr;
+    if (!history || WorkspaceArg(args, 1).empty()) {
+      return Fail(args, "no history");
+    }
+    history::QueryOptions options;
+    options.max_count = 500;
+    history->QueryHistory(
+        std::u16string(), options,
+        base::BindOnce(&WorkspaceTestHandler::OnHistory,
+                       weak_factory_.GetWeakPtr(), args[0].Clone()),
+        &tracker_);
+  }
+
+  void OnHistory(base::Value callback_id, history::QueryResults results) {
+    base::ListValue urls;
+    for (const history::URLResult& result : results) {
+      urls.Append(result.url().spec());
+    }
+    AllowJavascript();
+    ResolveJavascriptCallback(callback_id, base::Value(std::move(urls)));
+  }
+
+  void HandleResolve(const base::ListValue& args) {
+    BrowserWindowInterface* browser = GetBrowser();
+    const std::string workspace = WorkspaceArg(args, 1);
+    if (!browser || workspace.empty() || args.size() != 3 ||
+        !args[2].is_string()) {
+      return Fail(args, "bad resolve");
+    }
+    Profile* profile = browser->GetProfile();
+    auto config = AerieWorkspacePartition::ConfigFor(profile, workspace);
+    if (!config) {
+      return Fail(args, "bad workspace");
+    }
+    // Through the Workspace's own network context, so its resolver answers.
+    content::StoragePartition* partition =
+        profile->GetStoragePartition(*config, /*can_create=*/true);
+    partition->GetNetworkContext()->CreateHostResolver(
+        std::nullopt, resolver_.BindNewPipeAndPassReceiver());
+    mojo::PendingRemote<network::mojom::ResolveHostClient> client;
+    new ResolveHostWaiter(
+        base::BindOnce(&WorkspaceTestHandler::OnResolved,
+                       weak_factory_.GetWeakPtr(), args[0].Clone()),
+        client.InitWithNewPipeAndPassReceiver());
+    resolver_->ResolveHost(
+        network::mojom::HostResolverHost::NewHostPortPair(
+            net::HostPortPair(args[2].GetString(), 80)),
+        net::NetworkAnonymizationKey(), nullptr, std::move(client));
+  }
+
+  void OnResolved(base::Value callback_id, int net_error) {
+    resolver_.reset();
+    AllowJavascript();
+    ResolveJavascriptCallback(callback_id, base::Value(base::DictValue()));
+  }
+
+  // dnsCache, setClientCertChoice and clientCertChoice read or write state of
+  // the network service that has no API a browser test can reach (a host cache
+  // dump, the client certificate choice cache). omnibox would only show the
+  // profile's history until history is split by Workspace. They refuse, so the
+  // probes that need them stay expected to fail.
+  void HandleNotYet(const base::ListValue& args) {
+    Fail(args, "not available yet");
+  }
+
+  mojo::Remote<network::mojom::HostResolver> resolver_;
+  base::CancelableTaskTracker tracker_;
+  base::WeakPtrFactory<WorkspaceTestHandler> weak_factory_{this};
+};
+
+}  // namespace
+
+bool WorkspaceTestUIConfig::IsWebUIEnabled(
+    content::BrowserContext* browser_context) {
+  return base::CommandLine::ForCurrentProcess()->HasSwitch(
+      aerie_tab_model::TabModelService::kTestWorkspacesSwitch);
+}
+
+WorkspaceTestUI::WorkspaceTestUI(content::WebUI* web_ui)
+    : content::WebUIController(web_ui) {
+  content::WebUIDataSource* source = content::WebUIDataSource::CreateAndAdd(
+      Profile::FromWebUI(web_ui), kWorkspaceTestHost);
+  source->SetRequestFilter(
+      base::BindRepeating([](const std::string& path) { return true; }),
+      base::BindRepeating(
+          [](const std::string& path,
+             content::WebUIDataSource::GotDataCallback callback) {
+            const bool js = path == "workspace_test.js";
+            std::move(callback).Run(
+                base::MakeRefCounted<base::RefCountedString>(
+                    std::string(js ? kJs : kHtml)));
+          }));
+  web_ui->AddMessageHandler(std::make_unique<WorkspaceTestHandler>());
+}
+
+WorkspaceTestUI::~WorkspaceTestUI() = default;
+
+}  // namespace aerie_workspaces

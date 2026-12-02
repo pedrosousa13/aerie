@@ -624,6 +624,7 @@ def configure(ctx: Context, log: Logger, env: dict) -> None:
             (ctx.platform / "flags.linux.gn").read_text(),
             ARCH,
             str(ctx.ccache_bin),
+            official=os.environ.get("AERIE_OFFICIAL_BUILD") == "1",
         )
     except helium.SafeBrowsingEnabled as exc:
         raise BuildError(f"Google Safe Browsing must stay off (the local list is the only check): {exc}") from exc

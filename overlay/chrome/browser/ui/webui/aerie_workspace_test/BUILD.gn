@@ -1,0 +1,46 @@
+# Copyright 2026 The Aerie Authors
+# You can use, redistribute, and/or modify this source code under
+# the terms of the GPL-3.0 license that can be found in the LICENSE file.
+
+import("//chrome/browser/aerie_tab_model/aerie_test_workspaces.gni")
+
+assert(!is_android, "chrome://workspace-test is for desktop platforms only")
+assert(aerie_test_workspaces,
+       "chrome://workspace-test is built only when aerie_test_workspaces is true")
+
+# chrome://workspace-test (issue #343). Test builds only: patches/workspaces/0004
+# lists this target only when aerie_test_workspaces is true, and registers the
+# page behind the same build flag.
+source_set("aerie_workspace_test") {
+  visibility = [
+    ":browser_tests",
+    "//chrome/browser/ui/webui:*",
+  ]
+  sources = [
+    "aerie_workspace_test_ui.cc",
+    "aerie_workspace_test_ui.h",
+  ]
+  public_deps = [
+    "//base",
+    "//chrome/browser/aerie_tab_model",
+    "//content/public/browser",
+    "//content/public/common",
+  ]
+  deps = [
+    "//chrome/browser/content_settings:content_settings_factory",
+    "//chrome/browser/history:history",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/navigator",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//components/aerie_workspaces",
+    "//components/content_settings/core/browser",
+    "//components/content_settings/core/common",
+    "//components/history/core/browser",
+    "//components/tabs:public",
+    "//mojo/public/cpp/bindings",
+    "//net",
+    "//services/network/public/mojom",
+    "//url",
+  ]
+}

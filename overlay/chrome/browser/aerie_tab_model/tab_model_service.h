@@ -7,9 +7,14 @@
 
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
+#include <string_view>
 
 #include "base/memory/raw_ptr.h"
 #include "base/time/time.h"
+#include "chrome/browser/aerie_tab_model/buildflags.h"
+#include "components/aerie_workspaces/workspace_tabs.h"
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/aerie_tab_model/tab_model_persistence.h"
 #include "components/keyed_service/core/keyed_service.h"
@@ -60,6 +65,25 @@ class TabModelService : public KeyedService {
   std::optional<base::TimeDelta> archive_after() const;
   std::optional<base::TimeDelta> sleep_after() const;
 
+  // Workspaces (issue #343, ADR 0006). Until the many-Workspaces issue lands
+  // the only Workspace is the one record of the Tab Model.
+  //
+  // The Workspace that a tab with no source tab opens in. Always a valid id.
+  std::string active_workspace_id() const;
+  // The injected "exists" check of WorkspaceTabs and the navigator hook.
+  bool WorkspaceExists(std::string_view id) const;
+  aerie_workspaces::WorkspaceExistsFn workspace_exists_fn();
+#if BUILDFLAG(AERIE_TEST_WORKSPACES)
+  // The switch that turns chrome://workspace-test on. Its value may list ids,
+  // separated by commas, that exist from the start: a browser test that
+  // restarts needs them before the first window.
+  static constexpr char kTestWorkspacesSwitch[] = "aerie-test-workspaces";
+  // chrome://workspace-test only (test builds): more Workspaces than the one,
+  // and a chosen active one, so the Bench can open tabs in two Workspaces.
+  bool AddTestWorkspace(const std::string& id);
+  bool ActivateTestWorkspace(const std::string& id);
+#endif
+
   // KeyedService:
   void Shutdown() override;
 
@@ -72,6 +96,10 @@ class TabModelService : public KeyedService {
   void OnTabChanged(const std::string& record_id, tabs::TabInterface* tab);
 
   const raw_ptr<Profile> profile_;
+#if BUILDFLAG(AERIE_TEST_WORKSPACES)
+  std::set<std::string> test_workspaces_;
+  std::string test_active_workspace_;
+#endif
   // The members below are destroyed in reverse order: the adapter first, then
   // the persistence (which writes what is pending), then the model.
   TabModel model_;

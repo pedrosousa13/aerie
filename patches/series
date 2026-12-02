@@ -231,3 +231,12 @@ sidebar/0058-add-the-tab-preview-card-row-to-the-sidebar-section-of-settings.pat
 
 # The page card slides with the sidebar (#219): the card's transform follows the column, set after the layout that places the page.
 sidebar/0059-make-the-page-card-follow-the-sidebar-with-a-transform.patch
+
+# Workspace isolation (#343, ADR 0006): every tab, popup and noopener window opens in the storage partition of its Workspace, and the Workspace goes with the tab through a restart. 0004 is test builds only.
+workspaces/0001-open-new-tabs-in-the-workspace-partition.patch
+workspaces/0002-keep-noopener-windows-in-the-opener-partition.patch
+workspaces/0003-persist-session-cookies-in-a-workspace-partition.patch
+workspaces/0004-register-the-workspace-test-page-in-test-builds.patch
+workspaces/0005-save-the-workspace-of-a-tab-in-the-session.patch
+workspaces/0006-keep-the-workspace-of-a-closed-tab-for-reopen.patch
+workspaces/0007-restore-a-tab-in-the-partition-of-its-workspace.patch

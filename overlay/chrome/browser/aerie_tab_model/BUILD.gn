@@ -6,6 +6,15 @@
 # #176). The model itself, its persistence and its tests are in
 # //components/aerie_tab_model. Same shape as //chrome/browser/aerie_widevine.
 #
+import("//build/buildflag_header.gni")
+import("//chrome/browser/aerie_tab_model/aerie_test_workspaces.gni")
+
+buildflag_header("buildflags") {
+  header = "buildflags.h"
+  header_dir = "chrome/browser/aerie_tab_model"
+  flags = [ "AERIE_TEST_WORKSPACES=$aerie_test_workspaces" ]
+}
+
 # tab_model_browsertest.cc is not listed: it joins the Aerie browser-test
 # target that issue #175 adds (see the note at the top of that file).
 # The one declaration that chrome::CloseTab calls (patches/sidebar/0036). A
@@ -31,6 +40,17 @@ source_set("links_open_hook") {
 source_set("session_record_id_hook") {
   visibility = [ "//chrome/*" ]
   sources = [ "session_record_id_hook.h" ]
+  public_deps = [ "//base" ]
+}
+
+# The one call that chrome::Navigate makes to pick the Workspace partition of a
+# new tab (issue #343, patches/workspaces/0001). A header with no dependencies of
+# its own, for the same reason as pinned_close_hook; its definition is in
+# workspace_hook.cc.
+source_set("workspace_hook") {
+  visibility = [ "//chrome/*" ]
+  sources = [ "workspace_hook.h" ]
+  public_deps = [ "//content/public/browser" ]
 }
 
 # chrome/browser/ui/browser_tabrestore.h (chrome::AddRestoredTab, which
@@ -49,8 +69,10 @@ source_set("aerie_tab_model") {
     "tab_model_service.h",
     "tab_model_service_factory.h",
     "tab_strip_adapter.h",
+    "browser_workspace_tabs.h",
   ]
   sources = [
+    "browser_workspace_tabs.cc",
     "links_open_hook.cc",
     "pinned_tabs_controller.cc",
     "pinned_tabs_controller.h",
@@ -64,9 +86,11 @@ source_set("aerie_tab_model") {
     "tab_model_service.cc",
     "tab_model_service_factory.cc",
     "tab_strip_adapter.cc",
+    "workspace_hook.cc",
   ]
   # The headers include these.
   public_deps = [
+    ":buildflags",
     "//base",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/browser_window",
@@ -82,6 +106,7 @@ source_set("aerie_tab_model") {
     ":links_open_hook",
     ":pinned_close_hook",
     ":session_record_id_hook",
+    ":workspace_hook",
     "//chrome/app:generated_resources",
     "//chrome/browser/performance_manager",
     "//chrome/browser/ui:browser_tabrestore",

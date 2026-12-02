@@ -4,7 +4,9 @@
 
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 
+#include "base/command_line.h"
 #include "base/files/file_path.h"
+#include "base/strings/string_split.h"
 #include "base/functional/bind.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/task_traits.h"
@@ -19,6 +21,8 @@
 #include "components/aerie_design_tokens/aerie_motion.h"
 #include "components/aerie_tab_model/auto_file_controller.h"
 #include "components/aerie_tab_model/tab_model_prefs.h"
+#include "components/aerie_tab_model/tab_model_types.h"
+#include "components/aerie_workspaces/workspace_partition.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
@@ -50,6 +54,14 @@ TabModelService::TabModelService(Profile* profile)
                         base::TaskShutdownBehavior::BLOCK_SHUTDOWN})) {
   // The read runs on the pool; only the merge comes back to this sequence.
   persistence_.Load();
+#if BUILDFLAG(AERIE_TEST_WORKSPACES)
+  for (const std::string& id : base::SplitString(
+           base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+               kTestWorkspacesSwitch),
+           ",", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    AddTestWorkspace(id);
+  }
+#endif
   adapter_ = std::make_unique<TabStripAdapter>(
       profile_, &model_, base::DefaultClock::GetInstance());
   pinned_tabs_ = std::make_unique<PinnedTabsController>(profile_, &model_,
@@ -119,6 +131,57 @@ std::optional<base::TimeDelta> TabModelService::archive_after() const {
 std::optional<base::TimeDelta> TabModelService::sleep_after() const {
   return GetSleepAfter(*profile_->GetPrefs());
 }
+
+std::string TabModelService::active_workspace_id() const {
+#if BUILDFLAG(AERIE_TEST_WORKSPACES)
+  if (!test_active_workspace_.empty()) {
+    return test_active_workspace_;
+  }
+#endif
+  // The id came from disk: a damaged one must not name a partition.
+  const std::string& id = model_.workspace().id;
+  return aerie_workspaces::IsValidWorkspaceId(id) ? id : kDefaultWorkspaceId;
+}
+
+bool TabModelService::WorkspaceExists(std::string_view id) const {
+  if (!aerie_workspaces::IsValidWorkspaceId(id)) {
+    return false;
+  }
+  if (id == active_workspace_id() || id == model_.workspace().id) {
+    return true;
+  }
+#if BUILDFLAG(AERIE_TEST_WORKSPACES)
+  return test_workspaces_.contains(std::string(id));
+#else
+  return false;
+#endif
+}
+
+aerie_workspaces::WorkspaceExistsFn TabModelService::workspace_exists_fn() {
+  return base::BindRepeating(
+      [](TabModelService* service, std::string_view id) {
+        return service->WorkspaceExists(id);
+      },
+      base::Unretained(this));
+}
+
+#if BUILDFLAG(AERIE_TEST_WORKSPACES)
+bool TabModelService::AddTestWorkspace(const std::string& id) {
+  if (!aerie_workspaces::IsValidWorkspaceId(id)) {
+    return false;
+  }
+  test_workspaces_.insert(id);
+  return true;
+}
+
+bool TabModelService::ActivateTestWorkspace(const std::string& id) {
+  if (!WorkspaceExists(id)) {
+    return false;
+  }
+  test_active_workspace_ = id;
+  return true;
+}
+#endif
 
 void TabModelService::Shutdown() {
   adapter_->SetRecordKeptCallback(base::RepeatingClosure());

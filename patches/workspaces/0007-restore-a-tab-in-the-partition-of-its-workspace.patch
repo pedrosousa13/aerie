@@ -1,0 +1,57 @@
+Aerie-Purpose: Make a restored tab in the storage partition of its Workspace, and restore it blank when that Workspace no longer exists.
+Aerie-Upstream-Area: chrome/browser/ui (browser_tabrestore.cc)
+Aerie-Kind: hook
+
+Issue #343 (ADR 0006, constraint 4, gap G4). Session restore and Reopen closed tab both make the WebContents in
+CreateRestoredTab with the default partition. It now asks aerie_tab_model::SiteInstanceForRestoredTab (overlay,
+session_record_id_hook.h) for a SiteInstance in the partition of the tab's Workspace, read from the tab's extra
+data (aerie.tab_workspace_id, patches/workspaces/0005 and 0006). A tab with no saved Workspace takes the active
+one. A tab whose Workspace is invalid or does not exist is made in the active Workspace's partition and loads
+about:blank instead of its pages, never in the default partition. The value is untrusted (it comes from disk).
+The call returns null, and nothing changes, for an off-the-record, popup or app window.
+
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -40,6 +40,7 @@
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/restore_type.h"
++#include "content/public/browser/site_instance.h"
+ #include "content/public/browser/session_storage_namespace_handle.h"
+ #include "content/public/browser/web_contents.h"
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+@@ -77,7 +78,19 @@
+   content::SessionStorageNamespaceHandleMap session_storage_namespace_map =
+       content::CreateMapWithDefaultSessionStorageNamespace(
+           browser->GetProfile(), session_storage_namespace);
+-  WebContents::CreateParams create_params(browser->GetProfile());
++  // Aerie: a restored tab is made in the storage partition of its Workspace
++  // (issue #343). Chromium's session format loses the partition.
++  bool aerie_blank = false;
++  scoped_refptr<content::SiteInstance> aerie_site_instance =
++      aerie_tab_model::SiteInstanceForRestoredTab(
++          browser, extra_data,
++          selected_navigation >= 0 &&
++                  static_cast<size_t>(selected_navigation) < navigations.size()
++              ? navigations[selected_navigation].virtual_url()
++              : GURL(),
++          &aerie_blank);
++  WebContents::CreateParams create_params(browser->GetProfile(),
++                                          std::move(aerie_site_instance));
+   create_params.initially_hidden = initially_hidden;
+   create_params.desired_renderer_state =
+       WebContents::CreateParams::kNoRendererProcess;
+@@ -99,6 +112,13 @@
+   aerie_tab_model::StashRestoredRecordId(web_contents.get(), extra_data);
+   helium_pins::HeliumPinsTabController::StashRestoredState(web_contents.get(),
+                                                            extra_data);
++
++  if (aerie_blank) {
++    // The tab's Workspace is gone: a blank tab, not its pages.
++    web_contents->GetController().LoadURLWithParams(
++        content::NavigationController::LoadURLParams(GURL("about:blank")));
++    return web_contents;
++  }
+ 
+   std::vector<std::unique_ptr<NavigationEntry>> entries =
+       ContentSerializedNavigationBuilder::ToNavigationEntries(
