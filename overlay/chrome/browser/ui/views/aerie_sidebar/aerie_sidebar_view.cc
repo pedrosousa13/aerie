@@ -1810,6 +1810,9 @@ std::vector<bool> AerieSidebarView::BandFor(
   if (drag_controller_ && drag_controller_->active()) {
     keep.insert(drag_controller_->dragged_id());
   }
+  if (folder_sheet_) {
+    keep.insert(folder_sheet_->folder_id());  // The sheet's anchor.
+  }
   for (const Row& row : rows_) {
     if (row.view &&
         (FocusIsIn(row.view) || row.view->is_tab_stop() ||
