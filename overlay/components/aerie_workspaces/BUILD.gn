@@ -11,6 +11,8 @@ import("//testing/test.gni")
 # and //chrome/browser/aerie_workspaces.
 source_set("aerie_workspaces") {
   sources = [
+    "workspace_eraser.cc",
+    "workspace_eraser.h",
     "workspace_partition.cc",
     "workspace_partition.h",
     "workspace_tabs.cc",
@@ -27,7 +29,9 @@ source_set("aerie_workspaces") {
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "workspace_eraser_unittest.cc",
     "workspace_partition_unittest.cc",
+    "workspace_permission_key_unittest.cc",
     "workspace_tabs_unittest.cc",
   ]
   deps = [
@@ -36,6 +40,7 @@ source_set("unit_tests") {
     "//base/test:test_support",
     "//content/public/browser",
     "//content/test:test_support",
+    "//testing/gmock",
     "//testing/gtest",
     "//url",
   ]
