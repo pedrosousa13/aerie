@@ -965,6 +965,8 @@ A test reads the ADR and fails if a row that says "split" has neither a probe no
 **Known gaps.** No split row of the ADR is left without a probe, so `WAIVED_ROWS` is empty.
 Since issue #343 the test page `chrome://workspace-test` exists in test builds, and `two_logins`, `cookies`,
 `dom_storage`, `noopener`, `renderer_process`, `tab_move` and `external_link` are no longer in `EXPECTED_TO_FAIL`.
+So are `cache_storage`, `http_cache`, `code_cache`, `service_workers`, `hsts`, `sockets`, `http_auth` and
+`fingerprint`: the first run of the real browser showed they pass with the partition alone, and an xpass fails the run.
 The page cannot yet read the host cache or the client certificate choice of a partition, so `dnsCache`,
 `setClientCertChoice` and `clientCertChoice` reject with "not available yet" and `dns` and `client_cert` stay
 expected to fail. `omnibox`, `history` and `setPermission` read or write the whole profile, so `history` and

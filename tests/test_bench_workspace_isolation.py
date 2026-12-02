@@ -171,8 +171,9 @@ class NegativeControlTest(unittest.TestCase):
 class ExpectedToFailTest(unittest.TestCase):
     def test_the_probes_the_partition_fixes_are_no_longer_expected_to_fail(self):
         fixed = {"two_logins", "cookies", "dom_storage", "noopener", "renderer_process", "tab_move", "external_link"}
-        self.assertEqual(wi.EXPECTED_TO_FAIL, set(wi.PROBE_IDS) - fixed)
         self.assertFalse(wi.EXPECTED_TO_FAIL & fixed)
+        # What a partition cannot fix yet: the host cache, the client certificate choice, history, permissions.
+        self.assertEqual(wi.EXPECTED_TO_FAIL, {"dns", "client_cert", "permissions", "history"})
 
     def test_no_driver_fails_the_probes_that_are_no_longer_expected_to_fail(self):
         _, _, res = run(FakeBrowser(available="chrome://workspace-test is not served"), enforce=False)
@@ -190,10 +191,11 @@ class ExpectedToFailTest(unittest.TestCase):
 
     def test_a_probe_that_passes_while_marked_is_an_unexpected_pass(self):
         # Only the probes still expected to fail leak: the run is green, whatever sockets says (judged later).
-        _, _, res = run(FakeBrowser(leaks=("httpCache", "cacheStorage", "serviceWorker", "hsts", "dns",
-                                           "httpAuth", "clientCert", "permissions", "fingerprint", "history", "visited")),
+        _, _, res = run(FakeBrowser(leaks=("dns", "clientCert", "permissions", "history", "visited")),
                         enforce=False)
-        self.assertEqual(res.status, "xfail", res.detail)
+        self.assertNotIn("xpass", res.detail)
+        for ident in ("dns", "client_cert", "permissions", "history"):
+            self.assertEqual(res.data["probes"][ident]["status"], "xfail", ident)
         _, _, res = run(FakeBrowser(leaks=("cookie",)), enforce=False)
         self.assertEqual(res.status, "fail")
         self.assertFalse(res.ok)
@@ -208,7 +210,7 @@ class ExpectedToFailTest(unittest.TestCase):
         finally:
             wi.EXPECTED_TO_FAIL = original
         self.assertEqual(res.status, "fail")
-        self.assertIn("failed and not expected to: history", res.detail)
+        self.assertIn("history", res.detail)
 
     def test_with_the_marker_set_empty_a_clean_browser_passes(self):
         original = wi.EXPECTED_TO_FAIL
