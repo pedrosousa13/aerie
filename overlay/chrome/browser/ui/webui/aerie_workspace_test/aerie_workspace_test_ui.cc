@@ -109,24 +109,26 @@ class ResolveHostWaiter : public network::mojom::ResolveHostClient {
       Done done,
       mojo::PendingReceiver<network::mojom::ResolveHostClient> receiver)
       : done_(std::move(done)), receiver_(this, std::move(receiver)) {
-    receiver_.set_disconnect_handler(
-        base::BindOnce(&ResolveHostWaiter::OnComplete, base::Unretained(this),
-                       -1, net::ResolveErrorInfo(-1), std::nullopt,
-                       std::nullopt));
+    receiver_.set_disconnect_handler(base::BindOnce(
+        &ResolveHostWaiter::Finish, base::Unretained(this), -1));
   }
 
   void OnTextResults(const std::vector<std::string>&) override {}
   void OnHostnameResults(const std::vector<net::HostPortPair>&) override {}
   void OnComplete(int32_t result,
                   const net::ResolveErrorInfo& resolve_error_info,
-                  const std::optional<net::AddressList>& resolved_addresses,
-                  const std::optional<net::HostResolverEndpointResults>&
-                      endpoint_results_with_metadata) override {
-    std::move(done_).Run(result);
-    delete this;
+                  const net::AddressList& resolved_addresses,
+                  const std::vector<net::HostResolverEndpointResult>&
+                      alternative_endpoints) override {
+    Finish(result);
   }
 
  private:
+  void Finish(int net_error) {
+    std::move(done_).Run(net_error);
+    delete this;
+  }
+
   Done done_;
   mojo::Receiver<network::mojom::ResolveHostClient> receiver_;
 };
@@ -355,9 +357,9 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     } else if (name == "geolocation") {
       type = ContentSettingsType::GEOLOCATION;
     } else if (name == "camera") {
-      type = ContentSettingsType::MEDIA_STREAM_CAMERA;
+      type = ContentSettingsType::MEDIASTREAM_CAMERA;
     } else if (name == "microphone") {
-      type = ContentSettingsType::MEDIA_STREAM_MIC;
+      type = ContentSettingsType::MEDIASTREAM_MIC;
     } else {
       return Fail(args, "unknown permission");
     }

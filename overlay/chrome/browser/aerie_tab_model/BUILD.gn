@@ -140,6 +140,7 @@ source_set("browser_tests") {
     "restore_join_browsertest.cc",
     "sleep_controller_browsertest.cc",
     "tab_archiver_browsertest.cc",
+    "workspace_browsertest.cc",
   ]
   deps = [
     ":aerie_tab_model",
@@ -152,6 +153,7 @@ source_set("browser_tests") {
     "//chrome/test:test_support_ui",
     "//components/aerie_tab_model",
     "//components/aerie_tab_model:prefs",
+    "//components/aerie_workspaces",
     "//components/performance_manager",
     "//components/prefs",
     "//content/public/browser",
