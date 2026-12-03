@@ -90,6 +90,12 @@ class TabModel {
   // What was inside the folder moves up to the folder's own parent.
   bool RemoveFolder(const std::string& id);
 
+  // Removes every record of Workspace `workspace_id`: its tabs, the archived
+  // records among them (an archived record is a tab record that no row shows),
+  // and its folders. Records of other Workspaces stay. Returns how many were
+  // removed. Used when a Workspace is erased (issue #344).
+  size_t RemoveWorkspace(const std::string& workspace_id);
+
   const std::deque<ChangeRecord>& change_log() const { return change_log_; }
   // The counter the next write gets.
   int64_t next_change() const { return next_change_; }

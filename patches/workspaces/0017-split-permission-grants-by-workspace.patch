@@ -1,0 +1,231 @@
+Aerie-Purpose: Keep the permission grants of each Workspace apart, so a grant made in one Workspace never reads as granted in another.
+Aerie-Upstream-Area: components/permissions (permission_context_base.cc, content_setting_permission_context_base.cc, permission_manager.cc, permission_request_manager.cc)
+Aerie-Kind: hook
+
+Issue #344 (ADR 0006, gap G2 and decision D2). HostContentSettingsMap is one map for the profile, keyed by origin,
+so a camera or notification grant made in Workspace A applied in Workspace B. The read
+(PermissionContextBase::GetPermissionStatusInternal, ContentSettingPermissionContextBase::GetContentSettingStatusInternal)
+and the write (PermissionContextBase::UpdateSetting) now fold the Workspace of the frame into the origin with
+aerie_workspaces::WorkspacePermissionKey (overlay, content/public/browser/aerie_workspace_permission_key.h). The
+default partition keeps the plain origin and the plain map. A write from a frame that is gone takes the Workspace
+from the frame's process; a request of the default partition keeps the plain write as upstream does. Only when
+neither is left is the write dropped, because a plain-origin write could hand a grant of a Workspace to the default
+partition. A worker
+has a process and no frame, so PermissionManager reads the Workspace from the worker's process (its storage
+partition, as patch 0016 does) and folds the origins itself: a grant of a Workspace is honoured in that
+Workspace's workers, and never in another's.
+A worker whose Workspace cannot be told (no process, a Workspace partition with a bad name) is denied: the key never
+falls back to the plain origin, whose grants belong to the default partition. The embargo counts of
+PermissionDecisionAutoBlocker (dismissals, ignores) are kept under the same key, in
+PermissionRequestManager::RecordActionAndGetEmbargoStatus and the embargo read of
+PermissionContextBase::GetPermissionStatus, so a dismissal in one Workspace never embargoes the site in another, and
+erasing a Workspace removes its counts with its grants.
+
+--- a/components/permissions/content_setting_permission_context_base.cc
++++ b/components/permissions/content_setting_permission_context_base.cc
+@@ -10,6 +10,7 @@
+ #include "components/content_settings/core/common/content_settings_utils.h"
+ #include "components/permissions/permission_context_base.h"
+ #include "components/permissions/permissions_client.h"
++#include "content/public/browser/aerie_workspace_permission_key.h"
+ 
+ namespace permissions {
+ ContentSettingPermissionContextBase::ContentSettingPermissionContextBase(
+@@ -40,9 +41,14 @@
+     content::RenderFrameHost* render_frame_host,
+     const GURL& requesting_origin,
+     const GURL& embedding_origin) const {
++  // Aerie: a grant of a Workspace is kept under the Workspace's key (see
++  // PermissionContextBase::GetPermissionStatusInternal, issue #344).
++  const aerie_workspaces::WorkspacePermissionKey workspace_key =
++      aerie_workspaces::WorkspacePermissionKey::ForFrame(render_frame_host);
+   return PermissionsClient::Get()
+       ->GetSettingsMap(browser_context())
+-      ->GetContentSetting(requesting_origin, embedding_origin,
++      ->GetContentSetting(workspace_key.Fold(requesting_origin),
++                          workspace_key.Fold(embedding_origin),
+                           content_settings_type());
+ }
+ 
+--- a/components/permissions/permission_context_base.cc
++++ b/components/permissions/permission_context_base.cc
+@@ -53,6 +53,7 @@
+ #include "components/permissions/resolvers/content_setting_permission_resolver.h"
+ #include "components/permissions/resolvers/geolocation_permission_resolver.h"
+ #include "components/permissions/resolvers/permission_prompt_options.h"
++#include "content/public/browser/aerie_workspace_permission_key.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/navigation_controller.h"
+@@ -489,7 +490,15 @@
+     std::optional<content::PermissionResult> result =
+         PermissionsClient::Get()
+             ->GetPermissionDecisionAutoBlocker(browser_context_)
+-            ->GetEmbargoResult(requesting_origin, content_settings_type_);
++            ->GetEmbargoResult(
++                // Aerie: the embargo of a Workspace is counted under the
++                // Workspace's key too, so a dismissal in one Workspace never
++                // embargoes the site in another (issue #344). A worker's
++                // origin is folded already and has no frame.
++                aerie_workspaces::WorkspacePermissionKey::ForFrame(
++                    render_frame_host)
++                    .Fold(requesting_origin),
++                content_settings_type_);
+     if (result) {
+       result->retrieved_permission_setting = retrieved_permission_data;
+       return std::move(result).value();
+@@ -609,9 +618,15 @@
+     content::RenderFrameHost* render_frame_host,
+     const GURL& requesting_origin,
+     const GURL& embedding_origin) const {
++  // Aerie: a grant of a Workspace is kept under the Workspace's key, so that
++  // no other Workspace reads it (issue #344, ADR 0006 decision D2). The
++  // default partition keeps the plain origin.
++  const aerie_workspaces::WorkspacePermissionKey workspace_key =
++      aerie_workspaces::WorkspacePermissionKey::ForFrame(render_frame_host);
+   return PermissionsClient::Get()
+       ->GetSettingsMap(browser_context())
+-      ->GetPermissionSetting(requesting_origin, embedding_origin,
++      ->GetPermissionSetting(workspace_key.Fold(requesting_origin),
++                             workspace_key.Fold(embedding_origin),
+                              content_settings_type());
+ }
+ 
+@@ -890,10 +905,32 @@
+       constraints.set_lifetime(kOneTimePermissionMaximumLifetime);
+     }
+   }
++  // Aerie: a grant made in a Workspace is written under that Workspace's key
++  // (see GetPermissionStatusInternal). The key comes from the partition of the
++  // frame that asked, or of its process when the frame is gone (a process has a
++  // storage partition, like a worker's). A request of the default partition
++  // keeps the plain origin, as upstream does, frame or no frame. Only when
++  // neither the frame nor the process is left is the partition not known, and
++  // then the grant is dropped: writing it under the plain origin could hand a
++  // grant of a Workspace to the default partition.
++  const content::GlobalRenderFrameHostId aerie_frame_id =
++      request_data.id.global_render_frame_host_id();
++  content::RenderFrameHost* aerie_frame =
++      content::RenderFrameHost::FromID(aerie_frame_id);
++  content::RenderProcessHost* aerie_process =
++      aerie_frame
++          ? aerie_frame->GetProcess()
++          : content::RenderProcessHost::FromID(aerie_frame_id.child_id);
++  const aerie_workspaces::WorkspacePermissionKey workspace_key =
++      aerie_workspaces::WorkspacePermissionKey::ForProcess(aerie_process);
++  if (workspace_key.is_denied()) {
++    return;
++  }
+   PermissionsClient::Get()
+       ->GetSettingsMap(browser_context())
+       ->SetPermissionSettingDefaultScope(
+-          request_data.requesting_origin, request_data.embedding_origin,
++          workspace_key.Fold(request_data.requesting_origin),
++          workspace_key.Fold(request_data.embedding_origin),
+           content_settings_type(), setting, constraints);
+ }
+ 
+--- a/components/permissions/permission_manager.cc
++++ b/components/permissions/permission_manager.cc
+@@ -26,6 +26,7 @@
+ #include "components/permissions/permission_util.h"
+ #include "components/permissions/permissions_client.h"
+ #include "components/permissions/request_type.h"
++#include "content/public/browser/aerie_workspace_permission_key.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/permission_controller.h"
+@@ -502,6 +503,13 @@
+     const GURL& worker_origin) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+ 
++  // Aerie: a worker with no process cannot be placed in a Workspace. It is
++  // denied, not read as a query by origin (issue #344, fail closed).
++  if (!render_process_host) {
++    return content::PermissionResult(
++        PermissionStatus::DENIED, content::PermissionStatusSource::UNSPECIFIED);
++  }
++
+   return GetPermissionStatusInternal(permission_descriptor, render_process_host,
+                                      /*render_frame_host=*/nullptr,
+                                      worker_origin, worker_origin,
+@@ -854,12 +862,32 @@
+         PermissionStatus::DENIED, content::PermissionStatusSource::UNSPECIFIED);
+   }
+ 
++  // Aerie: a worker has a process and no frame. Its Workspace is the one of
++  // its process's storage partition, the same partition-to-Workspace mapping as
++  // patch 0016 (issue #344). The contexts fold the origin by frame
++  // (PermissionContextBase::GetPermissionStatusInternal), so for a worker the
++  // origins are folded here, and the context reads the key as it is. A worker
++  // of the default partition keeps the plain origins. A query with neither a
++  // frame nor a process is a query by origin for the profile (a subscription,
++  // the site settings) and keeps the plain origins too. A worker that cannot be
++  // placed in a partition is denied: it never falls back to the plain origin's
++  // grant (fail closed).
++  const aerie_workspaces::WorkspacePermissionKey worker_key =
++      (render_frame_host || !rph)
++          ? aerie_workspaces::WorkspacePermissionKey()
++          : aerie_workspaces::WorkspacePermissionKey::ForProcess(rph);
++  if (worker_key.is_denied()) {
++    return content::PermissionResult(
++        PermissionStatus::DENIED, content::PermissionStatusSource::UNSPECIFIED);
++  }
++
+   GURL canonical_requesting_origin = PermissionUtil::GetCanonicalOrigin(
+       content_settings_type, requesting_origin, embedding_origin);
+   content::PermissionResult result = context->GetPermissionStatus(
+       permission_descriptor, render_frame_host,
+-      canonical_requesting_origin.DeprecatedGetOriginAsURL(),
+-      embedding_origin.DeprecatedGetOriginAsURL());
++      worker_key.Fold(
++          canonical_requesting_origin.DeprecatedGetOriginAsURL()),
++      worker_key.Fold(embedding_origin.DeprecatedGetOriginAsURL()));
+   content::WebContents* const web_contents =
+       content::WebContents::FromRenderFrameHost(render_frame_host);
+   if (should_include_device_status || context->AlwaysIncludeDeviceStatus()) {
+--- a/components/permissions/permission_request_manager.cc
++++ b/components/permissions/permission_request_manager.cc
+@@ -50,6 +50,7 @@
+ #include "components/permissions/resolvers/permission_prompt_options.h"
+ #include "components/permissions/switches.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/aerie_workspace_permission_key.h"
+ #include "content/public/browser/back_forward_cache.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_task_traits.h"
+@@ -2024,22 +2025,31 @@
+       PermissionsClient::Get()->GetPermissionDecisionAutoBlocker(
+           browser_context);
+ 
++  // Aerie: the embargo counts are kept under the key of the Workspace of the
++  // tab, like its grants (issue #344, ADR 0006 decision D2): a dismissal in
++  // one Workspace never embargoes the site in another, and erasing the
++  // Workspace removes its counts. A tab keeps its Workspace for life.
++  const GURL embargo_origin =
++      aerie_workspaces::WorkspacePermissionKey::ForFrame(
++          web_contents()->GetPrimaryMainFrame())
++          .Fold(request->requesting_origin());
++
+   if (permission_action == PermissionAction::DISMISSED &&
+       !request->IsEmbeddedPermissionElementInitiated()) {
+     if (autoblocker->RecordDismissAndEmbargo(
+-            request->requesting_origin(), request->GetContentSettingsType(),
++            embargo_origin, request->GetContentSettingsType(),
+             ShouldCurrentRequestUseQuietUI())) {
+       return PermissionEmbargoStatus::REPEATED_DISMISSALS;
+     }
+   } else if (permission_action == PermissionAction::IGNORED &&
+              !request->IsEmbeddedPermissionElementInitiated()) {
+-    if (autoblocker->RecordIgnoreAndEmbargo(request->requesting_origin(),
++    if (autoblocker->RecordIgnoreAndEmbargo(embargo_origin,
+                                             request->GetContentSettingsType(),
+                                             ShouldCurrentRequestUseQuietUI())) {
+       return PermissionEmbargoStatus::REPEATED_IGNORES;
+     }
+   } else if (permission_action == PermissionAction::GRANTED_ONCE) {
+-    autoblocker->RemoveEmbargoAndResetCounts(request->requesting_origin(),
++    autoblocker->RemoveEmbargoAndResetCounts(embargo_origin,
+                                              request->GetContentSettingsType());
+   }
+ 

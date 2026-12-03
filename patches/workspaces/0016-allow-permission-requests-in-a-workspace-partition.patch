@@ -1,0 +1,43 @@
+Aerie-Purpose: Let a page in a Workspace partition ask for permissions that upstream keeps for the default partition, such as notifications.
+Aerie-Upstream-Area: components/permissions/permission_util.cc (PermissionUtil::IsPermissionBlockedInPartition)
+Aerie-Kind: hook
+
+Issue #344 (ADR 0006, gap G2). From the option 2 prototype (prototypes/workspaces/partition, patch 0003).
+Needs overlay content/public/browser/aerie_workspace_partition.h (kAerieWorkspacePartitionDomain). Upstream blocks
+undelegated permissions (for example notifications) when the process partition is not the requesting origin's
+home partition. In a Workspace partition every such request would be blocked silently, so the request could never
+be asked for. A Workspace partition now counts as a home for the origin. Brave patches the same function
+(chromium_src/components/permissions/permission_util.cc). This patch does not split the grants by Workspace:
+patch 0017 does.
+
+--- a/components/permissions/permission_util.cc
++++ b/components/permissions/permission_util.cc
+@@ -24,10 +24,12 @@
+ #include "components/permissions/permission_uma_util.h"
+ #include "components/permissions/permissions_client.h"
+ #include "components/permissions/request_type.h"
++#include "content/public/browser/aerie_workspace_partition.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/permission_result.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
++#include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_features.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
+@@ -686,6 +688,15 @@
+     case PermissionDelegationMode::kDoubleKeyed:
+       return false;
+     case PermissionDelegationMode::kUndelegated:
++      // Aerie: a Workspace partition is a home for the requesting origin.
++      // Upstream blocks the request because the origin's home partition is the
++      // default one. The domain constant is in
++      // content/public/browser/aerie_workspace_partition.h.
++      if (render_process_host->GetStoragePartition()
++              ->GetConfig()
++              .partition_domain() == content::kAerieWorkspacePartitionDomain) {
++        return false;
++      }
+       // TODO(crbug.com/40220503): This will create |requesting_origin|'s home
+       // StoragePartition if it doesn't already exist. Given how
+       // StoragePartitions are used today, this shouldn't actually be a

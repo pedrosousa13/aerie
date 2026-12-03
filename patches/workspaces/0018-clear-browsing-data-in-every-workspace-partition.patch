@@ -1,0 +1,71 @@
+Aerie-Purpose: Make "Clear browsing data" visit the storage partition of every Workspace, not only the default one.
+Aerie-Upstream-Area: chrome/browser/browsing_data (chrome_browsing_data_remover_delegate.cc, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #344 (ADR 0006, gap G3). BrowsingDataRemoverImpl clears the default StoragePartition unless the filter names
+one, so cookies, logins, storage and caches of every Workspace stayed after "Clear browsing data". Chromium already
+does this for Isolated Web Apps in the same function (one RemoveWithFilter call for each partition); this adds the
+same loop for the Workspace partitions that aerie_tab_model::UsedWorkspacePartitions names (overlay,
+chrome/browser/aerie_tab_model/workspace_partitions_hook.h). The calls keep the user's filter and times and only
+the data types that live on a StoragePartition. Grants are in the profile map, which the call above clears. The
+header has no dependencies of its own, so the new dep cannot make a cycle; the definition is in
+workspace_partitions_hook.cc. The same call removes the partition directories that match no Workspace of the Tab
+Workspace list (aerie_tab_model::RemoveOrphanWorkspaceDirectories), which the loop above cannot see. That one only
+deletes when the clear is for all time and not narrowed to some sites; "last hour" and a clear of chosen sites leave the
+directories.
+
+--- a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
++++ b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
+@@ -31,6 +31,7 @@
+ #include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "chrome/browser/aerie_tab_model/workspace_partitions_hook.h"
+ #include "chrome/browser/autocomplete/zero_suggest_cache_service_factory.h"
+ #include "chrome/browser/autofill/autofill_entity_data_manager_factory.h"
+ #include "chrome/browser/autofill/entity_suppression_manager_factory.h"
+@@ -1520,6 +1521,34 @@
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
+   //////////////////////////////////////////////////////////////////////////////
++  // Aerie Workspaces (issue #344, ADR 0006, gap G3).
++  // Every Workspace has a StoragePartition of its own, and this call clears the
++  // default one. If no StoragePartition was specified in the filter, make one
++  // more call for each Workspace partition, with the same filter, the same
++  // times and the types that live on a StoragePartition. Like the Isolated Web
++  // App calls above, these queue behind the current task.
++  if (!filter_builder->GetStoragePartitionConfig().has_value()) {
++    const uint64_t workspace_remove_mask =
++        content::BrowsingDataRemover::DATA_TYPE_ON_STORAGE_PARTITION &
++        remove_mask;
++    if (workspace_remove_mask) {
++      for (const content::StoragePartitionConfig& partition :
++           aerie_tab_model::UsedWorkspacePartitions(profile_)) {
++        auto workspace_filter_builder = filter_builder->Copy();
++        workspace_filter_builder->SetStoragePartitionConfig(partition);
++        profile_->GetBrowsingDataRemover()->RemoveWithFilter(
++            delete_begin, delete_end, workspace_remove_mask, origin_type_mask,
++            std::move(workspace_filter_builder));
++      }
++      // Whole orphan directories go only when everything is cleared, for all
++      // time and for every site: a narrower clear leaves them.
++      aerie_tab_model::RemoveOrphanWorkspaceDirectories(
++          profile_, delete_begin, delete_end,
++          !filter_builder->MatchesAllOriginsAndDomains());
++    }
++  }
++
++  //////////////////////////////////////////////////////////////////////////////
+   // DATA_TYPE_TABS
+   if (remove_mask & constants::DATA_TYPE_TABS) {
+ #if BUILDFLAG(IS_ANDROID)
+--- a/chrome/browser/browsing_data/BUILD.gn
++++ b/chrome/browser/browsing_data/BUILD.gn
+@@ -99,6 +99,7 @@
+   deps = [
+     ":browsing_data",
+     ":constants",
++    "//chrome/browser/aerie_tab_model:workspace_partitions_hook",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:browser_process_platform_part",
+     "//chrome/browser/autocomplete",

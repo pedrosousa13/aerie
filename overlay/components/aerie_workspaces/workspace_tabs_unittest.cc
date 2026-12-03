@@ -108,6 +108,13 @@ TEST(WorkspaceForNewTabTest, ATabWithNoSourceTakesTheActiveWorkspace) {
   EXPECT_EQ(WorkspaceForNewTab("", "play", exists), "play");
 }
 
+TEST(WorkspaceForNewTabTest, AnIdThatIsNotValidNeverComesOut) {
+  auto exists = base::BindRepeating([](std::string_view) { return true; });
+  EXPECT_EQ(WorkspaceForNewTab("../x", "personal", exists), "personal");
+  EXPECT_EQ(WorkspaceForNewTab("", "../x", exists), "");
+  EXPECT_EQ(WorkspaceForNewTab("A", "", exists), "");
+}
+
 TEST(WorkspaceForNewTabTest, ASourceWorkspaceThatIsGoneCountsAsNoSource) {
   auto exists =
       base::BindRepeating([](std::string_view id) { return id != "gone"; });

@@ -26,6 +26,8 @@ using WorkspaceExistsFn = base::RepeatingCallback<bool(std::string_view)>;
 // active Workspace of the window (ADR 0006, constraint 5). A source Workspace
 // that does not exist any more counts as no source. `source_workspace` is the
 // source tab's `workspace_id` from the Tab Model, empty when there is no source.
+// An id that is not valid counts as no id; with no valid active Workspace the
+// result is empty.
 std::string WorkspaceForNewTab(std::string_view source_workspace,
                                std::string_view active_workspace,
                                const WorkspaceExistsFn& exists);

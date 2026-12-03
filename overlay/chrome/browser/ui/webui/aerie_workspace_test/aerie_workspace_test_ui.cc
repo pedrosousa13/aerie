@@ -5,6 +5,7 @@
 #include "chrome/browser/ui/webui/aerie_workspace_test/aerie_workspace_test_ui.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -32,6 +33,8 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/aerie_workspaces/workspace_id.h"
+#include "content/public/browser/aerie_workspace_permission_key.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/render_frame_host.h"
@@ -341,8 +344,10 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     Reply(args, base::Value(base::DictValue()));
   }
 
-  // Grants and history are per profile until their own issues split them by
-  // Workspace; the Workspace argument is checked and otherwise unused.
+  // A grant is made for one Workspace: it is written under that Workspace's
+  // key, the way a prompt answered in a tab of the Workspace writes it (issue
+  // #344, patches/workspaces/0017). History is per profile until its own issue
+  // splits it by Workspace.
   void HandleSetPermission(const base::ListValue& args) {
     BrowserWindowInterface* browser = GetBrowser();
     if (!browser || args.size() != 5 || !args[1].is_string() ||
@@ -378,8 +383,15 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     if (!origin.is_valid()) {
       return Fail(args, "bad origin");
     }
+    std::optional<aerie_workspaces::WorkspaceId> workspace_id =
+        aerie_workspaces::WorkspaceId::FromString(WorkspaceArg(args, 4));
+    if (!workspace_id) {
+      return Fail(args, "bad workspace");
+    }
+    const aerie_workspaces::WorkspacePermissionKey key(*workspace_id);
     HostContentSettingsMapFactory::GetForProfile(browser->GetProfile())
-        ->SetContentSettingDefaultScope(origin, GURL(), type, setting);
+        ->SetContentSettingDefaultScope(key.Fold(origin), GURL(), type,
+                                        setting);
     Reply(args, base::Value(base::DictValue()));
   }
 

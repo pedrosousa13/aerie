@@ -74,6 +74,7 @@ source_set("prefs") {
   public_deps = [
     ":aerie_tab_model",
     "//base",
+    "//components/aerie_workspaces:list",
     "//components/prefs",
   ]
 }

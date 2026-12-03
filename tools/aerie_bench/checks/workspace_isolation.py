@@ -568,12 +568,12 @@ WAIVED_ROWS: dict[str, str] = {}
 # Probes that still fail in the test build, and why. Issue #343 made one storage partition per Workspace, so
 # every probe of what a partition holds is off this set: logins, DOM storage, cache storage, the HTTP and code
 # caches, service workers, HSTS, sockets, HTTP auth, fingerprint seeds, renderer process, tab move, external
-# link and noopener. What is left waits for a Workspace-aware network service (dns, client_cert) and for
-# history and permissions, which are still one set for the whole profile (issues #344, #345). M5 is done when
-# the set is empty.
+# link and noopener. Issue #344 split the permission grants by Workspace. What is left waits for a
+# Workspace-aware network service (dns, client_cert) and for history, which is still one set for the whole
+# profile (issue #345). M5 is done when the set is empty.
 _FIXED_BY_PARTITION = ("two_logins", "cookies", "dom_storage", "cache_storage", "http_cache", "code_cache",
                        "service_workers", "hsts", "sockets", "http_auth", "fingerprint", "renderer_process",
-                       "tab_move", "external_link", "noopener")
+                       "tab_move", "external_link", "noopener", "permissions")
 EXPECTED_TO_FAIL: frozenset[str] = frozenset(PROBE_IDS) - frozenset(_FIXED_BY_PARTITION)
 
 

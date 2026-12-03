@@ -967,15 +967,16 @@ Since issue #343 the test page `chrome://workspace-test` exists in test builds, 
 `dom_storage`, `noopener`, `renderer_process`, `tab_move` and `external_link` are no longer in `EXPECTED_TO_FAIL`.
 So are `cache_storage`, `http_cache`, `code_cache`, `service_workers`, `hsts`, `sockets`, `http_auth` and
 `fingerprint`: the first run of the real browser showed they pass with the partition alone, and an xpass fails the run.
+`permissions` left the set with issue #344: the grants are kept under a Workspace key (patch `workspaces/0017`), and
+`setPermission` writes under the key of the Workspace it is given.
 The page cannot yet read the host cache or the client certificate choice of a partition, so `dnsCache`,
 `setClientCertChoice` and `clientCertChoice` reject with "not available yet" and `dns` and `client_cert` stay
-expected to fail. `omnibox`, `history` and `setPermission` read or write the whole profile, so `history` and
-`permissions` stay expected to fail until their own issues (#344, #345) split them by Workspace.
+expected to fail. `omnibox` and `history` read the whole profile, so `history` stays expected to fail until its
+own issue (#345) splits it by Workspace.
 
 The `sockets` probe reads the NetLog's source dependencies (URL request, stream job, socket). The parser is tested
 on synthetic logs and was checked by hand against one real NetLog from a Bench run (that log is not kept in the repo); it has not seen a log with two
-Workspaces. The `history`, `permissions` and `external_link` probes also need calls (`history`, `omnibox`,
-`setPermission`) that split by Workspace only after those issues.
+Workspaces. The `history` probe also needs calls (`history`, `omnibox`) that split by Workspace only after issue #345.
 
 ### Writing a check
 

@@ -891,4 +891,7 @@
   <message name="IDS_AERIE_SIDEBAR_MEDIA_GO_TO_TAB" desc="Label of the button on the sidebar's now playing card that switches to the tab that plays the audio or video.">
     Go to tab
   </message>
+  <message name="IDS_AERIE_WORKSPACE_DELETE_CONFIRM" desc="Text of the confirmation that the user must accept before a Workspace is deleted (issue #344). A Workspace is a named group of tabs with its own logins and site data, for example Personal. Deleting it erases everything it holds, so the text says so. The editor of Workspaces shows it.">
+    Delete “<ph name="WORKSPACE">$1<ex>Personal</ex></ph>”? This closes all of its tabs and erases everything it holds: its tabs and Archive, its logins, cookies, site data and caches, its history, and the permissions you gave to sites in it. This cannot be undone.
+  </message>
 </grit-part>

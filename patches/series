@@ -248,3 +248,9 @@ workspaces/0012-add-the-allow-in-all-workspaces-toggle-to-extension-details.patc
 workspaces/0013-keep-a-workspace-tab-from-debugger-capture-and-active-tab.patch
 workspaces/0014-hide-the-url-and-title-of-a-workspace-tab-from-blocked-extensions.patch
 workspaces/0015-keep-a-workspace-tab-from-page-capture-and-tab-capture.patch
+
+# Permission grants and Clear browsing data (#344, ADR 0006 G2, D2, G3): a grant never crosses between Workspaces, a Workspace can ask for notifications, and Clear browsing data visits every Workspace partition.
+workspaces/0016-allow-permission-requests-in-a-workspace-partition.patch
+workspaces/0017-split-permission-grants-by-workspace.patch
+workspaces/0018-clear-browsing-data-in-every-workspace-partition.patch
+workspaces/0019-fold-the-workspace-key-in-page-info.patch

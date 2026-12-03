@@ -62,6 +62,14 @@ inline constexpr char kTidyOffSites[] = "aerie.tabs.tidy_off_sites";
 inline constexpr char kRenameRulesEnabled[] = "aerie.tabs.rename_rules_enabled";
 inline constexpr char kRenameRules[] = "aerie.tabs.rename_rules";
 
+// Ids of Workspaces that were erased while their storage partition was loaded
+// (issue #344, TabModelService::EraseWorkspaceData). A loaded partition keeps
+// its files open, so its directory is removed at the next start, before any
+// tab uses it. A list of strings. Each one is read back as a WorkspaceId
+// (components/aerie_workspaces/workspace_id.h) and dropped when it is not one.
+inline constexpr char kPendingWorkspaceErase[] =
+    "aerie.workspaces.pending_erase";
+
 inline constexpr char kDefaultArchiveAfter[] = "12h";
 inline constexpr char kDefaultArchiveKeep[] = "30d";
 inline constexpr char kDefaultPinnedClose[] = "reset-sleep-switch";

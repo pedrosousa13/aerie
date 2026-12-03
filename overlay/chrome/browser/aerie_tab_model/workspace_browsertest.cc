@@ -32,7 +32,9 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/aerie_tab_model/tab_model.h"
+#include "components/aerie_workspaces/workspace_list.h"
 #include "components/aerie_workspaces/workspace_partition.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/security_principal.h"
@@ -464,6 +466,12 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
                        PRE_EachTabIsBackInItsOwnPartition) {
   SessionStartupPref::SetStartupPref(
       profile_, SessionStartupPref(SessionStartupPref::LAST));
+  // This profile read as "missing" (a fresh one), so the Workspace list is not
+  // seeded yet and the next start, which reads cleanly, would list every
+  // Workspace a tab record names, "ws-gone" too. The test means a Workspace
+  // that left the list, so it marks the seed as done.
+  profile_->GetPrefs()->SetBoolean(aerie_workspaces::kWorkspaceListSeededPref,
+                                   true);
   content::WebContents* a = ContentsOf(OpenIn("ws-a", "/title1.html"));
   content::WebContents* b = ContentsOf(OpenIn("ws-b", "/title2.html"));
   content::WebContents* gone = ContentsOf(OpenIn("ws-gone", "/simple_page.html"));
