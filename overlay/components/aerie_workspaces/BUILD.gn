@@ -16,8 +16,6 @@ source_set("aerie_workspaces") {
     "workspace_id.h",
     "workspace_orphans.cc",
     "workspace_orphans.h",
-    "workspace_partition.cc",
-    "workspace_partition.h",
     "workspace_tabs.cc",
     "workspace_tabs.h",
   ]
