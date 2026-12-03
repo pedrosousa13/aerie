@@ -123,6 +123,7 @@ source_set("aerie_tab_model") {
     "//components/performance_manager",
     "//components/sessions",
     "//content/public/browser",
+    "//extensions/browser",
     "//services/network/public/mojom:mojom_web_sandbox_flags",
     "//ui/base",
     "//url",

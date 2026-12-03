@@ -1,0 +1,180 @@
+Aerie-Purpose: Hide the URL, title, icon and navigation events of a Workspace tab from an extension that the user did not allow in all Workspaces.
+Aerie-Upstream-Area: chrome/browser/extensions (extension_tab_util.cc), chrome/browser/extensions/api/web_navigation (web_navigation_api_helpers.cc)
+Aerie-Kind: hook
+
+Issue #347 (ADR 0006 decision D3, threat model M-D1). Content scripts, requests, the debugger, screenshots and
+activeTab are already kept from a blocked extension (patches/workspaces/0009, 0010, 0013). The tabs API and the
+webNavigation API still told it which page each Workspace tab shows. ExtensionTabUtil::GetScrubTabBehavior, which
+every Tab object, tabs.query filter on url or title, and tabs.onCreated and tabs.onUpdated event asks, now says
+"scrub fully" for a tab of a Workspace that the extension may not run in (same policy function as the other
+patches), so url, pendingUrl, title and favIconUrl are left out and the url and title filters of tabs.query do not
+match. An extension's own pages stay visible to it. Every webNavigation event is given a will-dispatch callback
+that drops it for such an extension. chrome.history is not changed: it is one set for the whole profile until
+Workspaces get their own history (#345).
+
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -52,6 +52,7 @@
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/extension_function.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -495,6 +496,25 @@
+   }
+   behavior.pending_info =
+       GetScrubTabBehaviorImpl(extension, context, pending_url, tab_id);
++
++  // Aerie (issue #347, ADR 0006 decision D3): an extension that the user did
++  // not allow in all Workspaces learns neither the URL nor the title nor the
++  // icon of a Workspace tab, whatever permission it holds. This is the one
++  // place that tabs.get, tabs.query (its url and title filters too), the tab
++  // events and everything that makes a Tab object ask. An extension's own pages
++  // are its own, so they stay visible to it.
++  if (extension && context != mojom::ContextType::kWebUi &&
++      !aerie_workspaces_access::ExtensionMayRunInWorkspace(
++          extension, contents->GetBrowserContext(),
++          aerie_workspaces_access::WorkspaceOfWebContents(contents))) {
++    if (!extension->origin().IsSameOriginWith(
++            contents->GetLastCommittedURL())) {
++      behavior.committed_info = kScrubTabFully;
++    }
++    if (!extension->origin().IsSameOriginWith(pending_url)) {
++      behavior.pending_info = kScrubTabFully;
++    }
++  }
+   return behavior;
+ }
+ 
+--- a/chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.cc
++++ b/chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.cc
+@@ -7,6 +7,7 @@
+ #include "chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.h"
+ 
+ #include <memory>
++#include <optional>
+ #include <utility>
+ 
+ #include "base/json/json_writer.h"
+@@ -25,6 +26,7 @@
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/event_router.h"
+ #include "extensions/browser/extension_api_frame_id_map.h"
+ #include "extensions/common/mojom/event_dispatcher.mojom.h"
+@@ -39,10 +41,38 @@
+ 
+ namespace {
+ 
++// Aerie (issue #347, ADR 0006 decision D3): whether `extension` gets an event
++// of a tab in `scope`. Only an extension that may run in that Workspace does;
++// the URLs and the frames of a navigation are what a Workspace hides. A
++// listener that is not an extension (a WebUI page) is not affected.
++bool WillDispatchToAllowedExtension(
++    const aerie_workspaces::WorkspaceScope& scope,
++    content::BrowserContext* browser_context,
++    mojom::ContextType target_context,
++    const Extension* extension,
++    const base::DictValue* listener_filter,
++    std::optional<base::ListValue>& event_args_out,
++    mojom::EventFilteringInfoPtr& event_filtering_info_out,
++    bool* dispatch_separate_event_out) {
++  return !extension || aerie_workspaces_access::ExtensionMayRunInWorkspace(
++                           extension, browser_context, scope);
++}
++
++// Hides the event from the extensions that may not see the tab `web_contents`.
++// The scope is read now, so the event does not hold on to the tab.
++void HideFromBlockedExtensions(Event& event,
++                               content::WebContents* web_contents) {
++  event.will_dispatch_callback = base::BindRepeating(
++      &WillDispatchToAllowedExtension,
++      aerie_workspaces_access::WorkspaceOfWebContents(web_contents));
++}
++
+ // Dispatches events to the extension message service.
+ void DispatchEvent(content::BrowserContext* browser_context,
++                   content::WebContents* web_contents,
+                    std::unique_ptr<Event> event,
+                    const GURL& url) {
++  HideFromBlockedExtensions(*event, web_contents);
+   Profile* profile = Profile::FromBrowserContext(browser_context);
+   EventRouter* event_router = EventRouter::Get(profile);
+   if (profile && event_router) {
+@@ -94,6 +124,7 @@
+   mojom::EventFilteringInfoPtr info = mojom::EventFilteringInfo::New();
+   info->url = navigation_handle->GetURL();
+   event->filter_info = std::move(info);
++  HideFromBlockedExtensions(*event, navigation_handle->GetWebContents());
+ 
+   return event;
+ }
+@@ -171,7 +202,7 @@
+       navigation_handle->GetWebContents()->GetBrowserContext();
+   auto event = std::make_unique<Event>(histogram_value, event_name,
+                                        std::move(args), browser_context);
+-  DispatchEvent(browser_context, std::move(event), url);
++  DispatchEvent(browser_context, web_contents, std::move(event), url);
+ }
+ 
+ // Constructs and dispatches an onDOMContentLoaded event.
+@@ -205,7 +236,7 @@
+       std::make_unique<Event>(events::WEB_NAVIGATION_ON_DOM_CONTENT_LOADED,
+                               web_navigation::OnDOMContentLoaded::kEventName,
+                               std::move(event_args), browser_context);
+-  DispatchEvent(browser_context, std::move(event), url);
++  DispatchEvent(browser_context, web_contents, std::move(event), url);
+ }
+ 
+ // Constructs and dispatches an onCompleted event.
+@@ -238,7 +269,7 @@
+   auto event = std::make_unique<Event>(events::WEB_NAVIGATION_ON_COMPLETED,
+                                        web_navigation::OnCompleted::kEventName,
+                                        std::move(event_args), browser_context);
+-  DispatchEvent(browser_context, std::move(event), url);
++  DispatchEvent(browser_context, web_contents, std::move(event), url);
+ }
+ 
+ // Constructs and dispatches an onCreatedNavigationTarget event.
+@@ -272,7 +303,8 @@
+       events::WEB_NAVIGATION_ON_CREATED_NAVIGATION_TARGET,
+       web_navigation::OnCreatedNavigationTarget::kEventName,
+       std::move(event_args), browser_context);
+-  DispatchEvent(browser_context, std::move(event), target_url);
++  DispatchEvent(browser_context, target_web_contents, std::move(event),
++                target_url);
+ 
+   // If the target WebContents already received the onBeforeNavigate event,
+   // send it immediately after the onCreatedNavigationTarget above.
+@@ -314,7 +346,7 @@
+       events::WEB_NAVIGATION_ON_ERROR_OCCURRED,
+       web_navigation::OnErrorOccurred::kEventName, std::move(event_args),
+       web_contents->GetBrowserContext());
+-  DispatchEvent(browser_context, std::move(event), url);
++  DispatchEvent(browser_context, web_contents, std::move(event), url);
+ }
+ 
+ void DispatchOnErrorOccurred(content::NavigationHandle* navigation_handle) {
+@@ -350,7 +382,8 @@
+       std::make_unique<Event>(events::WEB_NAVIGATION_ON_ERROR_OCCURRED,
+                               web_navigation::OnErrorOccurred::kEventName,
+                               std::move(event_args), browser_context);
+-  DispatchEvent(browser_context, std::move(event), navigation_handle->GetURL());
++  DispatchEvent(browser_context, navigation_handle->GetWebContents(),
++                std::move(event), navigation_handle->GetURL());
+ }
+ 
+ // Constructs and dispatches an onTabReplaced event.
+@@ -369,7 +402,7 @@
+       std::make_unique<Event>(events::WEB_NAVIGATION_ON_TAB_REPLACED,
+                               web_navigation::OnTabReplaced::kEventName,
+                               std::move(event_args), browser_context);
+-  DispatchEvent(browser_context, std::move(event), GURL());
++  DispatchEvent(browser_context, new_web_contents, std::move(event), GURL());
+ }
+ 
+ }  // namespace web_navigation_api_helpers

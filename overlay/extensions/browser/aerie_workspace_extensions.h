@@ -5,9 +5,10 @@
 #ifndef EXTENSIONS_BROWSER_AERIE_WORKSPACE_EXTENSIONS_H_
 #define EXTENSIONS_BROWSER_AERIE_WORKSPACE_EXTENSIONS_H_
 
-#include <optional>
 #include <string>
 
+#include "components/aerie_workspaces/extension_policy.h"
+#include "content/public/common/child_process_id.h"
 #include "extensions/common/extension_id.h"
 
 namespace content {
@@ -30,6 +31,19 @@ class ExtensionPrefs;
 // extensions.
 namespace aerie_workspaces_access {
 
+// The error of an API call that an extension made for a Workspace tab it may
+// not run in (chrome.debugger, tabs.captureVisibleTab).
+inline constexpr char kNotAllowedInWorkspaceError[] =
+    "This extension is not allowed in all Workspaces.";
+
+// Where the extensions code asks which Workspace is the home Workspace of a
+// profile (TabModel::workspace().id). The Tab Model service registers it once,
+// at startup; the extensions code does not depend on the Tab Model. With none
+// registered, or an empty answer, no Workspace is home and the policy fails
+// closed for every Workspace.
+using HomeWorkspaceProvider = std::string (*)(content::BrowserContext*);
+void SetHomeWorkspaceProvider(HomeWorkspaceProvider provider);
+
 // The user's setting. Off for an extension that has no explicit allow, so for
 // every extension that was installed before the setting existed. Stored as one
 // more key of the extension's ExtensionPrefs dictionary.
@@ -44,26 +58,36 @@ void SetAllowedInAllWorkspaces(ExtensionPrefs& prefs,
                                const ExtensionId& extension_id,
                                bool allowed);
 
-// The Workspace of a renderer process: nullopt for a process of the default
-// partition. A renderer process serves one storage partition.
-std::optional<std::string> WorkspaceOfProcess(
+// The scope of a renderer process: a renderer process serves one storage
+// partition. A null process is Unknown, never "no Workspace".
+aerie_workspaces::WorkspaceScope WorkspaceOfProcess(
     content::RenderProcessHost* process);
 
-// The Workspace of a tab: nullopt for a tab of the default partition.
-std::optional<std::string> WorkspaceOfWebContents(
+// The scope of the process with id `process_id`. The null id (a request the
+// browser made itself, with no renderer behind it) is no Workspace; an id with
+// no process (it exited) is Unknown.
+aerie_workspaces::WorkspaceScope WorkspaceOfProcessId(
+    content::ChildProcessId process_id);
+
+// The scope of a tab. A null tab (a frame tree node that is gone) is Unknown;
+// so is a guest, whose partition is not a Workspace's.
+aerie_workspaces::WorkspaceScope WorkspaceOfWebContents(
     content::WebContents* contents);
 
 // ExtensionMayRunInWorkspace of the policy component, for `extension` of
-// `context`, with the setting read from the extension's prefs.
-bool ExtensionMayRunInWorkspace(const Extension& extension,
-                                content::BrowserContext* context,
-                                const std::optional<std::string>& workspace);
+// `context`, with the setting read from the extension's prefs. A null
+// `extension` (one that is not enabled) has no setting, so it is allowed only
+// where every extension is.
+bool ExtensionMayRunInWorkspace(
+    const Extension* extension,
+    content::BrowserContext* context,
+    const aerie_workspaces::WorkspaceScope& scope);
 
-// The same for the extension of `extension_id` that is enabled in `context`; an
-// id that is not enabled is not allowed in a Workspace.
-bool ExtensionMayRunInWorkspace(const ExtensionId& extension_id,
-                                content::BrowserContext* context,
-                                const std::optional<std::string>& workspace);
+// The same for the extension of `extension_id` that is enabled in `context`.
+bool ExtensionMayRunInWorkspace(
+    const ExtensionId& extension_id,
+    content::BrowserContext* context,
+    const aerie_workspaces::WorkspaceScope& scope);
 
 // May `extension` be loaded into `process`, so that its content scripts run
 // there? (patches/workspaces/0009.) A renderer process that does not know an

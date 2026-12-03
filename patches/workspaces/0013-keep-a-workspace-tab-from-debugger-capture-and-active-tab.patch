@@ -1,0 +1,140 @@
+Aerie-Purpose: Refuse chrome.debugger, tabs.captureVisibleTab and an activeTab grant for a Workspace tab to an extension the user did not allow in all Workspaces.
+Aerie-Upstream-Area: chrome/browser/extensions/api (debugger, tabs), extensions/browser/permissions (active_tab_permission_granter)
+Aerie-Kind: hook
+
+Issue #347 (ADR 0006 decision D3, threat model M-D1). Besides content scripts (patches/workspaces/0009) and
+requests (0010), three more surfaces let an extension see a page. They use the same policy function as the others,
+extensions::aerie_workspaces_access::ExtensionMayRunInWorkspace, with the scope of the tab or process:
+chrome.debugger refuses to attach to a Workspace tab, to a target of it (a frame, a worker) and does not list the
+target in getTargets; tabs.captureVisibleTab refuses when the visible tab is in a Workspace; and an activeTab
+grant is not given for a Workspace tab, so a click on the extension does not give it the page. A target whose
+Workspace cannot be found out is unknown, which denies. A tab with no Workspace is not affected, nor is a
+component extension. The URL and title of a Workspace tab are still visible through tabs, webNavigation and
+history; that is a separate follow-up.
+
+--- a/chrome/browser/extensions/api/debugger/debugger_api.cc
++++ b/chrome/browser/extensions/api/debugger/debugger_api.cc
+@@ -48,6 +48,7 @@
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/event_router.h"
+ #include "extensions/browser/extension_host.h"
+ #include "extensions/browser/extension_registry.h"
+@@ -195,6 +196,22 @@
+   return profile == extension_profile || allow_incognito_access;
+ }
+ 
++// Aerie (issue #347, ADR 0006 decision D3): an extension that the user did not
++// allow in all Workspaces may not see or attach to a target of a Workspace tab.
++// The Workspace comes from the tab, or from the process for a target with no
++// tab (a worker); a target with neither is unknown, which denies.
++bool ExtensionMayRunInTargetWorkspace(const Extension& extension,
++                                      Profile* extension_profile,
++                                      DevToolsAgentHost& agent_host) {
++  WebContents* web_contents = agent_host.GetWebContents();
++  return aerie_workspaces_access::ExtensionMayRunInWorkspace(
++      &extension, extension_profile,
++      web_contents
++          ? aerie_workspaces_access::WorkspaceOfWebContents(web_contents)
++          : aerie_workspaces_access::WorkspaceOfProcess(
++                agent_host.GetProcessHost()));
++}
++
+ // Returns true if the given |Extension| is allowed to attach to the specified
+ // |url|.
+ bool ExtensionMayAttachToURL(const Extension& extension,
+@@ -416,6 +433,13 @@
+                                      Profile* extension_profile,
+                                      WebContents& web_contents,
+                                      std::string* error) {
++  // Aerie (issue #347): not a tab of a Workspace the extension may not run in.
++  if (!aerie_workspaces_access::ExtensionMayRunInWorkspace(
++          &extension, extension_profile,
++          aerie_workspaces_access::WorkspaceOfWebContents(&web_contents))) {
++    *error = aerie_workspaces_access::kNotAllowedInWorkspaceError;
++    return false;
++  }
+   content::RenderFrameHost* main = web_contents.GetPrimaryMainFrame();
+   content::RenderFrameHost* outer = main->GetOutermostMainFrameOrEmbedder();
+   if (outer != main) {
+@@ -510,6 +534,12 @@
+     *error = kRestrictedError;
+     return false;
+   }
++  // Aerie (issue #347): this also covers the targets that have no tab.
++  if (!ExtensionMayRunInTargetWorkspace(extension, extension_profile,
++                                        agent_host)) {
++    *error = aerie_workspaces_access::kNotAllowedInWorkspaceError;
++    return false;
++  }
+   if (WebContents* wc = agent_host.GetWebContents()) {
+     return ExtensionMayAttachToWebContents(extension, extension_profile, *wc,
+                                            error);
+@@ -1600,6 +1630,12 @@
+             profile, include_incognito_information(), *host)) {
+       continue;
+     }
++    // Aerie (issue #347): do not list a Workspace target to an extension that
++    // may not run in that Workspace.
++    if (extension() &&
++        !ExtensionMayRunInTargetWorkspace(*extension(), profile, *host)) {
++      continue;
++    }
+     // Don't list a privileged WebContents (see //chrome's
+     // PrivilegedWebContents): it is invisible to extensions, so its target must
+     // not be enumerable (nor, per the attach check, attachable).
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -57,6 +57,7 @@
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/api/constants.h"
+ #include "extensions/browser/extension_user_activation_service.h"
+ #include "extensions/browser/extension_zoom_request_client.h"
+@@ -2613,6 +2614,16 @@
+   }
+   content::WebContents* contents = tab->GetContents();
+ 
++  // Aerie (issue #347, ADR 0006 decision D3): a screenshot shows the page, so
++  // an extension that the user did not allow in all Workspaces gets none of a
++  // Workspace tab.
++  if (!aerie_workspaces_access::ExtensionMayRunInWorkspace(
++          extension(), browser_context(),
++          aerie_workspaces_access::WorkspaceOfWebContents(contents))) {
++    *error = aerie_workspaces_access::kNotAllowedInWorkspaceError;
++    return nullptr;
++  }
++
+   if (!extension()->permissions_data()->CanCaptureVisiblePage(
+           contents->GetLastCommittedURL(),
+           sessions::SessionTabHelper::IdForTab(contents).id(), error,
+--- a/extensions/browser/permissions/active_tab_permission_granter.cc
++++ b/extensions/browser/permissions/active_tab_permission_granter.cc
+@@ -18,6 +18,7 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/url_constants.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/browser/extensions_browser_client.h"
+ #include "extensions/browser/network_permissions_updater.h"
+@@ -137,6 +138,15 @@
+     return;
+   }
+ 
++  // Aerie (issue #347, ADR 0006 decision D3): no activeTab grant for a tab of a
++  // Workspace the extension may not run in. The grant would give it the page's
++  // origin and the tab API for that tab.
++  if (!aerie_workspaces_access::ExtensionMayRunInWorkspace(
++          extension, web_contents()->GetBrowserContext(),
++          aerie_workspaces_access::WorkspaceOfWebContents(web_contents()))) {
++    return;
++  }
++
+   APIPermissionSet new_apis;
+   URLPatternSet new_hosts;
+ 

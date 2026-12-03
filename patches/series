@@ -245,3 +245,5 @@ workspaces/0009-keep-an-extension-out-of-a-workspace-process.patch
 workspaces/0010-hide-workspace-requests-from-extensions-not-allowed.patch
 workspaces/0011-add-the-allow-in-all-workspaces-setting-to-developer-private.patch
 workspaces/0012-add-the-allow-in-all-workspaces-toggle-to-extension-details.patch
+workspaces/0013-keep-a-workspace-tab-from-debugger-capture-and-active-tab.patch
+workspaces/0014-hide-the-url-and-title-of-a-workspace-tab-from-blocked-extensions.patch

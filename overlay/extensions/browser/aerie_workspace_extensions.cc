@@ -8,6 +8,7 @@
 #include "components/aerie_workspaces/extension_policy.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition.h"
@@ -24,17 +25,33 @@ namespace {
 // The key in the extension's dictionary in the "extensions.settings" pref.
 constexpr char kPrefAllowedInAllWorkspaces[] = "aerie_allow_in_all_workspaces";
 
+HomeWorkspaceProvider g_home_workspace_provider = nullptr;
+
+// The one place the facts are built. No extension, or no prefs, gives the facts
+// of an extension that was never allowed.
 aerie_workspaces::ExtensionWorkspaceFacts FactsFor(
-    const Extension& extension,
-    const ExtensionPrefs& prefs) {
-  return {
-      .is_component = Manifest::IsComponentLocation(extension.location()),
-      .allowed_in_all_workspaces =
-          IsAllowedInAllWorkspaces(prefs, extension.id()),
-  };
+    const Extension* extension,
+    content::BrowserContext* context) {
+  aerie_workspaces::ExtensionWorkspaceFacts facts;
+  if (g_home_workspace_provider) {
+    facts.home_workspace_id = g_home_workspace_provider(context);
+  }
+  if (!extension) {
+    return facts;
+  }
+  facts.is_component = Manifest::IsComponentLocation(extension->location());
+  if (const ExtensionPrefs* prefs = ExtensionPrefs::Get(context)) {
+    facts.allowed_in_all_workspaces =
+        IsAllowedInAllWorkspaces(*prefs, extension->id());
+  }
+  return facts;
 }
 
 }  // namespace
+
+void SetHomeWorkspaceProvider(HomeWorkspaceProvider provider) {
+  g_home_workspace_provider = provider;
+}
 
 bool IsAllowedInAllWorkspaces(const ExtensionPrefs& prefs,
                               const ExtensionId& extension_id) {
@@ -54,60 +71,58 @@ void SetAllowedInAllWorkspaces(ExtensionPrefs& prefs,
       allowed ? std::optional<base::Value>(base::Value(true)) : std::nullopt);
 }
 
-std::optional<std::string> WorkspaceOfProcess(
+aerie_workspaces::WorkspaceScope WorkspaceOfProcess(
     content::RenderProcessHost* process) {
-  if (!process) {
-    return std::nullopt;
-  }
-  return aerie_workspaces::WorkspaceOfPartition(
-      process->GetStoragePartition()->GetConfig());
+  const content::StoragePartitionConfig* partition =
+      process ? &process->GetStoragePartition()->GetConfig() : nullptr;
+  return aerie_workspaces::WorkspaceScopeOfSource(
+      /*browser_initiated=*/false, partition);
 }
 
-std::optional<std::string> WorkspaceOfWebContents(
+aerie_workspaces::WorkspaceScope WorkspaceOfProcessId(
+    content::ChildProcessId process_id) {
+  if (process_id.is_null()) {
+    return aerie_workspaces::WorkspaceScopeOfSource(
+        /*browser_initiated=*/true, nullptr);
+  }
+  return WorkspaceOfProcess(content::RenderProcessHost::FromID(process_id));
+}
+
+aerie_workspaces::WorkspaceScope WorkspaceOfWebContents(
     content::WebContents* contents) {
   if (!contents) {
-    return std::nullopt;
+    return aerie_workspaces::WorkspaceScope::Unknown();
   }
-  return aerie_workspaces::WorkspaceOfPartition(
+  const content::StoragePartitionConfig config =
       contents->GetSiteInstance()
           ->GetSecurityPrincipal()
-          .GetStoragePartitionConfig());
+          .GetStoragePartitionConfig();
+  return aerie_workspaces::WorkspaceScopeOfSource(
+      /*browser_initiated=*/false, &config);
 }
 
-bool ExtensionMayRunInWorkspace(const Extension& extension,
-                                content::BrowserContext* context,
-                                const std::optional<std::string>& workspace) {
-  if (!workspace) {
-    return true;
-  }
-  ExtensionPrefs* prefs = ExtensionPrefs::Get(context);
-  if (!prefs) {
-    // No prefs, so no setting that could allow it: fail closed.
-    return aerie_workspaces::ExtensionMayRunInWorkspace(
-        {.is_component = Manifest::IsComponentLocation(extension.location())},
-        workspace);
-  }
+bool ExtensionMayRunInWorkspace(
+    const Extension* extension,
+    content::BrowserContext* context,
+    const aerie_workspaces::WorkspaceScope& scope) {
   return aerie_workspaces::ExtensionMayRunInWorkspace(
-      FactsFor(extension, *prefs), workspace);
+      FactsFor(extension, context), scope);
 }
 
-bool ExtensionMayRunInWorkspace(const ExtensionId& extension_id,
-                                content::BrowserContext* context,
-                                const std::optional<std::string>& workspace) {
-  if (!workspace) {
-    return true;
-  }
+bool ExtensionMayRunInWorkspace(
+    const ExtensionId& extension_id,
+    content::BrowserContext* context,
+    const aerie_workspaces::WorkspaceScope& scope) {
   ExtensionRegistry* registry = ExtensionRegistry::Get(context);
-  const Extension* extension =
+  return ExtensionMayRunInWorkspace(
       registry ? registry->enabled_extensions().GetByID(extension_id)
-               : nullptr;
-  return extension &&
-         ExtensionMayRunInWorkspace(*extension, context, workspace);
+               : nullptr,
+      context, scope);
 }
 
 bool ExtensionMayRunInProcess(const Extension& extension,
                               content::RenderProcessHost* process) {
-  return ExtensionMayRunInWorkspace(extension, process->GetBrowserContext(),
+  return ExtensionMayRunInWorkspace(&extension, process->GetBrowserContext(),
                                     WorkspaceOfProcess(process));
 }
 

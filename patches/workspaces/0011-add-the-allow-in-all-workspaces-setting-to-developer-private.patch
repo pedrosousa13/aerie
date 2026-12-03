@@ -7,21 +7,31 @@ a component extension, which always runs; isActive: the user's setting, off by d
 ExtensionConfigurationUpdate gets `workspacesAccess`. The setting is one key in the extension's ExtensionPrefs
 dictionary (extensions/browser/aerie_workspace_extensions.h). This is the same shape as "Allow in Incognito":
 updateExtensionConfiguration is the only writer, and a change reloads the extension so that every renderer
-process learns the new answer. It is stricter than the incognito toggle in one way: the call must come from a
-WebUI context, a user gesture on an extension page is not enough, so a web page or another extension cannot
-widen what an extension sees of the Workspaces.
+process learns the new answer. It is stricter than the incognito toggle in one way: a call that sets `workspacesAccess` must come from the
+chrome://extensions page itself (a WebUI context whose URL is chrome://extensions/), a user gesture on another
+page is not enough, so a web page, another WebUI page or another extension cannot widen what an extension sees
+of the Workspaces. That check is the first thing Run() does after it parses the arguments, before any field
+of the update is applied, so a rejected call changes nothing (not the file access, not the incognito setting).
+The pre-existing gate (the user gesture or WebUI test, `bool allowed = ...`, a few lines below it) still runs
+for every call as before.
 
 --- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
 +++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
-@@ -56,6 +56,7 @@
+@@ -52,10 +52,13 @@
+ #include "chrome/common/url_constants.h"
++#include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/policy/core/common/policy_pref_names.h"
+ #include "components/prefs/pref_service.h"
  #include "components/signin/public/base/signin_switches.h"
  #include "components/sync/base/features.h"
  #include "content/public/common/drop_data.h"
++#include "content/public/common/url_constants.h"
 +#include "extensions/browser/aerie_workspace_extensions.h"
  #include "extensions/browser/crx_installer.h"
  #include "extensions/browser/disable_reason.h"
  #include "extensions/browser/extension_file_task_runner.h"
-@@ -160,6 +161,11 @@
+@@ -160,6 +163,19 @@
  constexpr char kUnpackedAppsFolder[] = "apps_target";
  #endif  // !BUILDFLAG(IS_ANDROID)
  
@@ -30,22 +40,42 @@ widen what an extension sees of the Workspaces.
 +    "Only the extensions page can change where an extension runs in "
 +    "Workspaces.";
 +
++// Whether a call comes from the chrome://extensions page: a WebUI context whose
++// URL is on the chrome://extensions host, not any WebUI page.
++bool IsExtensionsPage(mojom::ContextType context_type, const GURL& url) {
++  return context_type == mojom::ContextType::kWebUi &&
++         url.SchemeIs(content::kChromeUIScheme) &&
++         url.host() == chrome::kChromeUIExtensionsHost;
++}
++
  const char kCannotUpdateChildAccountProfileSettingsError[] =
      "Cannot change settings for a child account profile.";
  
-@@ -699,6 +705,37 @@
+@@ -663,6 +679,16 @@
+ 
+   const developer::ExtensionConfigurationUpdate& update = params->update;
+ 
++  // Aerie (issue #347, ADR 0006 decision D3, threat model M-D1). The setting
++  // "Allow in all Workspaces" answers only to the chrome://extensions page, so
++  // a web page, another WebUI page or an extension that holds a user gesture
++  // cannot widen what an extension sees of the Workspaces. This runs before
++  // anything in `update` is applied: a rejected call changes nothing.
++  if (update.workspaces_access &&
++      !IsExtensionsPage(source_context_type(), source_url())) {
++    return RespondNow(Error(kWorkspacesAccessWebUiOnlyError));
++  }
++
+   const Extension* extension = GetExtensionById(update.extension_id);
+   if (!extension) {
+     return RespondNow(NoSuchExtensionError());
+@@ -699,6 +725,32 @@
        return RespondNow(NoSuchExtensionError());
      }
    }
 +  if (update.workspaces_access) {
 +    // Aerie (issue #347, ADR 0006 decision D3, threat model M-D1). This is the
-+    // only writer of the setting. Unlike the toggles above, it answers only to
-+    // the chrome://extensions page (the gate above already needs that page or a
-+    // user gesture): a web page or an extension that holds a user gesture must
-+    // not be able to widen what an extension sees of the Workspaces.
-+    if (source_context_type() != mojom::ContextType::kWebUi) {
-+      return RespondNow(Error(kWorkspacesAccessWebUiOnlyError));
-+    }
++    // only writer of the setting. The call came from chrome://extensions: Run()
++    // checked that before it applied anything.
 +    // A component extension always runs everywhere, so it has no setting.
 +    if (!Manifest::IsComponentLocation(extension->location()) &&
 +        aerie_workspaces_access::IsAllowedInAllWorkspaces(

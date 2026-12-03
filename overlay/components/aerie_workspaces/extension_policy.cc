@@ -10,22 +10,37 @@
 namespace aerie_workspaces {
 
 bool ExtensionMayRunInWorkspace(const ExtensionWorkspaceFacts& extension,
-                                const std::optional<std::string>& workspace) {
-  if (!workspace) {
+                                const WorkspaceScope& scope) {
+  if (extension.is_component || scope.is_no_workspace()) {
     return true;
   }
-  if (extension.is_component) {
-    return true;
+  if (scope.is_unknown() || !IsValidWorkspaceId(scope.workspace_id())) {
+    return false;
   }
-  return extension.allowed_in_all_workspaces && IsValidWorkspaceId(*workspace);
+  const bool is_home = !extension.home_workspace_id.empty() &&
+                       scope.workspace_id() == extension.home_workspace_id;
+  return is_home || extension.allowed_in_all_workspaces;
 }
 
-std::optional<std::string> WorkspaceOfPartition(
+WorkspaceScope WorkspaceScopeOfPartition(
     const content::StoragePartitionConfig& config) {
-  if (config.partition_domain() != content::kAerieWorkspacePartitionDomain) {
-    return std::nullopt;
+  if (config.partition_domain() == content::kAerieWorkspacePartitionDomain) {
+    return WorkspaceScope::InWorkspace(config.partition_name());
   }
-  return config.partition_name();
+  if (config.partition_domain().empty()) {
+    return WorkspaceScope::NoWorkspace();
+  }
+  return WorkspaceScope::Unknown();
+}
+
+WorkspaceScope WorkspaceScopeOfSource(
+    bool browser_initiated,
+    const content::StoragePartitionConfig* partition) {
+  if (partition) {
+    return WorkspaceScopeOfPartition(*partition);
+  }
+  return browser_initiated ? WorkspaceScope::NoWorkspace()
+                           : WorkspaceScope::Unknown();
 }
 
 }  // namespace aerie_workspaces

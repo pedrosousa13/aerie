@@ -7,7 +7,12 @@
 // listener and a script that it injects into every tab that finishes loading.
 // By default none of the three reaches a Workspace tab; after the user allows
 // the extension in all Workspaces all three do, in every Workspace; after the
-// user takes it back they stop. A tab with no Workspace is never affected.
+// user takes it back they stop, also in a tab that was open at the time. The
+// home Workspace (the Tab Model's own, "personal") and a tab with no Workspace
+// are never affected. The same holds for what the webRequest listener sees (a
+// subresource, a redirect, a worker, a service worker), for chrome.debugger,
+// tabs.captureVisibleTab and activeTab, and for the URL and title of a tab in
+// the tabs and webNavigation APIs.
 //
 // The extension reports what it sees with a request to the test server, so the
 // test learns of a webRequest event without a chrome.test channel.
@@ -18,11 +23,14 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
-#include "base/strings/stringprintf.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/lock.h"
 #include "base/test/run_until.h"
 #include "base/values.h"
@@ -30,8 +38,11 @@
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
+#include "chrome/browser/extensions/api/debugger/debugger_api.h"
 #include "chrome/browser/extensions/api/developer_private/developer_private_functions.h"
+#include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -39,20 +50,26 @@
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/aerie_workspaces/workspace_partition.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "extensions/browser/api_test_utils.h"
 #include "extensions/browser/aerie_workspace_extensions.h"
+#include "extensions/browser/api_test_utils.h"
 #include "extensions/browser/extension_function.h"
 #include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_util.h"
+#include "extensions/browser/permissions/active_tab_permission_granter.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/context_type.mojom.h"
 #include "extensions/test/test_extension_dir.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/base/url_util.h"
 #include "net/test/embedded_test_server/http_request.h"
+#include "url/gurl.h"
 
 namespace aerie_tab_model {
 
@@ -84,15 +101,24 @@ std::optional<std::string> PartitionOf(content::WebContents* contents) {
 // The background of the test extension. Placeholders: %s is the base URL of the
 // test server. It reports a webRequest event for a tab ("seen"), and the
 // result of injecting a script into a tab that finished loading ("exec" or
-// "execfail"); the page URL of each tab carries a marker, ?tab=<marker>.
+// "execfail"); the page URL of each tab carries a marker, ?tab=<marker>. It
+// also reports a request that has a marker but no tab (a service worker's).
 constexpr char kBackground[] = R"(
 const BASE = '%s';
 const report = (what, url) =>
     fetch(BASE + '/aerie-' + what + '?u=' + encodeURIComponent(url));
 chrome.webRequest.onBeforeRequest.addListener(details => {
-  if (details.tabId >= 0) report('seen', details.url);
+  if (details.tabId >= 0 || details.url.includes('tab=')) {
+    report('seen', details.url);
+  }
 }, {urls: ['<all_urls>']});
+chrome.webNavigation.onCommitted.addListener(d => report('nav', d.url));
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
+  fetch(BASE + '/aerie-upd?id=' + tabId +
+        '&url=' + encodeURIComponent(change.url || '') +
+        '&turl=' + encodeURIComponent(tab.url || '') +
+        '&title=' + encodeURIComponent(tab.title || '') +
+        '&icon=' + encodeURIComponent(tab.favIconUrl || ''));
   if (change.status !== 'complete') return;
   chrome.scripting.executeScript({
     target: {tabId},
@@ -103,14 +129,43 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
 report('ready', '');
 )";
 
-constexpr char kContentScript[] =
-    "document.documentElement.setAttribute('data-aerie-cs', '1');";
+// The content script marks the page, and answers a probe event from the page:
+// does it still have its extension context?
+constexpr char kContentScript[] = R"(
+document.documentElement.setAttribute('data-aerie-cs', '1');
+document.addEventListener('aerie-probe', () => {
+  let id;
+  let send = 'ok';
+  try {
+    id = chrome.runtime.id;
+    chrome.runtime.sendMessage('ping').catch(() => {});
+  } catch (e) {
+    send = 'throws';
+  }
+  document.documentElement.setAttribute(
+      'data-aerie-probe', 'id=' + id + ';send=' + send);
+});
+)";
+
+// A service worker for the page of a Workspace tab. The request of the page
+// for /aerie-sw-fetch is answered with a request that the worker makes itself.
+constexpr char kServiceWorker[] = R"(
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', e => e.waitUntil(clients.claim()));
+self.addEventListener('fetch', e => {
+  const url = new URL(e.request.url);
+  if (url.pathname === '/aerie-sw-fetch') {
+    e.respondWith(fetch('/echo?tab=' + url.searchParams.get('p') + 'swin'));
+  }
+});
+)";
 
 constexpr char kManifest[] = R"({
   "name": "Aerie Workspace test",
   "version": "1",
   "manifest_version": 3,
-  "permissions": ["webRequest", "scripting", "tabs"],
+  "permissions": ["webRequest", "scripting", "debugger", "activeTab", "tabs",
+                  "webNavigation"],
   "host_permissions": ["<all_urls>"],
   "background": {"service_worker": "background.js"},
   "content_scripts": [{
@@ -134,6 +189,10 @@ class AerieWorkspaceExtensionsBrowserTest
   void SetUpOnMainThread() override {
     extensions::ExtensionBrowserTest::SetUpOnMainThread();
     embedded_test_server()->ServeFilesFromSourceDirectory("content/test/data");
+    ASSERT_TRUE(site_dir_.CreateUniqueTempDir());
+    ASSERT_TRUE(base::WriteFile(site_dir_.GetPath().AppendASCII("aerie-sw.js"),
+                                kServiceWorker));
+    embedded_test_server()->ServeFilesFromDirectory(site_dir_.GetPath());
     embedded_test_server()->RegisterRequestMonitor(base::BindRepeating(
         &AerieWorkspaceExtensionsBrowserTest::OnRequest,
         base::Unretained(this)));
@@ -160,15 +219,78 @@ class AerieWorkspaceExtensionsBrowserTest
     base::AutoLock lock(lock_);
     int count = 0;
     for (const std::string& url : requests_) {
-      if (base::StartsWith(url, prefix) &&
-          url.find(encoded) != std::string::npos &&
-          // "tab=ws-a" is not "tab=ws-a2".
-          (url.size() == url.find(encoded) + encoded.size() ||
-           !base::IsAsciiAlphaNumeric(url[url.find(encoded) + encoded.size()]))) {
+      const size_t at = url.find(encoded);
+      if (!base::StartsWith(url, prefix) || at == std::string::npos) {
+        continue;
+      }
+      // "tab=ws-a" is not "tab=ws-a2".
+      const size_t end = at + encoded.size();
+      if (end == url.size() || !base::IsAsciiAlphaNumeric(url[end])) {
         ++count;
       }
     }
     return count;
+  }
+
+  // The id of the home Workspace: the Tab Model's own.
+  std::string HomeId() { return service_->model()->workspace().id; }
+
+  // The tab updates that the extension reported for tab `tab_id`: how many, and
+  // whether any of them showed the URL, the title or the icon of the page.
+  int UpdateReports(int tab_id) {
+    return static_cast<int>(UpdateReportQueries(tab_id).size());
+  }
+
+  bool AnyUpdateShowsThePage(int tab_id) {
+    for (const GURL& report : UpdateReportQueries(tab_id)) {
+      for (const char* key : {"url", "turl", "title", "icon"}) {
+        std::string value;
+        if (net::GetValueForKeyInQuery(report, key, &value) &&
+            !value.empty()) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  std::vector<GURL> UpdateReportQueries(int tab_id) {
+    const std::string prefix =
+        base::StringPrintf("/aerie-upd?id=%d&", tab_id);
+    std::vector<GURL> reports;
+    base::AutoLock lock(lock_);
+    for (const std::string& url : requests_) {
+      if (base::StartsWith(url, prefix)) {
+        reports.push_back(GURL("http://aerie.test" + url));
+      }
+    }
+    return reports;
+  }
+
+  // The tabs of the query `args`, as the test extension sees them.
+  std::vector<base::DictValue> QueryTabs(const std::string& args) {
+    auto result = CallApi(
+        base::MakeRefCounted<extensions::TabsQueryFunction>(), args);
+    EXPECT_TRUE(result.has_value());
+    std::vector<base::DictValue> tabs;
+    // The result of the call is a list of its results: here, one list of tabs.
+    if (result.has_value() && !result->empty() && (*result)[0].is_list()) {
+      for (const base::Value& tab : (*result)[0].GetList()) {
+        tabs.push_back(tab.GetDict().Clone());
+      }
+    }
+    return tabs;
+  }
+
+  // The tab with `tab_id` among `tabs`, or null.
+  const base::DictValue* FindTab(const std::vector<base::DictValue>& tabs,
+                                 int tab_id) {
+    for (const base::DictValue& tab : tabs) {
+      if (tab.FindInt("id") == tab_id) {
+        return &tab;
+      }
+    }
+    return nullptr;
   }
 
   int ReadyCount() {
@@ -201,39 +323,81 @@ class AerieWorkspaceExtensionsBrowserTest
     ASSERT_TRUE(base::test::RunUntil([&] { return ReadyCount() > before; }));
   }
 
+  // Who calls developerPrivate.updateExtensionConfiguration.
+  enum class Caller {
+    kExtensionsPage,  // chrome://extensions
+    kOtherWebUi,      // another WebUI page
+    kNotWebUi,        // a web page or an extension that holds a user gesture
+  };
+
   // The user's switch on chrome://extensions: the real page handler, called as
   // the extensions page calls it. Waits for the reloaded extension.
   void SetAllowedInAllWorkspaces(bool allowed) {
     const int before = ReadyCount();
-    ExpectHandlerAnswers(/*from_extensions_page=*/true, allowed,
-                         /*succeeds=*/true);
+    EXPECT_TRUE(CallHandler(Caller::kExtensionsPage,
+                            Update({{"workspacesAccess", allowed}})));
     WaitForReady(before);
   }
 
-  // Calls developerPrivate.updateExtensionConfiguration({workspacesAccess}).
-  void ExpectHandlerAnswers(bool from_extensions_page,
-                            bool allowed,
-                            bool succeeds) {
-    base::DictValue parameters;
-    parameters.Set("extensionId", extension_id_);
-    parameters.Set("workspacesAccess", allowed);
+  base::DictValue Update(
+      std::vector<std::pair<std::string, bool>> fields) const {
+    base::DictValue update;
+    update.Set("extensionId", extension_id_);
+    for (const auto& [name, value] : fields) {
+      update.Set(name, value);
+    }
+    return update;
+  }
+
+  // Calls developerPrivate.updateExtensionConfiguration(update). Returns
+  // whether the call succeeded.
+  bool CallHandler(Caller caller, base::DictValue update) {
     base::ListValue args;
-    args.Append(std::move(parameters));
+    args.Append(std::move(update));
     // Even a call that holds a user gesture must come from the page.
     ExtensionFunction::ScopedUserGestureForTests gesture;
-    auto function = base::MakeRefCounted<
-        extensions::api::DeveloperPrivateUpdateExtensionConfigurationFunction>();
-    if (from_extensions_page) {
-      function->set_source_context_type(extensions::mojom::ContextType::kWebUi);
+    auto function = base::MakeRefCounted<extensions::api::
+        DeveloperPrivateUpdateExtensionConfigurationFunction>();
+    switch (caller) {
+      case Caller::kExtensionsPage:
+        function->set_source_context_type(
+            extensions::mojom::ContextType::kWebUi);
+        function->set_source_url(GURL("chrome://extensions/"));
+        break;
+      case Caller::kOtherWebUi:
+        function->set_source_context_type(
+            extensions::mojom::ContextType::kWebUi);
+        function->set_source_url(GURL("chrome://settings/"));
+        break;
+      case Caller::kNotWebUi:
+        break;
     }
-    EXPECT_EQ(succeeds,
-              extensions::api_test_utils::RunFunction(function, std::move(args),
-                                                      profile()));
+    return extensions::api_test_utils::RunFunction(function, std::move(args),
+                                                   profile());
   }
 
   bool IsAllowed() {
     return extensions::aerie_workspaces_access::IsAllowedInAllWorkspaces(
         *extensions::ExtensionPrefs::Get(profile()), extension_id_);
+  }
+
+  const extensions::Extension* TestExtension() {
+    return extensions::ExtensionRegistry::Get(profile())
+        ->enabled_extensions()
+        .GetByID(extension_id_);
+  }
+
+  // Runs an API function of the test extension, as the extension.
+  base::expected<base::ListValue, std::string> CallApi(
+      scoped_refptr<ExtensionFunction> function,
+      const std::string& args) {
+    function->set_extension(TestExtension());
+    return extensions::api_test_utils::RunFunctionAndReturnExpected(
+        function, args, profile());
+  }
+
+  int TabId(content::WebContents* contents) {
+    return extensions::ExtensionTabUtil::GetTabId(contents);
   }
 
   // A tab with no Workspace. Every tab of a normal window is in a Workspace
@@ -262,7 +426,8 @@ class AerieWorkspaceExtensionsBrowserTest
 
   void Load(content::WebContents* contents, const std::string& marker) {
     ASSERT_TRUE(content::NavigateToURL(
-        contents, embedded_test_server()->GetURL("/title1.html?tab=" + marker)));
+        contents,
+        embedded_test_server()->GetURL("/title1.html?tab=" + marker)));
   }
 
   bool HasContentScript(content::WebContents* contents) {
@@ -270,6 +435,36 @@ class AerieWorkspaceExtensionsBrowserTest
                            "document.documentElement.getAttribute("
                            "'data-aerie-cs') === '1'")
         .ExtractBool();
+  }
+
+  // What the content script says of its extension context, after the page
+  // asks it: "id=<extension id>;send=ok" while it has one, anything else
+  // (nothing at all included) once it has lost it.
+  std::string Probe(content::WebContents* contents) {
+    return content::EvalJs(contents,
+                           "document.documentElement.removeAttribute("
+                           "'data-aerie-probe');"
+                           "document.dispatchEvent(new Event('aerie-probe'));"
+                           "String(document.documentElement.getAttribute("
+                           "'data-aerie-probe'))")
+        .ExtractString();
+  }
+
+  // Makes a request from the page of `contents` and waits for its answer.
+  void FetchFromPage(content::WebContents* contents, const std::string& url) {
+    EXPECT_EQ(200, content::EvalJs(contents, "fetch('" + url +
+                                                 "').then(r => r.status)"));
+  }
+
+  // The extension is told of every request in order. A request of a tab with
+  // no Workspace, which it always sees, comes after the ones made before it;
+  // so once that one was reported, a request that was not reported is hidden,
+  // not late.
+  void WaitForBarrier(const std::string& name) {
+    Load(PlainTab(), name);
+    EXPECT_TRUE(base::test::RunUntil(
+        [&] { return Reported("seen", name) > 0; }))
+        << name;
   }
 
   bool HasInjectedScript(content::WebContents* contents) {
@@ -289,32 +484,75 @@ class AerieWorkspaceExtensionsBrowserTest
   };
 
   // Loads a page in `contents` and tells what the extension did there. When
-  // the extension may not run there, the call also waits for a later page of the
-  // plain tab, which the extension always sees: what it would have seen of this
-  // page would have come first.
+  // the extension may not run there, the call also waits for a later page of
+  // the plain tab, which the extension always sees: what it would have seen
+  // of this page would have come first.
   Seen LoadAndObserve(content::WebContents* contents,
                       const std::string& marker,
                       bool expect_extension_active) {
     Load(contents, marker);
-    // The extension is told of every finished page, so it reports a page
-    // whether or not its injection works.
-    EXPECT_TRUE(base::test::RunUntil([&] {
-      return Reported("exec", marker) + Reported("execfail", marker) > 0;
-    })) << marker;
-    if (!expect_extension_active) {
+    if (expect_extension_active) {
+      // The extension is told of every finished page, and injects a script.
+      EXPECT_TRUE(base::test::RunUntil([&] {
+        return Reported("exec", marker) + Reported("execfail", marker) > 0;
+      })) << marker;
+    } else {
       // The barrier: the events of this page came before the events of the
-      // next page of a tab that has no Workspace.
-      const std::string barrier = "barrier-" + marker;
-      Load(PlainTab(), barrier);
-      EXPECT_TRUE(base::test::RunUntil(
-          [&] { return Reported("seen", barrier) > 0; }))
-          << barrier;
+      // next page of a tab that has no Workspace. (The extension is told of the
+      // page, but not of its URL, so it reports nothing that names it.)
+      WaitForBarrier("barrier-" + marker);
     }
     return {HasContentScript(contents), HasInjectedScript(contents),
             Reported("seen", marker) > 0};
   }
 
+  // What a Workspace tab asks of the network: a subresource, a server
+  // redirect, a dedicated worker's fetch and a service worker's own fetch.
+  // `p` makes the markers of the round. Registers the service worker once.
+  void MakeRequests(content::WebContents* tab, const std::string& p) {
+    if (!service_worker_ready_) {
+      EXPECT_EQ(true, content::EvalJs(tab, R"js(
+          navigator.serviceWorker.register('/aerie-sw.js').then(() =>
+              new Promise(done => {
+                if (navigator.serviceWorker.controller) done(true);
+                navigator.serviceWorker.addEventListener(
+                    'controllerchange', () => done(true));
+              })))js"));
+      service_worker_ready_ = true;
+    }
+    EXPECT_EQ("done", content::EvalJs(tab, base::StringPrintf(R"js(
+        new Promise(done => {
+          const img = new Image();
+          img.onload = img.onerror = () => done('done');
+          img.src = '/aerie-img.png?tab=%simg';
+        }))js", p.c_str())));
+    FetchFromPage(tab, "/server-redirect-302?/echo?tab=" + p + "red");
+    EXPECT_EQ("done", content::EvalJs(tab, base::StringPrintf(R"js(
+        new Promise(done => {
+          const code = "fetch('" + location.origin + "/echo?tab=%swk')" +
+              ".then(() => postMessage('done'), () => postMessage('done'))";
+          const worker =
+              new Worker(URL.createObjectURL(new Blob([code])));
+          worker.onmessage = e => done(e.data);
+        }))js", p.c_str())));
+    FetchFromPage(tab, "/aerie-sw-fetch?p=" + p);
+  }
+
+  // How many requests of each kind of MakeRequests the extension saw.
+  struct Requests {
+    int subresource;
+    int redirect;
+    int worker;
+    int service_worker;
+  };
+  Requests SeenRequests(const std::string& p) {
+    return {Reported("seen", p + "img"), Reported("seen", p + "red"),
+            Reported("seen", p + "wk"), Reported("seen", p + "swin")};
+  }
+
   extensions::TestExtensionDir dir_;
+  base::ScopedTempDir site_dir_;
+  bool service_worker_ready_ = false;
   extensions::ExtensionId extension_id_;
   raw_ptr<TabModelService, DanglingUntriaged> service_ = nullptr;
   raw_ptr<BrowserWindowInterface, DanglingUntriaged> plain_window_ = nullptr;
@@ -323,8 +561,9 @@ class AerieWorkspaceExtensionsBrowserTest
 };
 
 // Acceptance: a new extension does not run in a Workspace tab, and webRequest
-// of that extension sees no request of a Workspace tab. It does run in a tab
-// with no Workspace.
+// of that extension sees no request of a Workspace tab, except in the home
+// Workspace, where every extension runs. It does run in a tab with no
+// Workspace.
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
                        ANewExtensionRunsOnlyInATabWithNoWorkspace) {
   ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
@@ -347,6 +586,15 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
     // Not even the opening request was seen.
     EXPECT_EQ(0, Reported("seen", workspace)) << workspace;
   }
+
+  // The home Workspace needs no setting.
+  content::WebContents* home = OpenIn(HomeId(), "home");
+  ASSERT_TRUE(home);
+  ASSERT_EQ(PartitionOf(home), HomeId());
+  const Seen at_home = LoadAndObserve(home, "home2", true);
+  EXPECT_TRUE(at_home.content_script);
+  EXPECT_TRUE(at_home.injected_script);
+  EXPECT_TRUE(at_home.web_request);
 }
 
 // Acceptance: turning the setting on lets the extension run in every
@@ -356,13 +604,17 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
   ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
   content::WebContents* a = OpenIn("ws-a", "a1");
   content::WebContents* b = OpenIn("ws-b", "b1");
+  content::WebContents* home = OpenIn(HomeId(), "h1");
   ASSERT_TRUE(a);
   ASSERT_TRUE(b);
+  ASSERT_TRUE(home);
   EXPECT_FALSE(LoadAndObserve(a, "a2", false).content_script);
+  EXPECT_TRUE(LoadAndObserve(home, "h2", true).content_script);
 
   ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(true));
   EXPECT_TRUE(IsAllowed());
-  for (auto [tab, marker] : {std::pair(a, "a3"), std::pair(b, "b3")}) {
+  for (auto [tab, marker] : {std::pair(a, "a3"), std::pair(b, "b3"),
+                             std::pair(home, "h3")}) {
     const Seen seen = LoadAndObserve(tab, marker, true);
     EXPECT_TRUE(seen.content_script) << marker;
     EXPECT_TRUE(seen.injected_script) << marker;
@@ -383,20 +635,270 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
     EXPECT_FALSE(seen.injected_script) << marker;
     EXPECT_FALSE(seen.web_request) << marker;
   }
-  // A tab with no Workspace was never affected.
+  // The home Workspace and a tab with no Workspace were never affected.
+  EXPECT_TRUE(LoadAndObserve(home, "h5", true).content_script);
   EXPECT_TRUE(LoadAndObserve(PlainTab(), "plain", true).content_script);
 }
 
 // Security: only the extensions page writes the setting. A call that holds a
-// user gesture but does not come from that page is refused.
+// user gesture but does not come from that page is refused, and so is a call
+// from another WebUI page.
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
                        OnlyTheExtensionsPageCanTurnItOn) {
   ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
-  ExpectHandlerAnswers(/*from_extensions_page=*/false, /*allowed=*/true,
-                       /*succeeds=*/false);
-  EXPECT_FALSE(IsAllowed());
+  for (Caller caller : {Caller::kNotWebUi, Caller::kOtherWebUi}) {
+    EXPECT_FALSE(
+        CallHandler(caller, Update({{"workspacesAccess", true}})));
+    EXPECT_FALSE(IsAllowed());
+  }
   ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(true));
   EXPECT_TRUE(IsAllowed());
+}
+
+// Security: a call that is refused changes nothing. The check comes before
+// any field of the update is applied, so a refused call that also asks for
+// incognito and file access leaves both as they were.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       ARefusedCallChangesNothing) {
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  const bool incognito =
+      extensions::util::IsIncognitoEnabled(extension_id_, profile());
+  const bool file_access =
+      extensions::util::AllowFileAccess(extension_id_, profile());
+  for (Caller caller : {Caller::kNotWebUi, Caller::kOtherWebUi}) {
+    EXPECT_FALSE(CallHandler(
+        caller, Update({{"fileAccess", !file_access},
+                        {"incognitoAccess", !incognito},
+                        {"workspacesAccess", true}})));
+    EXPECT_EQ(incognito,
+              extensions::util::IsIncognitoEnabled(extension_id_, profile()));
+    EXPECT_EQ(file_access,
+              extensions::util::AllowFileAccess(extension_id_, profile()));
+    EXPECT_FALSE(IsAllowed());
+  }
+}
+
+// Acceptance: taking the setting back stops the extension in a tab that was
+// already open: its content script has lost its extension context (it cannot
+// message the extension any more) and the extension is told of none of the
+// requests that the tab makes after that.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       TurningItOffStopsAnAlreadyOpenTab) {
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(true));
+  content::WebContents* tab = OpenIn("ws-a", "open1");
+  ASSERT_TRUE(tab);
+  ASSERT_TRUE(HasContentScript(tab));
+  EXPECT_EQ("id=" + extension_id_ + ";send=ok", Probe(tab));
+  FetchFromPage(tab, "/echo?tab=openon");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Reported("seen", "openon") > 0; }));
+
+  ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(false));
+  // The same tab, not reloaded.
+  const std::string probe = Probe(tab);
+  EXPECT_EQ(std::string::npos, probe.find(extension_id_)) << probe;
+  EXPECT_NE("id=" + extension_id_ + ";send=ok", probe);
+  FetchFromPage(tab, "/echo?tab=openoff");
+  ASSERT_NO_FATAL_FAILURE(WaitForBarrier("barrier-open"));
+  EXPECT_EQ(0, Reported("seen", "openoff"));
+}
+
+// Acceptance: in a Workspace tab, an extension that is not allowed sees none of
+// a subresource request, a redirect, the fetch of a dedicated worker or the
+// fetch of a service worker; once allowed it sees all of them.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       WebRequestSeesNoKindOfRequestOfAWorkspaceTab) {
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  content::WebContents* tab = OpenIn("ws-a", "kinds");
+  ASSERT_TRUE(tab);
+
+  MakeRequests(tab, "off");
+  ASSERT_NO_FATAL_FAILURE(WaitForBarrier("barrier-kinds"));
+  Requests off = SeenRequests("off");
+  EXPECT_EQ(0, off.subresource);
+  EXPECT_EQ(0, off.redirect);
+  EXPECT_EQ(0, off.worker);
+  EXPECT_EQ(0, off.service_worker);
+
+  ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(true));
+  MakeRequests(tab, "on");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    Requests on = SeenRequests("on");
+    return on.subresource > 0 && on.redirect > 1 && on.worker > 0 &&
+           on.service_worker > 0;
+  })) << "the extension did not see every kind of request";
+}
+
+// Security: chrome.debugger does not attach to a Workspace tab, by tab or by
+// target, and does not list its target, for an extension that is not allowed.
+// A tab with no Workspace is not affected; allowed, it attaches.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       TheDebuggerDoesNotAttachToAWorkspaceTab) {
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  content::WebContents* tab = OpenIn("ws-a", "dbg");
+  ASSERT_TRUE(tab);
+  const std::string by_tab =
+      base::StringPrintf("[{\"tabId\": %d}, \"1.3\"]", TabId(tab));
+  const std::string by_target = base::StringPrintf(
+      "[{\"targetId\": \"%s\"}, \"1.3\"]",
+      content::DevToolsAgentHost::GetOrCreateFor(tab)->GetId().c_str());
+  const std::string detach_by_tab =
+      base::StringPrintf("[{\"tabId\": %d}]", TabId(tab));
+  auto listed = [&] {
+    auto targets = CallApi(
+        base::MakeRefCounted<extensions::DebuggerGetTargetsFunction>(), "[]");
+    EXPECT_TRUE(targets.has_value());
+    bool found = false;
+    if (targets.has_value() && !targets->empty() && (*targets)[0].is_list()) {
+      for (const base::Value& target : (*targets)[0].GetList()) {
+        const std::string* url = target.GetDict().FindString("url");
+        found |= url && url->find("tab=dbg") != std::string::npos;
+      }
+    }
+    return found;
+  };
+
+  auto attach = [&](const std::string& args) {
+    return CallApi(base::MakeRefCounted<extensions::DebuggerAttachFunction>(),
+                   args)
+        .has_value();
+  };
+  for (const std::string& args : {by_tab, by_target}) {
+    auto attached = CallApi(
+        base::MakeRefCounted<extensions::DebuggerAttachFunction>(), args);
+    ASSERT_FALSE(attached.has_value());
+    EXPECT_EQ(extensions::aerie_workspaces_access::kNotAllowedInWorkspaceError,
+              attached.error());
+  }
+  EXPECT_FALSE(listed());
+
+  // A tab with no Workspace.
+  const std::string plain_args =
+      base::StringPrintf("[{\"tabId\": %d}, \"1.3\"]", TabId(PlainTab()));
+  EXPECT_TRUE(attach(plain_args));
+
+  ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(true));
+  EXPECT_TRUE(listed());
+  EXPECT_TRUE(attach(by_tab));
+  EXPECT_TRUE(CallApi(
+                  base::MakeRefCounted<extensions::DebuggerDetachFunction>(),
+                  detach_by_tab)
+                  .has_value());
+}
+
+// Security: tabs.captureVisibleTab gives no screenshot of a Workspace tab to an
+// extension that is not allowed, even though it has access to all sites.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       CaptureVisibleTabRefusesAWorkspaceTab) {
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  content::WebContents* tab = OpenIn("ws-a", "cap");
+  ASSERT_TRUE(tab);
+  TabStripModel* strip = browser()->tab_strip_model();
+  strip->ActivateTabAt(strip->GetIndexOfWebContents(tab));
+  ASSERT_EQ(tab, strip->GetActiveWebContents());
+
+  auto refused = CallApi(
+      base::MakeRefCounted<extensions::TabsCaptureVisibleTabFunction>(), "[]");
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(extensions::aerie_workspaces_access::kNotAllowedInWorkspaceError,
+            refused.error());
+
+  ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(true));
+  auto captured = CallApi(
+      base::MakeRefCounted<extensions::TabsCaptureVisibleTabFunction>(), "[]");
+  // Whatever the capture itself does in this test, it is not this refusal.
+  EXPECT_TRUE(captured.has_value() ||
+              captured.error() !=
+                  extensions::aerie_workspaces_access::
+                      kNotAllowedInWorkspaceError)
+      << captured.error();
+}
+
+// Security: no activeTab grant for a Workspace tab to an extension that is not
+// allowed, so a click on it does not give it the page. A tab with no Workspace
+// still gets the grant.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       NoActiveTabGrantForAWorkspaceTab) {
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  content::WebContents* tab = OpenIn("ws-a", "act");
+  ASSERT_TRUE(tab);
+  auto grant = [&](content::WebContents* contents) {
+    extensions::ActiveTabPermissionGranter* granter =
+        extensions::ActiveTabPermissionGranter::FromWebContents(contents);
+    EXPECT_TRUE(granter);
+    granter->GrantIfRequested(TestExtension());
+    return granter->IsGranted(TestExtension());
+  };
+  EXPECT_FALSE(grant(tab));
+  EXPECT_TRUE(grant(PlainTab()));
+
+  ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(true));
+  EXPECT_TRUE(grant(tab));
+}
+
+// Security: an extension that is not allowed, even with the tabs permission
+// and access to all sites, learns neither the URL nor the title nor the icon of
+// a tab of another Workspace: not from tabs.query (whose url and title filters
+// do not match it either), not from tabs.onUpdated, and it gets no
+// webNavigation event for it. Allowed, it learns all of it. The home Workspace
+// is not hidden.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       ABlockedExtensionLearnsNoUrlOrTitleOfAWorkspaceTab) {
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  content::WebContents* tab = OpenIn("ws-b", "page");
+  content::WebContents* home = OpenIn(HomeId(), "homepage");
+  ASSERT_TRUE(tab);
+  ASSERT_TRUE(home);
+  const int id = TabId(tab);
+  const int home_id = TabId(home);
+  const std::string by_url = "[{\"url\": \"*://127.0.0.1/*\"}]";
+
+  auto tabs = QueryTabs("[{}]");
+  const base::DictValue* seen = FindTab(tabs, id);
+  ASSERT_TRUE(seen);
+  for (const char* key : {"url", "pendingUrl", "title", "favIconUrl"}) {
+    EXPECT_FALSE(seen->Find(key)) << key;
+  }
+  // The pages have no title of their own, so the title of a tab is its URL;
+  // each tab is asked for by its own title.
+  auto title_query = [](content::WebContents* contents) {
+    return "[{\"title\": \"" + base::UTF16ToUTF8(contents->GetTitle()) +
+           "\"}]";
+  };
+  EXPECT_FALSE(FindTab(QueryTabs(by_url), id));
+  EXPECT_FALSE(FindTab(QueryTabs(title_query(tab)), id));
+  // The home Workspace is as visible as it was.
+  const base::DictValue* home_seen = FindTab(tabs, home_id);
+  ASSERT_TRUE(home_seen);
+  EXPECT_TRUE(home_seen->FindString("url"));
+  EXPECT_TRUE(home_seen->FindString("title"));
+  EXPECT_TRUE(FindTab(QueryTabs(title_query(home)), home_id));
+  EXPECT_TRUE(FindTab(QueryTabs(by_url), home_id));
+
+  ASSERT_NO_FATAL_FAILURE(Load(tab, "blocked"));
+  EXPECT_FALSE(FindTab(QueryTabs(title_query(tab)), id));
+  ASSERT_TRUE(base::test::RunUntil([&] { return UpdateReports(id) > 0; }));
+  ASSERT_NO_FATAL_FAILURE(WaitForBarrier("barrier-blocked"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Reported("nav", "barrier-blocked") > 0; }));
+  EXPECT_FALSE(AnyUpdateShowsThePage(id));
+  EXPECT_EQ(0, Reported("nav", "blocked"));
+
+  ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(true));
+  tabs = QueryTabs("[{}]");
+  seen = FindTab(tabs, id);
+  ASSERT_TRUE(seen);
+  const std::string* url = seen->FindString("url");
+  ASSERT_TRUE(url);
+  EXPECT_NE(url->find("tab=blocked"), std::string::npos);
+  EXPECT_TRUE(seen->FindString("title"));
+  EXPECT_TRUE(FindTab(QueryTabs(by_url), id));
+  EXPECT_TRUE(FindTab(QueryTabs(title_query(tab)), id));
+  ASSERT_NO_FATAL_FAILURE(Load(tab, "allowed"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Reported("nav", "allowed") > 0; }));
+  EXPECT_TRUE(AnyUpdateShowsThePage(id));
 }
 
 }  // namespace aerie_tab_model

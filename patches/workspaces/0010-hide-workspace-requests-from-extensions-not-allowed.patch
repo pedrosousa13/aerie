@@ -5,12 +5,14 @@ Aerie-Kind: hook
 Issue #347 (ADR 0006 decision D3, threat model M-D1). WebRequestInfo gets the Workspace the request comes from,
 computed once when the request is made, the way Helium's `is_privileged` is: from the navigation's WebContents
 for a navigation (ExtensionNavigationUIData, made on the UI thread), else from the storage partition of the
-renderer process that sent the request. The webRequest event router and the Declarative Net Request ruleset
+renderer process that sent the request. The answer has three values (aerie_workspaces::WorkspaceScope): no
+Workspace, a Workspace, or unknown. A lookup that finds nothing (a tab that is gone, a process that exited,
+a guest) is unknown, and unknown denies every extension that is not a component: fail closed. A request that
+the browser made itself, with no renderer process, is no Workspace. The webRequest event router and the Declarative Net Request ruleset
 manager then skip an extension for a request when
 extensions::aerie_workspaces_access::ExtensionMayRunInWorkspace (overlay, extensions/browser/
 aerie_workspace_extensions.h) says no: listeners and rules of that extension never see the request, so they
-cannot read, block or change it. A request with no Workspace is not affected, and the check is a null test
-for it.
+cannot read, block or change it. A request with no Workspace is not affected.
 
 --- a/extensions/browser/api/declarative_net_request/ruleset_manager.cc
 +++ b/extensions/browser/api/declarative_net_request/ruleset_manager.cc
@@ -73,7 +75,7 @@ for it.
  #include "extensions/browser/api/web_request/upload_data_presenter.h"
  #include "extensions/browser/api/web_request/web_request_api_constants.h"
  #include "extensions/browser/extension_api_frame_id_map.h"
-@@ -283,9 +284,11 @@
+@@ -283,10 +284,19 @@
    // and is consulted directly.
    if (navigation_ui_data) {
      is_privileged = navigation_ui_data->is_privileged();
@@ -81,11 +83,19 @@ for it.
    } else if (content::RenderProcessHost* process =
                   content::RenderProcessHost::FromID(global_id.child_id)) {
      is_privileged = process->IsPrivileged();
-+    aerie_workspace = aerie_workspaces_access::WorkspaceOfProcess(process);
    }
++
++  // Aerie (issue #347): for a request that is not a navigation, the Workspace
++  // of the process that sent it. No process id means the browser sent it
++  // (no Workspace); a process that is gone is unknown.
++  if (!navigation_ui_data) {
++    aerie_workspace =
++        aerie_workspaces_access::WorkspaceOfProcessId(global_id.child_id);
++  }
  
    std::vector<std::unique_ptr<UploadDataSource>> data_sources;
-@@ -372,7 +375,8 @@
+   if (CreateUploadDataSourcesFromResourceRequest(request, &data_sources)) {
+@@ -372,7 +382,8 @@
        is_service_worker_script(params.is_service_worker_script),
        navigation_id(std::move(params.navigation_id)),
        parent_routing_id(params.parent_routing_id),
@@ -97,23 +107,32 @@ for it.
  
 --- a/extensions/browser/api/web_request/web_request_info.h
 +++ b/extensions/browser/api/web_request/web_request_info.h
-@@ -79,6 +79,7 @@
+@@ -15,6 +15,7 @@
+ #include "base/containers/flat_map.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/values.h"
++#include "components/aerie_workspaces/extension_policy.h"
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/common/child_process_id.h"
+ #include "extensions/browser/api/declarative_net_request/request_action.h"
+@@ -79,6 +80,9 @@
    std::optional<int64_t> navigation_id;
    content::GlobalRenderFrameHostId parent_routing_id;
    bool is_privileged = false;
-+  std::optional<std::string> aerie_workspace;
++  // Fail closed: a request that nothing set is unknown.
++  aerie_workspaces::WorkspaceScope aerie_workspace =
++      aerie_workspaces::WorkspaceScope::Unknown();
  
   private:
    void InitializeWebViewAndFrameData(
-@@ -214,6 +215,12 @@
+@@ -214,6 +218,11 @@
    // since a navigation may have no live renderer process to consult later.
    const bool is_privileged;
  
 +  // Aerie (issue #347): the Workspace of the tab or process the request comes
-+  // from, or nullopt when it has none. Computed once at construction, like
-+  // `is_privileged`. An extension sees the request only when it may run in that
-+  // Workspace.
-+  const std::optional<std::string> aerie_workspace;
++  // from: none, a Workspace, or unknown. Computed once at construction, like
++  // `is_privileged`. An extension sees the request only when it may run there.
++  const aerie_workspaces::WorkspaceScope aerie_workspace;
 +
    // For SecurityInfo object.
    std::optional<net::SSLInfo> ssl_info;
@@ -147,34 +166,35 @@ for it.
  
 --- a/extensions/browser/extension_navigation_ui_data.h
 +++ b/extensions/browser/extension_navigation_ui_data.h
-@@ -7,6 +7,7 @@
- 
+@@ -8,6 +8,7 @@
  #include <memory>
  #include <optional>
-+#include <string>
  
++#include "components/aerie_workspaces/extension_policy.h"
  #include "content/public/browser/frame_tree_node_id.h"
  #include "content/public/browser/global_routing_id.h"
+ #include "extensions/browser/extension_api_frame_id_map.h"
 @@ -53,6 +54,13 @@
    // webRequest and Declarative Net Request APIs.
    bool is_privileged() const { return is_privileged_; }
  
-+  // Aerie (issue #347): the Workspace of the tab of the navigation, or nullopt
-+  // for a tab with no Workspace. A webRequest or Declarative Net Request
-+  // extension sees the request only when it may run in that Workspace.
-+  const std::optional<std::string>& aerie_workspace() const {
++  // Aerie (issue #347): the Workspace of the tab of the navigation: none, a
++  // Workspace, or unknown (the tab is gone). A webRequest or Declarative Net
++  // Request extension sees the request only when it may run there.
++  const aerie_workspaces::WorkspaceScope& aerie_workspace() const {
 +    return aerie_workspace_;
 +  }
 +
    struct WebViewData {
      int web_view_instance_id = 0;
      int web_view_rules_registry_id = 0;
-@@ -100,6 +108,9 @@
+@@ -100,6 +108,10 @@
    // is_privileged().
    bool is_privileged_ = false;
  
 +  // See aerie_workspace().
-+  std::optional<std::string> aerie_workspace_;
++  aerie_workspaces::WorkspaceScope aerie_workspace_ =
++      aerie_workspaces::WorkspaceScope::Unknown();
 +
    // ID for the parent RenderFrameHost of this navigation. Will only have a
    // valid value for sub-frame navigations.
