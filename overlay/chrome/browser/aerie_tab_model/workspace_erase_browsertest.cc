@@ -213,9 +213,9 @@ class AerieWorkspaceEraseBrowserTest : public InProcessBrowserTest {
 
   // A grant as a prompt answered in a tab of `workspace` writes it (patch
   // 0010, PermissionContextBase::UpdateSetting): under the Workspace's key.
-  // The browser tests run headless, where the permission request manager
-  // denies every prompt before it shows, so the prompt itself is not driven
-  // here.
+  // The browser tests run headless, where PermissionRequestManager::AddRequest
+  // denies every prompt before the test auto response is read, so the prompt
+  // itself is driven in workspace_permission_uitest.cc (interactive UI tests).
   void Grant(const std::string& workspace) {
     HostContentSettingsMapFactory::GetForProfile(profile_)
         ->SetContentSettingDefaultScope(

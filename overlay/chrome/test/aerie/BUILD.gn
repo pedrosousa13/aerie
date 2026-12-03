@@ -103,6 +103,7 @@ test("aerie_interactive_ui_tests") {
   deps = [
     ":interactive_tests",
     ":test_data",
+    "//chrome/browser/aerie_tab_model:interactive_tests",
     "//chrome/browser/ui/views/aerie_look:interactive_tests",
     "//chrome/browser/ui/views/aerie_sidebar:interactive_tests",
     "//chrome/browser/ui/webui/aerie_arc_import:interactive_tests",
