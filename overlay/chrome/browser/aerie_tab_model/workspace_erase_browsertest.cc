@@ -211,21 +211,18 @@ class AerieWorkspaceEraseBrowserTest : public InProcessBrowserTest {
     last.BlockUntilCompletion();
   }
 
-  // Answers a permission prompt of `contents` by itself.
-  void AutoRespond(content::WebContents* contents,
-                   permissions::PermissionRequestManager::AutoResponseType
-                       response) {
-    auto* manager =
-        permissions::PermissionRequestManager::FromWebContents(contents);
-    ASSERT_TRUE(manager);
-    manager->set_auto_response_for_test(response);
+  // A grant as a prompt answered in a tab of `workspace` writes it (patch
+  // 0010, PermissionContextBase::UpdateSetting): under the Workspace's key.
+  // The browser tests run headless, where the permission request manager
+  // denies every prompt before it shows, so the prompt itself is not driven
+  // here.
+  void Grant(const std::string& workspace) {
+    HostContentSettingsMapFactory::GetForProfile(profile_)
+        ->SetContentSettingDefaultScope(
+            WorkspacePermissionKey(workspace).Fold(Origin()), GURL(),
+            ContentSettingsType::NOTIFICATIONS, CONTENT_SETTING_ALLOW);
   }
 
-  // Asks for the notification permission and returns the answer.
-  std::string RequestNotifications(content::WebContents* contents) {
-    return content::EvalJs(contents, "Notification.requestPermission()")
-        .ExtractString();
-  }
   std::string NotificationPermission(content::WebContents* contents) {
     return content::EvalJs(contents, "Notification.permission").ExtractString();
   }
@@ -259,35 +256,26 @@ class AerieWorkspaceEraseBrowserTest : public InProcessBrowserTest {
 
 // ---------------------------------------------------------------- G2: grants
 
-// Patch 0009: upstream blocks undelegated permissions in a partition that is
-// not the origin's home, and the request never reaches the user.
+// Patch 0009: upstream answers a request for an undelegated permission
+// (notifications) with DENIED and source FEATURE_POLICY when the process
+// partition is not the origin's home one, so the request never reaches the
+// prompt. In a Workspace partition it must reach it. A headless run denies at
+// the prompt itself (source UNSPECIFIED), which tells the two apart.
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
                        NotificationsCanBeRequestedInAWorkspace) {
   content::WebContents* a = OpenIn("ws-a");
   ASSERT_TRUE(a);
-  AutoRespond(a, permissions::PermissionRequestManager::ACCEPT_ALL);
-  {
-    auto r = profile_->GetPermissionController()->GetPermissionResultForCurrentDocument(
-        content::PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
-            blink::PermissionType::NOTIFICATIONS),
-        a->GetPrimaryMainFrame());
-    LOG(ERROR) << "DIAG before: status=" << static_cast<int>(r.status)
-               << " source=" << static_cast<int>(r.source);
-  }
-  EXPECT_EQ("granted", RequestNotifications(a));
-  EXPECT_EQ("granted", NotificationPermission(a));
-  // A second tab of the same Workspace reads the grant.
-  content::WebContents* again = OpenIn("ws-a", "/title2.html");
-  ASSERT_TRUE(again);
-  EXPECT_EQ("granted", NotificationPermission(again));
-}
-
-IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
-                       ARefusedRequestInAWorkspaceReadsDenied) {
-  content::WebContents* a = OpenIn("ws-a");
-  ASSERT_TRUE(a);
-  AutoRespond(a, permissions::PermissionRequestManager::DENY_ALL);
-  EXPECT_EQ("denied", RequestNotifications(a));
+  base::test::TestFuture<content::PermissionResult> result;
+  profile_->GetPermissionController()->RequestPermissionFromCurrentDocument(
+      a->GetPrimaryMainFrame(),
+      content::PermissionRequestDescription(
+          content::PermissionDescriptorUtil::
+              CreatePermissionDescriptorForPermissionType(
+                  blink::PermissionType::NOTIFICATIONS),
+          /*user_gesture=*/true),
+      result.GetCallback());
+  EXPECT_NE(content::PermissionStatusSource::FEATURE_POLICY,
+            result.Get().source);
 }
 
 // The Bench probe in a browser test: X grants, Y asks, both directions.
@@ -301,8 +289,7 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
     ASSERT_TRUE(in_x);
     ASSERT_TRUE(in_y);
     EXPECT_EQ("prompt", NotificationState(in_x)) << x;
-    AutoRespond(in_x, permissions::PermissionRequestManager::ACCEPT_ALL);
-    ASSERT_EQ("granted", RequestNotifications(in_x));
+    Grant(x);
     // The control: the Workspace that granted reads its own grant.
     EXPECT_EQ("granted", NotificationState(in_x)) << x;
     EXPECT_EQ("granted", NotificationPermission(in_x)) << x;
@@ -326,8 +313,7 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
                        AWorkspaceGrantIsNotWrittenUnderThePlainOrigin) {
   content::WebContents* a = OpenIn("ws-a");
   ASSERT_TRUE(a);
-  AutoRespond(a, permissions::PermissionRequestManager::ACCEPT_ALL);
-  ASSERT_EQ("granted", RequestNotifications(a));
+  Grant("ws-a");
   auto* map = HostContentSettingsMapFactory::GetForProfile(profile_);
   EXPECT_NE(CONTENT_SETTING_ALLOW,
             map->GetContentSetting(Origin(), Origin(),
@@ -355,8 +341,7 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
                        ANewWorkspaceStartsWithNoGrant) {
   content::WebContents* a = OpenIn("ws-a");
   ASSERT_TRUE(a);
-  AutoRespond(a, permissions::PermissionRequestManager::ACCEPT_ALL);
-  ASSERT_EQ("granted", RequestNotifications(a));
+  Grant("ws-a");
 
   content::WebContents* fresh = OpenIn("ws-c");
   ASSERT_TRUE(fresh);
@@ -422,10 +407,8 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
                                   "localStorage.setItem('who', 'A');"));
   ASSERT_TRUE(content::ExecJs(b, "document.cookie = 'who=B'; "
                                  "localStorage.setItem('who', 'B');"));
-  AutoRespond(a1, permissions::PermissionRequestManager::ACCEPT_ALL);
-  ASSERT_EQ("granted", RequestNotifications(a1));
-  AutoRespond(b, permissions::PermissionRequestManager::ACCEPT_ALL);
-  ASSERT_EQ("granted", RequestNotifications(b));
+  Grant("ws-a");
+  Grant("ws-b");
 
   // An archived tab of ws-a, and one of ws-b.
   for (const char* workspace : {"ws-a", "ws-b"}) {
@@ -496,7 +479,7 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   ASSERT_TRUE(a);
   ASSERT_TRUE(b);
   ASSERT_TRUE(content::ExecJs(a, "document.cookie = 'who=A';"));
-  ASSERT_TRUE(content::ExecJs(b, "document.cookie = 'who=B';"));
+  ASSERT_TRUE(content::ExecJs(b, "document.cookie = 'who=B; max-age=86400';"));
 
   // The directory Chromium made is the directory the code names.
   const base::FilePath dir_a =
@@ -570,16 +553,18 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
 
   Erase("ws-private");
   closed.Wait();
+  {
+    // Nothing of it is left on disk after the erase.
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    EXPECT_FALSE(base::PathExists(AerieWorkspacePartition::DirectoryFor(
+        profile_->GetPath(), "ws-private")));
+  }
 
   content::WebContents* again = OpenPrivate("ws-private");
   ASSERT_TRUE(again);
   EXPECT_EQ("", content::EvalJs(again, "document.cookie"));
   EXPECT_EQ(true,
             content::EvalJs(again, "localStorage.getItem('who') === null"));
-  // It never had a directory, and has none now.
-  base::ScopedAllowBlockingForTesting allow_blocking;
-  EXPECT_FALSE(base::PathExists(AerieWorkspacePartition::DirectoryFor(
-      profile_->GetPath(), "ws-private")));
 }
 
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,

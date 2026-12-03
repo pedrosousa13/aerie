@@ -171,22 +171,12 @@ void WorkspaceEraseHost::ErasePartition(const std::string& workspace_id,
   const bool persistent_loaded = std::ranges::any_of(
       loaded, [](const auto& config) { return !config.in_memory(); });
 
-  // One step for each wipe, and one for the directory.
-  base::RepeatingClosure barrier =
-      base::BarrierClosure(loaded.size() + 1, std::move(done));
-  content::BrowsingDataRemover* remover = profile_->GetBrowsingDataRemover();
-  for (const content::StoragePartitionConfig& config : loaded) {
-    auto filter = content::BrowsingDataFilterBuilder::Create(
-        content::BrowsingDataFilterBuilder::Mode::kPreserve);
-    filter->SetStoragePartitionConfig(config);
-    remover->RemoveWithFilterAndReply(
-        base::Time(), base::Time::Max(), kWipeMask, kWipeOrigins,
-        std::move(filter), new RemovalDone(remover, barrier));
-  }
-
+  // The directory goes after the wipes: a wipe can touch the partition's
+  // directory, and the delete must come last.
+  base::OnceClosure after_wipes;
   if (persistent_loaded) {
     // A loaded partition keeps its files open, and Chromium cannot unload it.
-    // Its data is wiped above; the directory is removed at the next start,
+    // Its data is wiped below; the directory is removed at the next start,
     // before any tab uses it.
     ScopedListPrefUpdate update(profile_->GetPrefs(), kPendingWorkspaceErase);
     const bool listed =
@@ -196,11 +186,29 @@ void WorkspaceEraseHost::ErasePartition(const std::string& workspace_id,
     if (!listed) {
       update->Append(workspace_id);
     }
-    barrier.Run();
+    after_wipes = std::move(done);
   } else {
-    DeleteDirectory(AerieWorkspacePartition::DirectoryFor(profile_->GetPath(),
-                                                          workspace_id),
-                    barrier);
+    after_wipes = base::BindOnce(
+        &DeleteDirectory,
+        AerieWorkspacePartition::DirectoryFor(profile_->GetPath(),
+                                              workspace_id),
+        std::move(done));
+  }
+
+  if (loaded.empty()) {
+    std::move(after_wipes).Run();
+    return;
+  }
+  base::RepeatingClosure barrier =
+      base::BarrierClosure(loaded.size(), std::move(after_wipes));
+  content::BrowsingDataRemover* remover = profile_->GetBrowsingDataRemover();
+  for (const content::StoragePartitionConfig& config : loaded) {
+    auto filter = content::BrowsingDataFilterBuilder::Create(
+        content::BrowsingDataFilterBuilder::Mode::kPreserve);
+    filter->SetStoragePartitionConfig(config);
+    remover->RemoveWithFilterAndReply(
+        base::Time(), base::Time::Max(), kWipeMask, kWipeOrigins,
+        std::move(filter), new RemovalDone(remover, barrier));
   }
 }
 
