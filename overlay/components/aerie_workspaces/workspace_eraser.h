@@ -59,7 +59,11 @@ class WorkspaceEraserRegistry {
 // TabModelService::EraseWorkspaceData. The steps run in this order, and the
 // order is part of the contract:
 //
-//   1. close the tabs of the Workspace (they hold its partition open),
+//   0. ask the host whether the Workspace may be erased at all (the home and
+//      the active Workspace may not); if not, nothing at all is done,
+//   1. close the tabs of the Workspace (they hold its partition open) and wait
+//      until they are gone: a tab closes after the call that closes it, and a
+//      live renderer or worker can write while it is still there,
 //   2. drop its records from the Tab Model, the Archive records among them (a
 //      record left behind would reopen the Workspace's pages),
 //   3. then, started in this order and finished in any order: erase the
@@ -74,7 +78,13 @@ class WorkspaceEraser {
   class Host {
    public:
     virtual ~Host() = default;
-    virtual void CloseTabs(const WorkspaceId& workspace_id) = 0;
+    // Whether `workspace_id` may be erased. Nothing is touched before it says
+    // yes.
+    virtual bool CanErase(const WorkspaceId& workspace_id) = 0;
+    // Closes the Workspace's tabs and runs `done` once each of them is gone
+    // (at once when there is none).
+    virtual void CloseTabs(const WorkspaceId& workspace_id,
+                           base::OnceClosure done) = 0;
     virtual void DropRecords(const WorkspaceId& workspace_id) = 0;
     virtual void ErasePartition(const WorkspaceId& workspace_id,
                                 base::OnceClosure done) = 0;
@@ -88,11 +98,17 @@ class WorkspaceEraser {
   WorkspaceEraser& operator=(const WorkspaceEraser&) = delete;
   ~WorkspaceEraser();
 
-  void Erase(const WorkspaceId& workspace_id, base::OnceClosure done);
+  // Returns false, with nothing done and `done` never run, when the host
+  // refuses the Workspace. Otherwise the erase runs and `done` follows.
+  bool Erase(const WorkspaceId& workspace_id, base::OnceClosure done);
 
  private:
+  // The steps after the tabs are gone.
+  void EraseAfterTabs(const WorkspaceId& workspace_id, base::OnceClosure done);
+
   const raw_ptr<Host> host_;
   const raw_ptr<WorkspaceEraserRegistry> registry_;
+  base::WeakPtrFactory<WorkspaceEraser> weak_factory_{this};
 };
 
 }  // namespace aerie_workspaces

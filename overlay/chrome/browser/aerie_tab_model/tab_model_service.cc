@@ -227,10 +227,12 @@ void TabModelService::OnWorkspaceAdded(const WorkspaceId& workspace_id) {
 }
 
 void TabModelService::OnModelLoaded(LoadStatus status) {
+  load_status_ = status;
   // A profile from before the Workspace list has no list: list every
-  // Workspace the Tab Model names, so that none is taken for an orphan.
+  // Workspace the Tab Model names, so that none is taken for an orphan. Only a
+  // clean read seeds it: a missing, corrupt or newer file would seed home only.
   if (!profile_->IsOffTheRecord()) {
-    aerie_workspaces::WorkspaceList(profile_->GetPrefs()).Seed(model_);
+    aerie_workspaces::WorkspaceList(profile_->GetPrefs()).Seed(model_, status);
   }
 }
 
@@ -252,21 +254,28 @@ std::vector<WorkspaceId> TabModelService::UsedWorkspaceIds() const {
   return std::vector<WorkspaceId>(listed.begin(), listed.end());
 }
 
-void TabModelService::EraseWorkspaceData(const WorkspaceId& workspace_id,
+bool TabModelService::IsHomeOrActiveWorkspace(
+    const WorkspaceId& workspace_id) const {
+  return workspace_id.value() == home_workspace_id() ||
+         workspace_id.value() == active_workspace_id();
+}
+
+bool TabModelService::EraseWorkspaceData(const WorkspaceId& workspace_id,
                                          base::OnceClosure done) {
   if (!eraser_) {
     std::move(done).Run();
-    return;
+    return true;
   }
-  eraser_->Erase(workspace_id, std::move(done));
+  return eraser_->Erase(workspace_id, std::move(done));
 }
 
 void TabModelService::RemoveOrphanWorkspaceDirectories(
     base::Time delete_begin,
     base::Time delete_end,
-    bool filtered) {
+    bool narrowed_to_sites) {
   if (erase_host_ && !profile_->IsOffTheRecord()) {
-    erase_host_->RemoveOrphanDirectories(delete_begin, delete_end, filtered);
+    erase_host_->RemoveOrphanDirectories(delete_begin, delete_end,
+                                         narrowed_to_sites);
   }
 }
 

@@ -32,14 +32,15 @@ std::vector<content::StoragePartitionConfig> UsedWorkspacePartitions(
 // Also made by "Clear browsing data": removes the partition directories on
 // disk that match no Workspace of the Workspace list (a Workspace removed
 // without an erase, a crash leftover). A directory whose partition is loaded
-// waits for the next start. `filtered` is true when the clear is narrowed to
-// some sites. Only a clear of all time (`delete_begin` null, `delete_end` max)
-// that is not filtered removes anything. Does nothing for an off-the-record
+// waits for the next start. `narrowed_to_sites` is true when the clear is
+// narrowed to some sites. Only a clear of all time (`delete_begin` null,
+// `delete_end` max) that is not narrowed to sites removes anything, and only
+// when the Tab Model was read cleanly. Does nothing for an off-the-record
 // profile.
 void RemoveOrphanWorkspaceDirectories(Profile* profile,
                                       base::Time delete_begin,
                                       base::Time delete_end,
-                                      bool filtered);
+                                      bool narrowed_to_sites);
 
 }  // namespace aerie_tab_model
 

@@ -15,6 +15,7 @@ class PrefService;
 
 namespace aerie_tab_model {
 class TabModel;
+enum class LoadStatus;
 }
 
 namespace aerie_workspaces {
@@ -53,7 +54,14 @@ class WorkspaceList {
   // (archived ones too) or folders names, so that none of them is seen as an
   // orphan. An id that is not valid is dropped. Keeps what is listed. Runs
   // once per profile: later calls do nothing.
-  void Seed(const aerie_tab_model::TabModel& model);
+  //
+  // Seeds only from a model that was read cleanly (`status` kOk): a missing,
+  // corrupt or newer-schema file says nothing about which Workspaces exist, and
+  // a list seeded from it would hold home only. For any other status nothing
+  // is seeded and the seed stays open for a later start. Returns whether it
+  // seeded.
+  bool Seed(const aerie_tab_model::TabModel& model,
+            aerie_tab_model::LoadStatus status);
 
  private:
   const raw_ptr<PrefService> prefs_;

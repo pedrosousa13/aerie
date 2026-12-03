@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "base/files/file_path.h"
+#include "base/memory/ref_counted.h"
+#include "base/synchronization/lock.h"
 #include "base/time/time.h"
 #include "components/aerie_workspaces/workspace_id.h"
 
@@ -30,10 +32,61 @@ std::vector<std::string> FindOrphanDirectoryNames(
 // Whether a "Clear browsing data" with this range and filter may delete whole
 // orphan directories. Only a clear of all time that is not narrowed to some
 // sites may: "last hour" or "these sites" must leave data the user did not
-// ask to clear.
+// ask to clear. Never when the Tab Model did not read cleanly
+// (`tab_model_read_ok` false: no file, a corrupt one, a newer one): the list of
+// Workspaces could be missing real ones then.
 bool OrphanDeletionAllowed(base::Time delete_begin,
                            base::Time delete_end,
-                           bool filtered);
+                           bool narrowed_to_sites,
+                           bool tab_model_read_ok);
+
+// The orphan directories of one "Clear browsing data" that were claimed for
+// deletion. A Workspace that is created after the claim is made cancels its
+// directory's name; the thread pool checks the cancellation, under the lock, at
+// the moment it moves a directory out of the way. After that move the directory
+// is gone from its name, so a Workspace that is created later makes a fresh
+// one, and the delete of the moved directory cannot touch it.
+class OrphanClaims : public base::RefCountedThreadSafe<OrphanClaims> {
+ public:
+  // The suffix of a directory that was moved out of the way to be deleted.
+  static constexpr char kTrashSuffix[] = ".aerie-trash";
+
+  // The UI thread: a Workspace whose directory is `name` was created.
+  void Cancel(const std::string& name);
+
+  // The pool: moves each of `dirs` to a name that is no partition's, unless
+  // `name` was cancelled. Returns the moved directories.
+  std::vector<base::FilePath> Claim(const std::string& name,
+                                    const std::vector<base::FilePath>& dirs);
+
+ private:
+  friend class base::RefCountedThreadSafe<OrphanClaims>;
+  ~OrphanClaims();
+
+  base::Lock lock_;
+  std::set<std::string> cancelled_;
+};
+
+// Every claim set that is in flight. Clears can overlap: a second "Clear
+// browsing data" starts while the first one's deletion still runs, and a
+// Workspace that is created in between must cancel both, not only the latest.
+class OrphanClaimSet {
+ public:
+  OrphanClaimSet();
+  ~OrphanClaimSet();
+
+  // A new claim set, kept until Release.
+  scoped_refptr<OrphanClaims> Start();
+  // The deletion that used `claims` is over.
+  void Release(const scoped_refptr<OrphanClaims>& claims);
+  // Cancels `name` in every claim set in flight.
+  void CancelAll(const std::string& name);
+
+  size_t size() const { return in_flight_.size(); }
+
+ private:
+  std::vector<scoped_refptr<OrphanClaims>> in_flight_;
+};
 
 }  // namespace aerie_workspaces
 

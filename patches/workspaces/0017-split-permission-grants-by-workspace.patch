@@ -7,8 +7,10 @@ so a camera or notification grant made in Workspace A applied in Workspace B. Th
 (PermissionContextBase::GetPermissionStatusInternal, ContentSettingPermissionContextBase::GetContentSettingStatusInternal)
 and the write (PermissionContextBase::UpdateSetting) now fold the Workspace of the frame into the origin with
 aerie_workspaces::WorkspacePermissionKey (overlay, content/public/browser/aerie_workspace_permission_key.h). The
-default partition keeps the plain origin and the plain map. A write from a frame that is gone is dropped, because
-the Workspace is not known any more and a plain-origin write would hand the grant to the default partition. A worker
+default partition keeps the plain origin and the plain map. A write from a frame that is gone takes the Workspace
+from the frame's process; a request of the default partition keeps the plain write as upstream does. Only when
+neither is left is the write dropped, because a plain-origin write could hand a grant of a Workspace to the default
+partition. A worker
 has a process and no frame, so PermissionManager reads the Workspace from the worker's process (its storage
 partition, as patch 0016 does) and folds the origins itself: a grant of a Workspace is honoured in that
 Workspace's workers, and never in another's.
@@ -89,22 +91,31 @@ erasing a Workspace removes its counts with its grants.
                               content_settings_type());
  }
  
-@@ -890,10 +905,23 @@
+@@ -890,10 +905,32 @@
        constraints.set_lifetime(kOneTimePermissionMaximumLifetime);
      }
    }
 +  // Aerie: a grant made in a Workspace is written under that Workspace's key
 +  // (see GetPermissionStatusInternal). The key comes from the partition of the
-+  // frame that asked. If that frame is gone the partition is not known, and the
-+  // grant is dropped: writing it under the plain origin would hand it to the
-+  // default partition.
-+  content::RenderFrameHost* aerie_frame = content::RenderFrameHost::FromID(
-+      request_data.id.global_render_frame_host_id());
-+  if (!aerie_frame) {
++  // frame that asked, or of its process when the frame is gone (a process has a
++  // storage partition, like a worker's). A request of the default partition
++  // keeps the plain origin, as upstream does, frame or no frame. Only when
++  // neither the frame nor the process is left is the partition not known, and
++  // then the grant is dropped: writing it under the plain origin could hand a
++  // grant of a Workspace to the default partition.
++  const content::GlobalRenderFrameHostId aerie_frame_id =
++      request_data.id.global_render_frame_host_id();
++  content::RenderFrameHost* aerie_frame =
++      content::RenderFrameHost::FromID(aerie_frame_id);
++  content::RenderProcessHost* aerie_process =
++      aerie_frame
++          ? aerie_frame->GetProcess()
++          : content::RenderProcessHost::FromID(aerie_frame_id.child_id);
++  const aerie_workspaces::WorkspacePermissionKey workspace_key =
++      aerie_workspaces::WorkspacePermissionKey::ForProcess(aerie_process);
++  if (workspace_key.is_denied()) {
 +    return;
 +  }
-+  const aerie_workspaces::WorkspacePermissionKey workspace_key =
-+      aerie_workspaces::WorkspacePermissionKey::ForFrame(aerie_frame);
    PermissionsClient::Get()
        ->GetSettingsMap(browser_context())
        ->SetPermissionSettingDefaultScope(

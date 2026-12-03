@@ -9,6 +9,7 @@
 
 #include "base/values.h"
 #include "components/aerie_tab_model/tab_model.h"
+#include "components/aerie_tab_model/tab_model_types.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
@@ -74,9 +75,11 @@ std::set<WorkspaceId> WorkspaceList::All() const {
   return ids;
 }
 
-void WorkspaceList::Seed(const aerie_tab_model::TabModel& model) {
-  if (prefs_->GetBoolean(kWorkspaceListSeededPref)) {
-    return;
+bool WorkspaceList::Seed(const aerie_tab_model::TabModel& model,
+                         aerie_tab_model::LoadStatus status) {
+  if (status != aerie_tab_model::LoadStatus::kOk ||
+      prefs_->GetBoolean(kWorkspaceListSeededPref)) {
+    return false;
   }
   prefs_->SetBoolean(kWorkspaceListSeededPref, true);
   auto add = [this](const std::string& id) {
@@ -91,6 +94,7 @@ void WorkspaceList::Seed(const aerie_tab_model::TabModel& model) {
   for (const auto& [record_id, folder] : model.folders()) {
     add(folder.workspace_id);
   }
+  return true;
 }
 
 }  // namespace aerie_workspaces

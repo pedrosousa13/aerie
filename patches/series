@@ -253,3 +253,4 @@ workspaces/0015-keep-a-workspace-tab-from-page-capture-and-tab-capture.patch
 workspaces/0016-allow-permission-requests-in-a-workspace-partition.patch
 workspaces/0017-split-permission-grants-by-workspace.patch
 workspaces/0018-clear-browsing-data-in-every-workspace-partition.patch
+workspaces/0019-fold-the-workspace-key-in-page-info.patch

@@ -17,6 +17,7 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/run_loop.h"
+#include "base/test/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/run_until.h"
@@ -146,6 +147,10 @@ class AerieWorkspaceEraseBrowserTest : public InProcessBrowserTest {
       LoadedWaiter waiter(service_->model());
       waiter.Wait();
     }
+    // A fresh test profile has no state file, which reads as "missing". Most
+    // tests stand for a profile that read cleanly; the one that does not says
+    // so itself.
+    service_->SetLoadStatusForTesting(LoadStatus::kOk);
   }
 
   TabModel* model() { return service_->model(); }
@@ -708,6 +713,29 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   }));
 }
 
+// A Tab Model that was missing, corrupt or newer says nothing about which
+// Workspaces exist: a clear of all time then deletes no directory, whatever
+// the list holds.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
+                       AClearDeletesNoOrphanWhenTheTabModelDidNotReadCleanly) {
+  const base::FilePath orphan =
+      AerieWorkspacePartition::RootDirectory(profile_->GetPath())
+          .AppendASCII("0123456789AB");
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::CreateDirectory(orphan.AppendASCII("Cache")));
+  }
+  for (LoadStatus status : {LoadStatus::kMissing, LoadStatus::kCorrupt,
+                            LoadStatus::kNewerSchema}) {
+    service_->SetLoadStatusForTesting(status);
+    ClearBrowsingData();
+    base::ThreadPoolInstance::Get()->FlushForTesting();
+    base::RunLoop().RunUntilIdle();
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    EXPECT_TRUE(base::DirectoryExists(orphan));
+  }
+}
+
 // A listed Workspace with no tab and no folder is still a Workspace: Clear
 // browsing data leaves its partition directory alone.
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
@@ -879,6 +907,30 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   EXPECT_EQ(1u, TabsOf("ws-a").size());
   EXPECT_EQ("who=A", content::EvalJs(a, "document.cookie"));
   EXPECT_TRUE(profile_->GetPrefs()->GetList(kPendingWorkspaceErase).empty());
+}
+
+// The home and the active Workspace stay listed and in use whatever happens,
+// so an erase of either is refused before anything is touched.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
+                       TheHomeAndTheActiveWorkspaceCannotBeErased) {
+  ASSERT_TRUE(service_->AddTestWorkspace("ws-a"));
+  ASSERT_TRUE(service_->ActivateTestWorkspace("ws-a"));
+  content::WebContents* a = OpenIn("ws-a");
+  ASSERT_TRUE(a);
+  ASSERT_TRUE(content::ExecJs(a, "document.cookie = 'who=A';"));
+
+  bool ran = false;
+  EXPECT_FALSE(service_->EraseWorkspaceData(
+      Id("ws-a"), base::BindLambdaForTesting([&] { ran = true; })));
+  EXPECT_FALSE(service_->EraseWorkspaceData(
+      Id(service_->model()->workspace().id),
+      base::BindLambdaForTesting([&] { ran = true; })));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(ran);
+  EXPECT_EQ(1u, TabsOf("ws-a").size());
+  EXPECT_EQ("who=A", content::EvalJs(a, "document.cookie"));
+  EXPECT_TRUE(profile_->GetPrefs()->GetList(kPendingWorkspaceErase).empty());
+  EXPECT_TRUE(service_->WorkspaceExists("ws-a"));
 }
 
 // ------------------------------------------------------------- reachability

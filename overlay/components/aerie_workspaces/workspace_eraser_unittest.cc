@@ -28,8 +28,17 @@ WorkspaceId Id(const char* id) {
 // test decides when that step finishes.
 class FakeHost : public WorkspaceEraser::Host {
  public:
-  void CloseTabs(const WorkspaceId& id) override {
+  bool CanErase(const WorkspaceId& id) override {
+    log.push_back("can-erase:" + id.value());
+    return can_erase;
+  }
+  void CloseTabs(const WorkspaceId& id, base::OnceClosure done) override {
     log.push_back("close-tabs:" + id.value());
+    if (close_tabs_at_once) {
+      std::move(done).Run();
+    } else {
+      tabs_done = std::move(done);
+    }
   }
   void DropRecords(const WorkspaceId& id) override {
     log.push_back("drop-records:" + id.value());
@@ -45,6 +54,9 @@ class FakeHost : public WorkspaceEraser::Host {
   }
 
   std::vector<std::string> log;
+  bool can_erase = true;
+  bool close_tabs_at_once = true;
+  base::OnceClosure tabs_done;
   base::OnceClosure partition_done;
   base::OnceClosure grants_done;
 };
@@ -62,10 +74,44 @@ class WorkspaceEraserTest : public testing::Test {
 TEST_F(WorkspaceEraserTest, ClosesTabsThenDropsRecordsThenErasesTheRest) {
   bool done = false;
   eraser_.Erase(Id("ws-a"), base::BindLambdaForTesting([&] { done = true; }));
-  EXPECT_THAT(host_.log, ElementsAre("close-tabs:ws-a", "drop-records:ws-a",
-                                     "erase-partition:ws-a",
-                                     "erase-grants:ws-a"));
+  EXPECT_THAT(host_.log,
+              ElementsAre("can-erase:ws-a", "close-tabs:ws-a",
+                          "drop-records:ws-a", "erase-partition:ws-a",
+                          "erase-grants:ws-a"));
   EXPECT_FALSE(done);
+}
+
+// A tab closes later than the call that closes it, and a live renderer can
+// still write: nothing may be wiped before the tabs are gone.
+TEST_F(WorkspaceEraserTest, NothingIsWipedUntilTheTabsAreGone) {
+  host_.close_tabs_at_once = false;
+  eraser_.Erase(Id("ws-a"), base::DoNothing());
+  EXPECT_THAT(host_.log, ElementsAre("can-erase:ws-a", "close-tabs:ws-a"));
+
+  std::move(host_.tabs_done).Run();
+  EXPECT_THAT(host_.log,
+              ElementsAre("can-erase:ws-a", "close-tabs:ws-a",
+                          "drop-records:ws-a", "erase-partition:ws-a",
+                          "erase-grants:ws-a"));
+}
+
+TEST_F(WorkspaceEraserTest, ARefusedErasePassesNoStepAndDoesNotFinish) {
+  host_.can_erase = false;
+  bool done = false;
+  EXPECT_FALSE(eraser_.Erase(
+      Id("ws-a"), base::BindLambdaForTesting([&] { done = true; })));
+  EXPECT_THAT(host_.log, ElementsAre("can-erase:ws-a"));
+  EXPECT_FALSE(done);
+}
+
+TEST_F(WorkspaceEraserTest, AnEraserThatIsGoneBeforeTheTabsCloseDoesNothing) {
+  host_.close_tabs_at_once = false;
+  {
+    WorkspaceEraser short_lived(&host_, &registry_);
+    short_lived.Erase(Id("ws-a"), base::DoNothing());
+  }
+  std::move(host_.tabs_done).Run();
+  EXPECT_THAT(host_.log, ElementsAre("can-erase:ws-a", "close-tabs:ws-a"));
 }
 
 TEST_F(WorkspaceEraserTest, FinishesOnlyWhenEveryStepIsDone) {
@@ -95,8 +141,10 @@ TEST_F(WorkspaceEraserTest, TheRegisteredErasersStartAfterTheTabsAreClosed) {
         std::move(done).Run();
       }));
   eraser_.Erase(Id("ws-a"), base::DoNothing());
-  EXPECT_THAT(order, ElementsAre("close-tabs:ws-a", "drop-records:ws-a",
-                                 "erase-partition:ws-a", "erase-grants:ws-a"));
+  EXPECT_THAT(order,
+              ElementsAre("can-erase:ws-a", "close-tabs:ws-a",
+                          "drop-records:ws-a", "erase-partition:ws-a",
+                          "erase-grants:ws-a"));
 }
 
 TEST(WorkspaceEraserRegistryTest, RunsEveryRegisteredEraser) {

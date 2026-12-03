@@ -54,6 +54,13 @@ class TabModelService : public KeyedService {
 
   TabModel* model() { return &model_; }
   bool loaded() const { return persistence_.loaded(); }
+  // True once the Tab Model was read from a file that was there and clean. A
+  // missing, corrupt or newer file is not: it says nothing about which
+  // Workspaces exist, so nothing that decides by the Workspace list (orphan
+  // deletion) may rely on it.
+  bool tab_model_read_ok() const {
+    return load_status_ == LoadStatus::kOk;
+  }
   // False for an off-the-record profile: its model stays in memory.
   bool persists_to_disk() const { return persistence_.persists_to_disk(); }
   TabStripAdapter* adapter() { return adapter_.get(); }
@@ -98,7 +105,12 @@ class TabModelService : public KeyedService {
   // deletes anything.
   void RemoveOrphanWorkspaceDirectories(base::Time delete_begin,
                                         base::Time delete_end,
-                                        bool filtered);
+                                        bool narrowed_to_sites);
+
+  // Whether `workspace_id` is the home Workspace or the active one. Neither
+  // can be erased: they exist whatever they hold.
+  bool IsHomeOrActiveWorkspace(
+      const aerie_workspaces::WorkspaceId& workspace_id) const;
 
   // Erases everything a Workspace holds (issue #344, ADR 0006 gap G3): closes
   // its tabs, drops its records (the Archive's among them), then erases its
@@ -110,7 +122,10 @@ class TabModelService : public KeyedService {
   // This is the only way to remove the data of a Workspace, and only browser
   // UI calls it: the sidebar's delete flow and the editor's handler. It is not
   // reachable from a web page, an extension or a command-line switch.
-  void EraseWorkspaceData(const aerie_workspaces::WorkspaceId& workspace_id,
+  //
+  // Returns false, with nothing touched and `done` never run, for the home and
+  // the active Workspace.
+  bool EraseWorkspaceData(const aerie_workspaces::WorkspaceId& workspace_id,
                           base::OnceClosure done);
   // The hook other issues add to the erase (history, issue #345).
   aerie_workspaces::WorkspaceEraserRegistry* eraser_registry() {
@@ -125,6 +140,9 @@ class TabModelService : public KeyedService {
   // chrome://workspace-test only (test builds): more Workspaces than the one,
   // and a chosen active one, so the Bench can open tabs in two Workspaces.
   bool AddTestWorkspace(const std::string& id);
+  // A fresh test profile reads as "missing"; a test says how the Tab Model was
+  // read.
+  void SetLoadStatusForTesting(LoadStatus status) { load_status_ = status; }
   bool ActivateTestWorkspace(const std::string& id);
 #endif
 
@@ -156,6 +174,8 @@ class TabModelService : public KeyedService {
   // the persistence (which writes what is pending), then the model.
   TabModel model_;
   TabModelPersistence persistence_;
+  // How the Tab Model was read; empty until then.
+  std::optional<LoadStatus> load_status_;
   std::unique_ptr<TabStripAdapter> adapter_;
   std::unique_ptr<PinnedTabsController> pinned_tabs_;
   std::unique_ptr<AutoFileController> auto_file_;

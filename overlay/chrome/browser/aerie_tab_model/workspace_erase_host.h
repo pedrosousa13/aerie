@@ -16,12 +16,12 @@
 #include "base/time/time.h"
 #include "components/aerie_workspaces/workspace_eraser.h"
 #include "components/aerie_workspaces/workspace_id.h"
+#include "components/aerie_workspaces/workspace_orphans.h"
 
 class Profile;
 
 namespace aerie_tab_model {
 
-class OrphanClaims;
 class TabModelService;
 
 // The browser side of WorkspaceEraser (issue #344, ADR 0006 gap G3): what each
@@ -56,14 +56,16 @@ class WorkspaceEraseHost : public aerie_workspaces::WorkspaceEraser::Host {
   // (CancelOrphanDeletion).
   void RemoveOrphanDirectories(base::Time delete_begin,
                                base::Time delete_end,
-                               bool filtered);
+                               bool narrowed_to_sites);
 
   // `workspace_id` was created: an orphan deletion in flight must not touch
   // the directory it names.
   void CancelOrphanDeletion(const aerie_workspaces::WorkspaceId& workspace_id);
 
   // WorkspaceEraser::Host:
-  void CloseTabs(const aerie_workspaces::WorkspaceId& workspace_id) override;
+  bool CanErase(const aerie_workspaces::WorkspaceId& workspace_id) override;
+  void CloseTabs(const aerie_workspaces::WorkspaceId& workspace_id,
+                 base::OnceClosure done) override;
   void DropRecords(const aerie_workspaces::WorkspaceId& workspace_id) override;
   void ErasePartition(const aerie_workspaces::WorkspaceId& workspace_id,
                       base::OnceClosure done) override;
@@ -76,11 +78,15 @@ class WorkspaceEraseHost : public aerie_workspaces::WorkspaceEraser::Host {
   // The UI-thread half of RemoveOrphanDirectories: `directory_names` are the
   // partition directories that were found on disk.
   void DeleteOrphans(std::vector<std::string> directory_names);
+  // The pool is done with `claims`.
+  void OnOrphanDeletionDone(
+      scoped_refptr<aerie_workspaces::OrphanClaims> claims);
 
   const raw_ptr<Profile> profile_;
   const raw_ptr<TabModelService> service_;
-  // Of the orphan deletion that started last.
-  scoped_refptr<OrphanClaims> claims_;
+  // Every orphan deletion in flight: a Workspace that is created cancels the
+  // name in all of them.
+  aerie_workspaces::OrphanClaimSet claims_;
   base::WeakPtrFactory<WorkspaceEraseHost> weak_factory_{this};
 };
 

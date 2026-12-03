@@ -62,16 +62,19 @@ class EraseReachabilityTest(unittest.TestCase):
 
     def test_the_service_documents_that_it_is_the_only_path(self):
         header = (TAB_MODEL / "tab_model_service.h").read_text()
-        self.assertIn("void EraseWorkspaceData(const aerie_workspaces::WorkspaceId& workspace_id,", header)
+        self.assertIn("bool EraseWorkspaceData(const aerie_workspaces::WorkspaceId& workspace_id,", header)
         self.assertIn("not\n  // reachable from a web page, an extension or a command-line switch", header)
 
 
 class EraseOrderTest(unittest.TestCase):
     def test_the_eraser_closes_tabs_then_drops_records_then_starts_the_rest(self):
         text = (OVERLAY / "components/aerie_workspaces/workspace_eraser.cc").read_text()
-        body = text[text.index("void WorkspaceEraser::Erase"):]
-        order = [body.index(x) for x in ("CloseTabs(", "DropRecords(", "ErasePartition(", "EraseGrants(", "EraseAll(")]
+        body = text[text.index("bool WorkspaceEraser::Erase"):]
+        order = [body.index(x) for x in ("CanErase(", "CloseTabs(", "DropRecords(", "ErasePartition(", "EraseGrants(",
+                                         "EraseAll(")]
         self.assertEqual(order, sorted(order))
+        # The wipe starts from the callback of the tab close, not right after the call that asks for it.
+        self.assertIn("EraseAfterTabs", body[:body.index("DropRecords(")])
 
     def test_a_directory_name_is_checked_before_it_is_used(self):
         host = (TAB_MODEL / "workspace_erase_host.cc").read_text()
@@ -99,8 +102,11 @@ class GrantSplitTest(unittest.TestCase):
         self.assertIn("+      ->GetPermissionSetting(workspace_key.Fold(requesting_origin),", patch)
         self.assertIn("+          workspace_key.Fold(request_data.requesting_origin),", patch)
         self.assertIn("+      ->GetContentSetting(workspace_key.Fold(requesting_origin),", patch)
-        # A write from a frame that is gone is dropped and never goes to the plain origin.
-        self.assertIn("+  if (!aerie_frame) {\n+    return;", patch)
+        # A write from a frame that is gone reads the partition of its process; when neither is left it is dropped
+        # and never goes to the plain origin. A default-partition request keeps the plain write.
+        self.assertIn("+  content::RenderProcessHost* aerie_process =", patch)
+        self.assertIn("ForProcess(aerie_process);\n+  if (workspace_key.is_denied()) {\n+    return;", patch)
+        self.assertNotIn("+  if (!aerie_frame) {", patch)
 
     def test_the_notifications_patch_is_the_prototype_one(self):
         patch = self.patch("0016-allow-permission-requests-in-a-workspace-partition.patch")
@@ -117,8 +123,24 @@ class GrantSplitTest(unittest.TestCase):
         series = (PATCHES / "series").read_text()
         for name in ("0016-allow-permission-requests-in-a-workspace-partition.patch",
                      "0017-split-permission-grants-by-workspace.patch",
-                     "0018-clear-browsing-data-in-every-workspace-partition.patch"):
+                     "0018-clear-browsing-data-in-every-workspace-partition.patch",
+                     "0019-fold-the-workspace-key-in-page-info.patch"):
             self.assertIn(f"workspaces/{name}\n", series)
+
+    def test_page_info_reads_and_writes_the_key_of_the_workspace_of_its_tab(self):
+        patch = self.patch("0019-fold-the-workspace-key-in-page-info.patch")
+        # The write that Reset and Block make, the read that shows the state, and the embargo calls.
+        self.assertIn("+  map->SetNarrowestContentSetting(aerie_primary_url, aerie_site_url, type,", patch)
+        self.assertIn("-  map->SetNarrowestContentSetting(primary_url, site_url_, type, setting,", patch)
+        self.assertIn("+      map->GetPermissionSetting(aerie_primary_url, aerie_site_url, type);", patch)
+        self.assertIn("+        aerie_site_url, type);", patch)
+        self.assertIn("+        AerieWorkspaceKey(web_contents_, site_url_),\n"
+                      "+        AerieWorkspaceKey(web_contents_, site_url_), permission_info.type,", patch)
+        self.assertIn("+            AerieWorkspaceKey(web_contents_, site_url_), permission_info.type)) {", patch)
+        # The same key the prompt folds, and the default partition keeps the plain origin.
+        self.assertIn("WorkspacePermissionKey::ForFrame(", patch)
+        # No plain-origin write is left in the function.
+        self.assertNotIn("+  map->SetNarrowestContentSetting(primary_url", patch)
 
     def test_a_worker_reads_the_grants_of_the_workspace_of_its_partition(self):
         patch = self.patch("0017-split-permission-grants-by-workspace.patch")

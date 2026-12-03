@@ -4,6 +4,10 @@
 
 #include "components/aerie_workspaces/workspace_orphans.h"
 
+#include <algorithm>
+
+#include "base/files/file_util.h"
+
 #include "components/aerie_workspaces/workspace_partition.h"
 
 namespace aerie_workspaces {
@@ -30,8 +34,58 @@ std::vector<std::string> FindOrphanDirectoryNames(
 
 bool OrphanDeletionAllowed(base::Time delete_begin,
                            base::Time delete_end,
-                           bool filtered) {
-  return !filtered && delete_begin.is_null() && delete_end.is_max();
+                           bool narrowed_to_sites,
+                           bool tab_model_read_ok) {
+  return tab_model_read_ok && !narrowed_to_sites && delete_begin.is_null() &&
+         delete_end.is_max();
+}
+
+OrphanClaims::~OrphanClaims() = default;
+
+void OrphanClaims::Cancel(const std::string& name) {
+  base::AutoLock lock(lock_);
+  cancelled_.insert(name);
+}
+
+std::vector<base::FilePath> OrphanClaims::Claim(
+    const std::string& name,
+    const std::vector<base::FilePath>& dirs) {
+  std::vector<base::FilePath> moved;
+  base::AutoLock lock(lock_);
+  if (cancelled_.contains(name)) {
+    return moved;
+  }
+  for (const base::FilePath& dir : dirs) {
+    if (!base::PathExists(dir) || base::IsLink(dir)) {
+      continue;
+    }
+    const base::FilePath trash =
+        dir.DirName().Append(dir.BaseName().value() + kTrashSuffix);
+    base::DeletePathRecursively(trash);
+    if (base::Move(dir, trash)) {
+      moved.push_back(trash);
+    }
+  }
+  return moved;
+}
+
+OrphanClaimSet::OrphanClaimSet() = default;
+OrphanClaimSet::~OrphanClaimSet() = default;
+
+scoped_refptr<OrphanClaims> OrphanClaimSet::Start() {
+  auto claims = base::MakeRefCounted<OrphanClaims>();
+  in_flight_.push_back(claims);
+  return claims;
+}
+
+void OrphanClaimSet::Release(const scoped_refptr<OrphanClaims>& claims) {
+  std::erase(in_flight_, claims);
+}
+
+void OrphanClaimSet::CancelAll(const std::string& name) {
+  for (const scoped_refptr<OrphanClaims>& claims : in_flight_) {
+    claims->Cancel(name);
+  }
 }
 
 }  // namespace aerie_workspaces

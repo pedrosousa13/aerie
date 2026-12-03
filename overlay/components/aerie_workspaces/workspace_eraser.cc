@@ -50,9 +50,20 @@ WorkspaceEraser::WorkspaceEraser(Host* host, WorkspaceEraserRegistry* registry)
 
 WorkspaceEraser::~WorkspaceEraser() = default;
 
-void WorkspaceEraser::Erase(const WorkspaceId& workspace_id,
+bool WorkspaceEraser::Erase(const WorkspaceId& workspace_id,
                             base::OnceClosure done) {
-  host_->CloseTabs(workspace_id);
+  if (!host_->CanErase(workspace_id)) {
+    return false;
+  }
+  host_->CloseTabs(workspace_id,
+                   base::BindOnce(&WorkspaceEraser::EraseAfterTabs,
+                                  weak_factory_.GetWeakPtr(), workspace_id,
+                                  std::move(done)));
+  return true;
+}
+
+void WorkspaceEraser::EraseAfterTabs(const WorkspaceId& workspace_id,
+                                     base::OnceClosure done) {
   host_->DropRecords(workspace_id);
   // The partition, the grants and the registered erasers.
   base::RepeatingClosure barrier = base::BarrierClosure(3, std::move(done));

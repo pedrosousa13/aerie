@@ -101,7 +101,7 @@ TEST_F(WorkspaceListTest, SeedingListsEveryWorkspaceOfTheTabModel) {
   model.AddTab(damaged);
 
   WorkspaceList list(&prefs_);
-  list.Seed(model);
+  list.Seed(model, aerie_tab_model::LoadStatus::kOk);
 
   // The Workspace record of the model, and every Workspace a record names; a
   // damaged id is dropped.
@@ -120,12 +120,12 @@ TEST_F(WorkspaceListTest, TheSeedRunsOnceSoARemovedWorkspaceStaysRemoved) {
   in_a.workspace_id = "ws-a";
   model.AddTab(in_a);
   WorkspaceList list(&prefs_);
-  list.Seed(model);
+  list.Seed(model, aerie_tab_model::LoadStatus::kOk);
   ASSERT_TRUE(list.Contains(Id("ws-a")));
 
   // An old tab record still names it, but it left the list on purpose.
   list.Remove(Id("ws-a"));
-  list.Seed(model);
+  list.Seed(model, aerie_tab_model::LoadStatus::kOk);
   EXPECT_FALSE(list.Contains(Id("ws-a")));
 }
 
@@ -133,11 +133,34 @@ TEST_F(WorkspaceListTest, SeedingKeepsWhatIsListedAlready) {
   WorkspaceList list(&prefs_);
   list.Add(Id("ws-empty"));
   aerie_tab_model::TabModel model(&clock_);
-  list.Seed(model);
-  list.Seed(model);
+  list.Seed(model, aerie_tab_model::LoadStatus::kOk);
+  list.Seed(model, aerie_tab_model::LoadStatus::kOk);
   EXPECT_TRUE(list.Contains(Id("ws-empty")));
   EXPECT_EQ(2u, list.All().size());
 }
 
 }  // namespace
 }  // namespace aerie_workspaces
+
+// A model that did not read cleanly says nothing about which Workspaces there
+// are: seeding from it would list home only, and a later clear of all time
+// would take every real Workspace for an orphan.
+TEST_F(WorkspaceListTest, ABadReadOfTheModelSeedsNothingAndKeepsTheSeedOpen) {
+  aerie_tab_model::TabModel model(&clock_);
+  aerie_tab_model::TabRecord in_a;
+  in_a.section = aerie_tab_model::Section::kToday;
+  in_a.workspace_id = "ws-a";
+  model.AddTab(in_a);
+  WorkspaceList list(&prefs_);
+  for (aerie_tab_model::LoadStatus status :
+       {aerie_tab_model::LoadStatus::kMissing,
+        aerie_tab_model::LoadStatus::kCorrupt,
+        aerie_tab_model::LoadStatus::kNewerSchema}) {
+    EXPECT_FALSE(list.Seed(model, status));
+    EXPECT_THAT(list.All(), IsEmpty());
+    EXPECT_FALSE(prefs_.GetBoolean(kWorkspaceListSeededPref));
+  }
+  // A later good read still seeds.
+  EXPECT_TRUE(list.Seed(model, aerie_tab_model::LoadStatus::kOk));
+  EXPECT_TRUE(list.Contains(Id("ws-a")));
+}

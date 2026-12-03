@@ -49,6 +49,7 @@
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 
 namespace aerie_tab_model {
 
@@ -65,8 +66,6 @@ constexpr uint64_t kWipeMask =
 constexpr uint64_t kWipeOrigins =
     content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
     content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB;
-
-constexpr char kTrashSuffix[] = ".aerie-trash";
 
 // Waits for one removal of the BrowsingDataRemover, runs `done` when it ends,
 // and deletes itself. The remover does not own its observers, so whoever
@@ -91,6 +90,25 @@ class SelfDeletingRemovalObserver
 
   raw_ptr<content::BrowsingDataRemover> remover_;
   base::OnceClosure done_;
+};
+
+// Runs `destroyed` when the WebContents it watches is gone, and deletes itself.
+class DestroyedWatcher : public content::WebContentsObserver {
+ public:
+  DestroyedWatcher(content::WebContents* contents, base::OnceClosure destroyed)
+      : content::WebContentsObserver(contents),
+        destroyed_(std::move(destroyed)) {}
+
+  void WebContentsDestroyed() override {
+    base::OnceClosure destroyed = std::move(destroyed_);
+    delete this;
+    std::move(destroyed).Run();
+  }
+
+ private:
+  ~DestroyedWatcher() override = default;
+
+  base::OnceClosure destroyed_;
 };
 
 // Deletes directories and everything in them, on the thread pool. An empty
@@ -198,51 +216,6 @@ std::vector<std::string> ListPartitionDirectories(
 
 }  // namespace
 
-// The orphan directories of one "Clear browsing data" that were claimed for
-// deletion. A Workspace that is created after the claim is made cancels its
-// directory's name; the thread pool checks the cancellation, under the lock,
-// at the moment it moves a directory out of the way. After that move the
-// directory is gone from its name, so a Workspace that is created later makes
-// a fresh one, and the delete of the moved directory cannot touch it.
-class OrphanClaims : public base::RefCountedThreadSafe<OrphanClaims> {
- public:
-  // The UI thread: a Workspace whose directory is `name` was created.
-  void Cancel(const std::string& name) {
-    base::AutoLock lock(lock_);
-    cancelled_.insert(name);
-  }
-
-  // The pool: moves each of `dirs` to a name that is no partition's, unless
-  // `name` was cancelled. Returns the moved directories.
-  std::vector<base::FilePath> Claim(const std::string& name,
-                                    const std::vector<base::FilePath>& dirs) {
-    std::vector<base::FilePath> moved;
-    base::AutoLock lock(lock_);
-    if (cancelled_.contains(name)) {
-      return moved;
-    }
-    for (const base::FilePath& dir : dirs) {
-      if (!base::PathExists(dir) || base::IsLink(dir)) {
-        continue;
-      }
-      const base::FilePath trash =
-          dir.DirName().Append(dir.BaseName().value() + kTrashSuffix);
-      base::DeletePathRecursively(trash);
-      if (base::Move(dir, trash)) {
-        moved.push_back(trash);
-      }
-    }
-    return moved;
-  }
-
- private:
-  friend class base::RefCountedThreadSafe<OrphanClaims>;
-  ~OrphanClaims() = default;
-
-  base::Lock lock_;
-  std::set<std::string> cancelled_;
-};
-
 // An orphan to delete: the name of its partition directory and every
 // directory that holds its data.
 struct OrphanTarget {
@@ -254,7 +227,8 @@ struct OrphanTarget {
 // and deletes each orphan.
 void ClaimAndDeleteOrphans(const base::FilePath& root,
                            std::vector<OrphanTarget> targets,
-                           scoped_refptr<OrphanClaims> claims) {
+                           scoped_refptr<aerie_workspaces::OrphanClaims>
+                               claims) {
   base::FileEnumerator leftovers(root, /*recursive=*/false,
                                  base::FileEnumerator::DIRECTORIES,
                                  FILE_PATH_LITERAL("*.aerie-trash"));
@@ -295,27 +269,53 @@ WorkspaceEraseHost::WorkspaceEraseHost(Profile* profile,
 
 WorkspaceEraseHost::~WorkspaceEraseHost() = default;
 
-void WorkspaceEraseHost::CloseTabs(const WorkspaceId& workspace_id) {
+bool WorkspaceEraseHost::CanErase(const WorkspaceId& workspace_id) {
+  // The home and the active Workspace exist whatever they hold, and
+  // UnlistWorkspace keeps them listed: erasing one would wipe its data and
+  // leave it in use.
+  return !service_->IsHomeOrActiveWorkspace(workspace_id);
+}
+
+void WorkspaceEraseHost::CloseTabs(const WorkspaceId& workspace_id,
+                                   base::OnceClosure done) {
   // A tab is of the Workspace whose partition it was made in; a tab never
   // changes Workspace (ADR 0006, constraint 2).
+  std::vector<content::WebContents*> contents;
   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
       [&](BrowserWindowInterface* browser) {
         if (browser->GetProfile() != profile_) {
           return true;
         }
         TabStripModel* strip = browser->GetTabStripModel();
-        std::vector<int> indices;
         for (int i = 0; i < strip->count(); ++i) {
-          if (PartitionWorkspace(strip->GetWebContentsAt(i)) == workspace_id) {
-            indices.push_back(i);
+          content::WebContents* tab = strip->GetWebContentsAt(i);
+          if (PartitionWorkspace(tab) == workspace_id) {
+            contents.push_back(tab);
           }
-        }
-        // From the last, so the indices of the others stay right.
-        for (auto it = indices.rbegin(); it != indices.rend(); ++it) {
-          strip->CloseWebContentsAt(*it, TabCloseTypes::CLOSE_NONE);
         }
         return true;
       });
+  if (contents.empty()) {
+    std::move(done).Run();
+    return;
+  }
+  // A tab is destroyed after the call that closes it. The wipe waits for every
+  // one of them, because a live renderer or worker can still write.
+  base::RepeatingClosure barrier =
+      base::BarrierClosure(contents.size(), std::move(done));
+  for (content::WebContents* tab : contents) {
+    new DestroyedWatcher(tab, barrier);
+  }
+  for (content::WebContents* tab : contents) {
+    for (BrowserWindowInterface* browser : GetAllBrowserWindowInterfaces()) {
+      TabStripModel* strip = browser->GetTabStripModel();
+      const int index = strip->GetIndexOfWebContents(tab);
+      if (index != TabStripModel::kNoTab) {
+        strip->CloseWebContentsAt(index, TabCloseTypes::CLOSE_NONE);
+        break;
+      }
+    }
+  }
 }
 
 void WorkspaceEraseHost::DropRecords(const WorkspaceId& workspace_id) {
@@ -445,23 +445,25 @@ void WorkspaceEraseHost::ForgetPending(const WorkspaceId& workspace_id) {
 
 void WorkspaceEraseHost::CancelOrphanDeletion(
     const WorkspaceId& workspace_id) {
-  if (claims_) {
-    claims_->Cancel(DirectoryNameOf(profile_->GetPath(), workspace_id));
-  }
+  claims_.CancelAll(DirectoryNameOf(profile_->GetPath(), workspace_id));
+}
+
+void WorkspaceEraseHost::OnOrphanDeletionDone(
+    scoped_refptr<aerie_workspaces::OrphanClaims> claims) {
+  claims_.Release(claims);
 }
 
 void WorkspaceEraseHost::RemoveOrphanDirectories(base::Time delete_begin,
                                                  base::Time delete_end,
-                                                 bool filtered) {
+                                                 bool narrowed_to_sites) {
   // "Last hour" and a clear of some sites leave the directories alone.
-  if (!aerie_workspaces::OrphanDeletionAllowed(delete_begin, delete_end,
-                                               filtered)) {
-    return;
-  }
   // The Workspace list of a profile from before the list existed is filled
-  // from the Tab Model when it has loaded; until then it can be incomplete,
-  // and a Workspace missing from it would look like an orphan.
-  if (!service_->loaded()) {
+  // from the Tab Model, and only from one that read cleanly: when the file was
+  // missing, corrupt or newer, or has not loaded yet, the list can be missing
+  // real Workspaces, and one of them would look like an orphan.
+  if (!aerie_workspaces::OrphanDeletionAllowed(
+          delete_begin, delete_end, narrowed_to_sites,
+          service_->tab_model_read_ok())) {
     return;
   }
   // The directories are listed on the pool; which of them are orphans is
@@ -508,15 +510,17 @@ void WorkspaceEraseHost::DeleteOrphans(
   if (targets.empty()) {
     return;
   }
-  claims_ = base::MakeRefCounted<OrphanClaims>();
-  base::ThreadPool::PostTask(
+  scoped_refptr<aerie_workspaces::OrphanClaims> claims = claims_.Start();
+  base::ThreadPool::PostTaskAndReply(
       FROM_HERE,
       {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
       base::BindOnce(&ClaimAndDeleteOrphans,
                      AerieWorkspacePartition::RootDirectory(
                          profile_->GetPath()),
-                     std::move(targets), claims_));
+                     std::move(targets), claims),
+      base::BindOnce(&WorkspaceEraseHost::OnOrphanDeletionDone,
+                     weak_factory_.GetWeakPtr(), claims));
 }
 
 }  // namespace aerie_tab_model

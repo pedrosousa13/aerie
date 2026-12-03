@@ -1,0 +1,123 @@
+Aerie-Purpose: Make Page Info read and write the permission grants of the Workspace of its tab, so that Reset and Block revoke what the Workspace granted.
+Aerie-Upstream-Area: components/page_info (page_info.cc)
+Aerie-Kind: hook
+
+Issue #344 (ADR 0006, gap G2 and decision D2). Patch 0017 keeps the grants of a Workspace in the profile's content
+settings under a key that folds the Workspace id into the origin. Page Info (PageInfo::OnSitePermissionChanged,
+PresentSitePermissions, PopulatePermissionInfo) read and wrote the plain origin, so in a Workspace tab it showed
+the default state, and "Reset" or "Block" wrote the plain-origin key: the grant of the Workspace stayed in force, and
+the write could reach the default partition. Every read, write and embargo call in those functions now folds the key
+of the tab's Workspace with aerie_workspaces::WorkspacePermissionKey (overlay, content/public/browser/
+aerie_workspace_permission_key.h), the same key the prompt writes. The default partition keeps the plain origin. A
+site's two-site permissions (storage access) fold the same way on read and write; the list of requesters taken from
+the settings is not folded, so a Workspace shows only requesters that the page itself reported.
+
+--- a/components/page_info/page_info.cc
++++ b/components/page_info/page_info.cc
+@@ -65,6 +65,7 @@
+ #include "components/strings/grit/components_strings.h"
+ #include "components/subresource_filter/core/browser/subresource_filter_features.h"
+ #include "components/url_formatter/elide_url.h"
++#include "content/public/browser/aerie_workspace_permission_key.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/permission_controller.h"
+@@ -110,6 +111,18 @@
+ 
+ namespace {
+ 
++// Aerie: the grants of a Workspace are kept under the Workspace's key in the
++// profile's content settings (issue #344, ADR 0006 decision D2). Page Info
++// reads and writes them for the tab it is open on, so it folds the same key
++// that the prompt folds, or its "Reset" and "Block" would write the plain
++// origin and never revoke the grant of the Workspace. The default partition
++// keeps the plain origin.
++GURL AerieWorkspaceKey(content::WebContents* web_contents, const GURL& url) {
++  return aerie_workspaces::WorkspacePermissionKey::ForFrame(
++             web_contents ? web_contents->GetPrimaryMainFrame() : nullptr)
++      .Fold(url);
++}
++
+ // The list of content settings types to display on the Page Info UI. THE
+ // ORDER OF THESE ITEMS IS IMPORTANT and comes from https://crbug.com/610358. To
+ // propose changing it, email security-dev@ch40m1um.qjz9zk.
+@@ -727,12 +740,15 @@
+ 
+   auto primary_url =
+       requesting_origin.has_value() ? requesting_origin->GetURL() : site_url_;
++  // Aerie: the key of the Workspace of the tab (see AerieWorkspaceKey).
++  const GURL aerie_primary_url = AerieWorkspaceKey(web_contents_, primary_url);
++  const GURL aerie_site_url = AerieWorkspaceKey(web_contents_, site_url_);
+   PermissionSetting setting_old =
+-      map->GetPermissionSetting(primary_url, site_url_, type);
++      map->GetPermissionSetting(aerie_primary_url, aerie_site_url, type);
+ 
+   permissions::PermissionUmaUtil::ScopedRevocationReporter
+       scoped_revocation_reporter(web_contents_->GetBrowserContext(),
+-                                 primary_url, site_url_, type,
++                                 aerie_primary_url, aerie_site_url, type,
+                                  permissions::PermissionSourceUI::OIB);
+ 
+   // The permission may have been blocked due to being under embargo, so if it
+@@ -740,7 +756,7 @@
+   // it exists.
+   if (!setting || !info->delegate().IsBlocked(*setting)) {
+     delegate_->GetPermissionDecisionAutoblocker()->RemoveEmbargoAndResetCounts(
+-        site_url_, type);
++        aerie_site_url, type);
+   }
+ 
+   // Also clear heuristic grant data if user removes the granted state.
+@@ -792,8 +808,8 @@
+                 kUserManuallyChangedSiteSetting);
+   }
+ 
+-  map->SetNarrowestContentSetting(primary_url, site_url_, type, setting,
+-                                  constraints);
++  map->SetNarrowestContentSetting(aerie_primary_url, aerie_site_url, type,
++                                  setting, constraints);
+ 
+   bool is_subscribed_to_permission_change_event = false;
+ 
+@@ -1372,7 +1388,7 @@
+           permission_info.type) &&
+       permission_info.source == content_settings::SettingSource::kUser) {
+     if (delegate_->GetPermissionDecisionAutoblocker()->IsEmbargoed(
+-            site_url_, permission_info.type)) {
++            AerieWorkspaceKey(web_contents_, site_url_), permission_info.type)) {
+       permission_info.setting = setting_info->delegate().ApplyPermissionEmbargo(
+           permission_info.setting.value_or(permission_info.default_setting));
+     }
+@@ -1530,7 +1546,9 @@
+   // want to show both in the UI.
+   if (info.type == ContentSettingsType::MEDIASTREAM_CAMERA) {
+     ContentSetting camera_ptz_setting = GetContentSettings()->GetContentSetting(
+-        site_url_, site_url_, ContentSettingsType::CAMERA_PAN_TILT_ZOOM);
++        AerieWorkspaceKey(web_contents_, site_url_),
++        AerieWorkspaceKey(web_contents_, site_url_),
++        ContentSettingsType::CAMERA_PAN_TILT_ZOOM);
+     if (camera_ptz_setting == CONTENT_SETTING_ALLOW ||
+         camera_ptz_setting == CONTENT_SETTING_BLOCK) {
+       return false;
+@@ -1595,7 +1613,9 @@
+ 
+     content_settings::SettingInfo info;
+     PermissionSetting setting = content_settings->GetPermissionSetting(
+-        site_url_, site_url_, permission_info.type, &info);
++        AerieWorkspaceKey(web_contents_, site_url_),
++        AerieWorkspaceKey(web_contents_, site_url_), permission_info.type,
++        &info);
+     PopulatePermissionInfo(permission_info, content_settings, info, setting);
+     if (ShouldShowPermission(permission_info)) {
+       permission_info_list.push_back(permission_info);
+@@ -1617,7 +1637,9 @@
+           url::Origin::Create(requester.GetURL());
+       content_settings::SettingInfo info;
+       ContentSetting setting = content_settings->GetContentSetting(
+-          requester.GetURL(), site_url_, permission_info.type, &info);
++          AerieWorkspaceKey(web_contents_, requester.GetURL()),
++          AerieWorkspaceKey(web_contents_, site_url_), permission_info.type,
++          &info);
+ 
+       if (info.metadata.decided_by_related_website_sets()) {
+         continue;
