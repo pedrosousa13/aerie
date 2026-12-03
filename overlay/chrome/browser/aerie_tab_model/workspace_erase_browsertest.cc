@@ -537,7 +537,9 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   // Its grants are gone, and the other Workspace's are not.
   EXPECT_FALSE(HasGrantRuleOf("ws-a"));
   EXPECT_TRUE(HasGrantRuleOf("ws-b"));
-  // Its partition holds nothing, and the other one holds its data.
+  // Its partition holds nothing, and the other one holds its data. The
+  // Workspace is listed again first: an erased one does not exist.
+  ASSERT_TRUE(service_->AddTestWorkspace("ws-a"));
   content::WebContents* back = OpenIn("ws-a");
   ASSERT_TRUE(back);
   EXPECT_EQ("", content::EvalJs(back, "document.cookie"));

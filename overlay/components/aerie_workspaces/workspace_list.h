@@ -25,6 +25,11 @@ namespace aerie_workspaces {
 // detection enumerate it, not the tabs: a Workspace with no tab and no folder
 // is still a Workspace, and its data is not an orphan.
 inline constexpr char kWorkspaceListPref[] = "aerie.workspaces.list";
+// Set once the list was seeded from the Tab Model. The seed is a migration of a
+// profile from before the list, and it runs once: after it, a Workspace that
+// leaves the list stays out even if an old tab record still names it.
+inline constexpr char kWorkspaceListSeededPref[] =
+    "aerie.workspaces.list_seeded";
 
 // Reads and writes the list. Every entry is read back as a WorkspaceId, and an
 // entry that is not a valid id is dropped (the pref came from disk).
@@ -46,7 +51,8 @@ class WorkspaceList {
   // The migration of a profile that has Workspaces and no list: lists the
   // Workspace of the Tab Model and every Workspace that one of its tabs
   // (archived ones too) or folders names, so that none of them is seen as an
-  // orphan. An id that is not valid is dropped. Keeps what is listed.
+  // orphan. An id that is not valid is dropped. Keeps what is listed. Runs
+  // once per profile: later calls do nothing.
   void Seed(const aerie_tab_model::TabModel& model);
 
  private:

@@ -113,6 +113,22 @@ TEST_F(WorkspaceListTest, SeedingListsEveryWorkspaceOfTheTabModel) {
   EXPECT_EQ(4u, list.All().size());
 }
 
+TEST_F(WorkspaceListTest, TheSeedRunsOnceSoARemovedWorkspaceStaysRemoved) {
+  aerie_tab_model::TabModel model(&clock_);
+  aerie_tab_model::TabRecord in_a;
+  in_a.section = aerie_tab_model::Section::kToday;
+  in_a.workspace_id = "ws-a";
+  model.AddTab(in_a);
+  WorkspaceList list(&prefs_);
+  list.Seed(model);
+  ASSERT_TRUE(list.Contains(Id("ws-a")));
+
+  // An old tab record still names it, but it left the list on purpose.
+  list.Remove(Id("ws-a"));
+  list.Seed(model);
+  EXPECT_FALSE(list.Contains(Id("ws-a")));
+}
+
 TEST_F(WorkspaceListTest, SeedingKeepsWhatIsListedAlready) {
   WorkspaceList list(&prefs_);
   list.Add(Id("ws-empty"));

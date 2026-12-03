@@ -31,6 +31,7 @@ bool IsListed(const base::ListValue& list, const WorkspaceId& workspace_id) {
 // static
 void WorkspaceList::RegisterProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterListPref(kWorkspaceListPref);
+  registry->RegisterBooleanPref(kWorkspaceListSeededPref, false);
 }
 
 WorkspaceList::WorkspaceList(PrefService* prefs) : prefs_(prefs) {}
@@ -74,6 +75,10 @@ std::set<WorkspaceId> WorkspaceList::All() const {
 }
 
 void WorkspaceList::Seed(const aerie_tab_model::TabModel& model) {
+  if (prefs_->GetBoolean(kWorkspaceListSeededPref)) {
+    return;
+  }
+  prefs_->SetBoolean(kWorkspaceListSeededPref, true);
   auto add = [this](const std::string& id) {
     if (std::optional<WorkspaceId> valid = WorkspaceId::FromString(id)) {
       Add(*valid);

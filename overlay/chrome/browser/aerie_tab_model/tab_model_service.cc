@@ -72,6 +72,19 @@ TabModelService::TabModelService(Profile* profile)
     }
   }
 #if BUILDFLAG(AERIE_TEST_WORKSPACES)
+  // A test run declares its Workspaces with the switch: the ones an earlier
+  // run of the same profile listed are not carried over, so that a Workspace
+  // that the switch no longer names is gone, as before the list existed.
+  if (!profile_->IsOffTheRecord() &&
+      base::CommandLine::ForCurrentProcess()->HasSwitch(
+          kTestWorkspacesSwitch)) {
+    aerie_workspaces::WorkspaceList list(profile_->GetPrefs());
+    for (const WorkspaceId& id : list.All()) {
+      if (id.value() != home_workspace_id()) {
+        list.Remove(id);
+      }
+    }
+  }
   for (const std::string& id : base::SplitString(
            base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
                kTestWorkspacesSwitch),
