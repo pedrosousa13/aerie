@@ -19,6 +19,7 @@ ERASE_ALLOWED = {
     "overlay/chrome/browser/aerie_tab_model/tab_model_service.h",
     "overlay/chrome/browser/aerie_tab_model/tab_model_service.cc",
     "overlay/chrome/browser/aerie_tab_model/workspace_erase_browsertest.cc",
+    "overlay/chrome/browser/aerie_tab_model/workspace_permission_uitest.cc",
     "overlay/chrome/browser/aerie_tab_model/workspace_erase_host.h",
     "overlay/chrome/browser/aerie_tab_model/workspace_erase_host.cc",
     "overlay/components/aerie_tab_model/tab_model_prefs.h",  # a comment
