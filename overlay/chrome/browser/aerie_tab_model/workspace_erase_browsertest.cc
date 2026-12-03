@@ -13,18 +13,19 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/run_loop.h"
-#include "base/test/bind.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/test/run_until.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
+#include "base/test/bind.h"
+#include "base/test/run_until.h"
 #include "base/test/test_future.h"
-#include "base/time/time.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/aerie_tab_model/browser_workspace_tabs.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
@@ -53,12 +54,11 @@
 #include "components/permissions/permission_request_manager.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/aerie_workspace_permission_key.h"
 #include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/permission_controller.h"
 #include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/permission_result.h"
-#include "third_party/blink/public/common/permissions/permission_utils.h"
-#include "content/public/browser/aerie_workspace_permission_key.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/security_principal.h"
@@ -73,6 +73,7 @@
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/page_transition_types.h"
 
@@ -262,7 +263,8 @@ class AerieWorkspaceEraseBrowserTest : public InProcessBrowserTest {
   }
 
   // A grant as a prompt answered in a tab of `workspace` writes it (patch
-  // 0010, PermissionContextBase::UpdateSetting): under the Workspace's key.
+  // workspaces/0017, PermissionContextBase::UpdateSetting): under the
+  // Workspace's key.
   // The browser tests run headless, where PermissionRequestManager::AddRequest
   // denies every prompt before the test auto response is read, so the prompt
   // itself is driven in workspace_permission_uitest.cc (interactive UI tests).
@@ -822,6 +824,35 @@ class AerieWorkspaceCacheDirBrowserTest
   base::ScopedTempDir cache_root_;
 };
 
+// The wipe of a partition that is loaded (a tab used it in this run) deletes
+// the HTTP cache entries from the disk, it does not just mark them stale
+// (DATA_TYPE_LOGICAL_CLEAR does that): the directory stays until the next
+// start, so the entries must be gone before.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceCacheDirBrowserTest,
+                       ErasingALoadedWorkspaceDeletesItsHttpCacheEntries) {
+  auto entries_in = [&](const base::FilePath& dir) {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    int count = 0;
+    base::FileEnumerator files(dir, /*recursive=*/true,
+                               base::FileEnumerator::FILES);
+    for (base::FilePath file = files.Next(); !file.empty();
+         file = files.Next()) {
+      // A simple cache entry is <16 hex digits>_0 (the stream of the headers).
+      if (file.BaseName().value().ends_with("_0")) {
+        ++count;
+      }
+    }
+    return count;
+  };
+  content::WebContents* a = OpenIn("ws-a", "/cachetime");
+  ASSERT_TRUE(a);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return entries_in(HttpCacheDirOf("ws-a")) > 0; }));
+
+  Erase("ws-a");
+  EXPECT_EQ(0, entries_in(HttpCacheDirOf("ws-a")));
+}
+
 // Erasing a Workspace leaves nothing on disk (security acceptance criteria):
 // the HTTP cache and the code cache that live outside the profile go too, and
 // another Workspace's stay.
@@ -907,6 +938,28 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   EXPECT_EQ(1u, TabsOf("ws-a").size());
   EXPECT_EQ("who=A", content::EvalJs(a, "document.cookie"));
   EXPECT_TRUE(profile_->GetPrefs()->GetList(kPendingWorkspaceErase).empty());
+}
+
+// A page that holds a beforeunload or an unload handler cannot veto the erase
+// or make it wait: the tabs of the Workspace are deleted, not closed.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
+                       APageWithABeforeUnloadHandlerDoesNotStopTheErase) {
+  content::WebContents* a = OpenIn("ws-a");
+  content::WebContents* b = OpenIn("ws-b");
+  ASSERT_TRUE(a);
+  ASSERT_TRUE(b);
+  ASSERT_TRUE(content::ExecJs(
+      a,
+      "window.addEventListener('beforeunload', e => {"
+      "  e.preventDefault(); e.returnValue = 'stay'; });"
+      "window.addEventListener('unload', () => {});",
+      content::EXECUTE_SCRIPT_DEFAULT_OPTIONS));
+  ASSERT_TRUE(content::ExecJs(b, "document.cookie = 'who=B';"));
+
+  Erase("ws-a");
+  EXPECT_TRUE(TabsOf("ws-a").empty());
+  EXPECT_EQ(1u, TabsOf("ws-b").size());
+  EXPECT_EQ("who=B", content::EvalJs(b, "document.cookie"));
 }
 
 // The home and the active Workspace stay listed and in use whatever happens,

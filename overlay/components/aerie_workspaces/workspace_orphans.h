@@ -5,6 +5,8 @@
 #ifndef COMPONENTS_AERIE_WORKSPACES_WORKSPACE_ORPHANS_H_
 #define COMPONENTS_AERIE_WORKSPACES_WORKSPACE_ORPHANS_H_
 
+#include <stddef.h>
+
 #include <set>
 #include <string>
 #include <vector>
@@ -29,16 +31,23 @@ std::vector<std::string> FindOrphanDirectoryNames(
     const std::vector<std::string>& directory_names,
     const std::set<WorkspaceId>& listed);
 
-// Whether a "Clear browsing data" with this range and filter may delete whole
-// orphan directories. Only a clear of all time that is not narrowed to some
-// sites may: "last hour" or "these sites" must leave data the user did not
-// ask to clear. Never when the Tab Model did not read cleanly
-// (`tab_model_read_ok` false: no file, a corrupt one, a newer one): the list of
-// Workspaces could be missing real ones then.
-bool OrphanDeletionAllowed(base::Time delete_begin,
-                           base::Time delete_end,
-                           bool narrowed_to_sites,
-                           bool tab_model_read_ok);
+// What decides whether a "Clear browsing data" may delete whole orphan
+// directories. Named fields, so that the two flags cannot be swapped.
+struct OrphanClearRequest {
+  base::Time delete_begin;
+  base::Time delete_end;
+  // The clear is narrowed to some sites.
+  bool narrowed_to_sites = false;
+  // The Tab Model read cleanly (no file, a corrupt one or a newer one did not):
+  // the list of Workspaces could be missing real ones otherwise.
+  bool tab_model_read_ok = false;
+};
+
+// Whether a "Clear browsing data" may delete whole orphan directories. Only a
+// clear of all time that is not narrowed to some sites may: "last hour" or
+// "these sites" must leave data the user did not ask to clear. Never when the
+// Tab Model did not read cleanly.
+bool OrphanDeletionAllowed(const OrphanClearRequest& request);
 
 // The orphan directories of one "Clear browsing data" that were claimed for
 // deletion. A Workspace that is created after the claim is made cancels its
@@ -66,6 +75,11 @@ class OrphanClaims : public base::RefCountedThreadSafe<OrphanClaims> {
   base::Lock lock_;
   std::set<std::string> cancelled_;
 };
+
+// Deletes what a run that crashed between the move and the delete left: the
+// directories under each of `roots` that end in OrphanClaims::kTrashSuffix.
+// Runs on the thread pool. Directories of another name are never touched.
+void SweepOrphanTrash(const std::vector<base::FilePath>& roots);
 
 // Every claim set that is in flight. Clears can overlap: a second "Clear
 // browsing data" starts while the first one's deletion still runs, and a

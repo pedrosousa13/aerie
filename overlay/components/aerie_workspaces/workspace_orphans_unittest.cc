@@ -75,28 +75,29 @@ TEST(WorkspaceOrphansTest, AnEmptyListMakesEveryHashDirectoryAnOrphan) {
 
 TEST(WorkspaceOrphansTest, OnlyAFullRangeUnnarrowedClearMayDeleteOrphans) {
   const base::Time now = base::Time::Now();
-  EXPECT_TRUE(OrphanDeletionAllowed(base::Time(), base::Time::Max(),
-                                    /*narrowed_to_sites=*/false,
-                                    /*tab_model_read_ok=*/true));
+  EXPECT_TRUE(OrphanDeletionAllowed({.delete_begin = base::Time(),
+                                     .delete_end = base::Time::Max(),
+                                     .tab_model_read_ok = true}));
   // "Last hour", "last 24 hours" and any other part of the time.
-  EXPECT_FALSE(OrphanDeletionAllowed(now - base::Hours(1), base::Time::Max(),
-                                     /*narrowed_to_sites=*/false,
-                                     /*tab_model_read_ok=*/true));
-  EXPECT_FALSE(OrphanDeletionAllowed(base::Time(), now,
-                                     /*narrowed_to_sites=*/false,
-                                     /*tab_model_read_ok=*/true));
+  EXPECT_FALSE(OrphanDeletionAllowed({.delete_begin = now - base::Hours(1),
+                                      .delete_end = base::Time::Max(),
+                                      .tab_model_read_ok = true}));
+  EXPECT_FALSE(OrphanDeletionAllowed({.delete_begin = base::Time(),
+                                      .delete_end = now,
+                                      .tab_model_read_ok = true}));
   // Clear of some sites only.
-  EXPECT_FALSE(OrphanDeletionAllowed(base::Time(), base::Time::Max(),
-                                     /*narrowed_to_sites=*/true,
-                                     /*tab_model_read_ok=*/true));
+  EXPECT_FALSE(OrphanDeletionAllowed({.delete_begin = base::Time(),
+                                      .delete_end = base::Time::Max(),
+                                      .narrowed_to_sites = true,
+                                      .tab_model_read_ok = true}));
 }
 
 // A Tab Model that was missing, corrupt or too new says nothing about which
 // Workspaces exist, so no directory can be called an orphan.
 TEST(WorkspaceOrphansTest, NothingIsDeletedWhenTheTabModelDidNotReadCleanly) {
-  EXPECT_FALSE(OrphanDeletionAllowed(base::Time(), base::Time::Max(),
-                                     /*narrowed_to_sites=*/false,
-                                     /*tab_model_read_ok=*/false));
+  EXPECT_FALSE(OrphanDeletionAllowed({.delete_begin = base::Time(),
+                                      .delete_end = base::Time::Max(),
+                                      .tab_model_read_ok = false}));
 }
 
 // A clear can start while the one before it still deletes. A Workspace made in
@@ -120,8 +121,33 @@ TEST(OrphanClaimSetTest, ACancelReachesEveryClaimSetInFlight) {
   // A name that was not cancelled is moved out of the way.
   EXPECT_THAT(first->Claim("bbbbbbbbbbbb", {dir_b}),
               ElementsAre(temp.GetPath().AppendASCII(
-                  "bbbbbbbbbbbb.aerie-trash")));
+                  std::string("bbbbbbbbbbbb") + OrphanClaims::kTrashSuffix)));
   EXPECT_FALSE(base::PathExists(dir_b));
+}
+
+// A crash between the move and the delete leaves the trash where the move put
+// it: in the profile, or in the cache directories outside it.
+TEST(OrphanClaimSetTest, SweepingRemovesTheLeftoverTrashOfEveryRoot) {
+  base::ScopedTempDir profile_root;
+  base::ScopedTempDir cache_root;
+  ASSERT_TRUE(profile_root.CreateUniqueTempDir());
+  ASSERT_TRUE(cache_root.CreateUniqueTempDir());
+  const std::string suffix = OrphanClaims::kTrashSuffix;
+  const base::FilePath trash_a =
+      profile_root.GetPath().AppendASCII("aaaaaaaaaaaa" + suffix);
+  const base::FilePath trash_b =
+      cache_root.GetPath().AppendASCII("bbbbbbbbbbbb" + suffix);
+  const base::FilePath kept = cache_root.GetPath().AppendASCII("cccccccccccc");
+  ASSERT_TRUE(base::CreateDirectory(trash_a.AppendASCII("Cache")));
+  ASSERT_TRUE(base::CreateDirectory(trash_b.AppendASCII("Code Cache")));
+  ASSERT_TRUE(base::CreateDirectory(kept));
+
+  SweepOrphanTrash({profile_root.GetPath(), cache_root.GetPath(),
+                    base::FilePath()});
+
+  EXPECT_FALSE(base::PathExists(trash_a));
+  EXPECT_FALSE(base::PathExists(trash_b));
+  EXPECT_TRUE(base::DirectoryExists(kept));
 }
 
 TEST(OrphanClaimSetTest, AReleasedClaimSetIsNoLongerKept) {

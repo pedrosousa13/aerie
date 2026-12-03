@@ -76,6 +76,21 @@ class EraseOrderTest(unittest.TestCase):
         # The wipe starts from the callback of the tab close, not right after the call that asks for it.
         self.assertIn("EraseAfterTabs", body[:body.index("DropRecords(")])
 
+    def test_the_tabs_are_deleted_without_unload_handlers_and_the_trash_has_one_name(self):
+        host = (TAB_MODEL / "workspace_erase_host.cc").read_text()
+        # No beforeunload can veto or hang the erase, and no "Reopen closed tab" entry is made.
+        self.assertIn("DetachAndDeleteWebContentsAt(index)", host)
+        self.assertNotIn("CloseWebContentsAt(", host)
+        # The trash suffix is written once, in OrphanClaims.
+        for path in list((OVERLAY / "components/aerie_workspaces").glob("*.cc")) + list(TAB_MODEL.glob("*.cc")):
+            if path.name == "workspace_orphans.h":
+                continue
+            self.assertNotIn(".aerie-trash", path.read_text(), path.name)
+        self.assertIn('kTrashSuffix[] = ".aerie-trash"',
+                      (OVERLAY / "components/aerie_workspaces/workspace_orphans.h").read_text())
+        # The wipe is physical: no logical clear of the HTTP cache.
+        self.assertIn("~content::BrowsingDataRemover::DATA_TYPE_LOGICAL_CLEAR", host)
+
     def test_a_directory_name_is_checked_before_it_is_used(self):
         host = (TAB_MODEL / "workspace_erase_host.cc").read_text()
         # The ids that come back from the profile prefs become WorkspaceIds, which only a validating factory makes.
@@ -137,6 +152,13 @@ class GrantSplitTest(unittest.TestCase):
         self.assertIn("+        AerieWorkspaceKey(web_contents_, site_url_),\n"
                       "+        AerieWorkspaceKey(web_contents_, site_url_), permission_info.type,", patch)
         self.assertIn("+            AerieWorkspaceKey(web_contents_, site_url_), permission_info.type)) {", patch)
+        # A tab that cannot be placed fails closed: the denied key, and no write.
+        self.assertIn(": aerie_workspaces::WorkspacePermissionKey::Denied();", patch)
+        self.assertIn("+  if (AerieKeyOf(web_contents_).is_denied()) {\n+    return;", patch)
+        self.assertNotIn("ForFrame(\n+             web_contents ?", patch)
+        # The embargo text and the permission result of the UI delegate read the same key.
+        self.assertIn("+          url::Origin::Create(aerie_key.Fold(site_url_)));", patch)
+        self.assertIn("+      ->GetEmbargoResult(aerie_key.Fold(site_url_), type);", patch)
         # The same key the prompt folds, and the default partition keeps the plain origin.
         self.assertIn("WorkspacePermissionKey::ForFrame(", patch)
         # No plain-origin write is left in the function.

@@ -64,6 +64,11 @@ bool WorkspaceEraser::Erase(const WorkspaceId& workspace_id,
 
 void WorkspaceEraser::EraseAfterTabs(const WorkspaceId& workspace_id,
                                      base::OnceClosure done) {
+  // The wait for the tabs took time: the Workspace may have become the active
+  // one since the first check. Ask again, and touch nothing more if it did.
+  if (!host_->CanErase(workspace_id)) {
+    return;
+  }
   host_->DropRecords(workspace_id);
   // The partition, the grants and the registered erasers.
   base::RepeatingClosure barrier = base::BarrierClosure(3, std::move(done));

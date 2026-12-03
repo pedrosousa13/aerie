@@ -76,8 +76,8 @@ TEST_F(WorkspaceEraserTest, ClosesTabsThenDropsRecordsThenErasesTheRest) {
   eraser_.Erase(Id("ws-a"), base::BindLambdaForTesting([&] { done = true; }));
   EXPECT_THAT(host_.log,
               ElementsAre("can-erase:ws-a", "close-tabs:ws-a",
-                          "drop-records:ws-a", "erase-partition:ws-a",
-                          "erase-grants:ws-a"));
+                          "can-erase:ws-a", "drop-records:ws-a",
+                          "erase-partition:ws-a", "erase-grants:ws-a"));
   EXPECT_FALSE(done);
 }
 
@@ -91,8 +91,22 @@ TEST_F(WorkspaceEraserTest, NothingIsWipedUntilTheTabsAreGone) {
   std::move(host_.tabs_done).Run();
   EXPECT_THAT(host_.log,
               ElementsAre("can-erase:ws-a", "close-tabs:ws-a",
-                          "drop-records:ws-a", "erase-partition:ws-a",
-                          "erase-grants:ws-a"));
+                          "can-erase:ws-a", "drop-records:ws-a",
+                          "erase-partition:ws-a", "erase-grants:ws-a"));
+}
+
+// The user can activate the Workspace while its tabs are closing. Records and
+// partition of a Workspace that is in use again must stay.
+TEST_F(WorkspaceEraserTest, AWorkspaceActivatedDuringTheWaitIsNotErased) {
+  host_.close_tabs_at_once = false;
+  bool done = false;
+  EXPECT_TRUE(eraser_.Erase(
+      Id("ws-a"), base::BindLambdaForTesting([&] { done = true; })));
+  host_.can_erase = false;  // It became the active Workspace.
+  std::move(host_.tabs_done).Run();
+  EXPECT_THAT(host_.log, ElementsAre("can-erase:ws-a", "close-tabs:ws-a",
+                                     "can-erase:ws-a"));
+  EXPECT_FALSE(done);
 }
 
 TEST_F(WorkspaceEraserTest, ARefusedErasePassesNoStepAndDoesNotFinish) {
@@ -143,8 +157,8 @@ TEST_F(WorkspaceEraserTest, TheRegisteredErasersStartAfterTheTabsAreClosed) {
   eraser_.Erase(Id("ws-a"), base::DoNothing());
   EXPECT_THAT(order,
               ElementsAre("can-erase:ws-a", "close-tabs:ws-a",
-                          "drop-records:ws-a", "erase-partition:ws-a",
-                          "erase-grants:ws-a"));
+                          "can-erase:ws-a", "drop-records:ws-a",
+                          "erase-partition:ws-a", "erase-grants:ws-a"));
 }
 
 TEST(WorkspaceEraserRegistryTest, RunsEveryRegisteredEraser) {

@@ -60,9 +60,14 @@ using aerie_workspaces::WorkspaceId;
 
 // Every kind of data a partition holds: cookies, every storage type (local
 // storage, IndexedDB, service workers, Cache Storage, file systems, ...), the
-// HTTP cache and the code cache.
+// HTTP cache and the code cache (DATA_TYPE_CACHE clears both:
+// BrowsingDataRemoverImpl calls ClearHttpCache and
+// StoragePartition::ClearCodeCaches). Without DATA_TYPE_LOGICAL_CLEAR, which is
+// in DATA_TYPE_ON_STORAGE_PARTITION: it only marks the HTTP cache entries
+// invalid, and an erase must delete them from the disk.
 constexpr uint64_t kWipeMask =
-    content::BrowsingDataRemover::DATA_TYPE_ON_STORAGE_PARTITION;
+    content::BrowsingDataRemover::DATA_TYPE_ON_STORAGE_PARTITION &
+    ~content::BrowsingDataRemover::DATA_TYPE_LOGICAL_CLEAR;
 constexpr uint64_t kWipeOrigins =
     content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
     content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB;
@@ -162,36 +167,44 @@ base::FilePath ConfiguredDiskCacheDir() {
   return dir.StripTrailingSeparators();
 }
 
-// Every directory that holds data of the partition whose directory is named
-// `name`: the partition directory in the profile, and the places where
-// Chromium keeps the HTTP cache and the code cache of a non-default partition
-// outside the profile. On Linux, when the profile is under ~/.config, that is
-// the same path under ~/.cache (chrome::GetUserCacheDirectory); with a
-// configured disk cache directory it is <dir>/<name> for the HTTP cache and
-// <dir>/<profile name>/Storage/ext/aerieworkspace/<name> for the code cache
-// (profile_network_context_service.cc, chrome_content_browser_client.cc). Any
-// of them can exist while the partition directory is gone, so erase deletes
-// them all.
-std::vector<base::FilePath> DataDirectoriesOf(
-    const base::FilePath& profile_path,
-    const std::string& name) {
-  const base::FilePath partition_dir =
-      AerieWorkspacePartition::RootDirectory(profile_path).AppendASCII(name);
-  std::vector<base::FilePath> dirs = {partition_dir};
-  base::FilePath cache_of_partition;
-  chrome::GetUserCacheDirectory(partition_dir, &cache_of_partition);
-  if (cache_of_partition != partition_dir) {
-    dirs.push_back(cache_of_partition);
+// The directories under which the data of a non-default partition lives: the
+// partition root in the profile, and the places where Chromium keeps the HTTP
+// cache and the code cache outside the profile. On Linux, when the profile is
+// under ~/.config, that is the same path under ~/.cache
+// (chrome::GetUserCacheDirectory); with a configured disk cache directory it is
+// <dir> for the HTTP cache and <dir>/<profile name>/Storage/ext/aerieworkspace
+// for the code cache (profile_network_context_service.cc,
+// chrome_content_browser_client.cc). A directory of a partition is
+// <root>/<name> in each of them.
+std::vector<base::FilePath> DataRootsOf(const base::FilePath& profile_path) {
+  const base::FilePath partition_root =
+      AerieWorkspacePartition::RootDirectory(profile_path);
+  std::vector<base::FilePath> roots = {partition_root};
+  base::FilePath cache_of_root;
+  chrome::GetUserCacheDirectory(partition_root, &cache_of_root);
+  if (cache_of_root != partition_root) {
+    roots.push_back(cache_of_root);
   }
   const base::FilePath disk_cache_dir = ConfiguredDiskCacheDir();
   if (!disk_cache_dir.empty()) {
     base::FilePath cache_of_profile;
     chrome::GetUserCacheDirectory(profile_path, &cache_of_profile);
-    dirs.push_back(disk_cache_dir.AppendASCII(name));
-    dirs.push_back(
-        AerieWorkspacePartition::RootDirectory(
-            disk_cache_dir.Append(cache_of_profile.BaseName()))
-            .AppendASCII(name));
+    roots.push_back(disk_cache_dir);
+    roots.push_back(AerieWorkspacePartition::RootDirectory(
+        disk_cache_dir.Append(cache_of_profile.BaseName())));
+  }
+  return roots;
+}
+
+// Every directory that holds data of the partition whose directory is named
+// `name`. Any of them can exist while the partition directory is gone, so
+// erase deletes them all.
+std::vector<base::FilePath> DataDirectoriesOf(
+    const base::FilePath& profile_path,
+    const std::string& name) {
+  std::vector<base::FilePath> dirs;
+  for (const base::FilePath& root : DataRootsOf(profile_path)) {
+    dirs.push_back(root.AppendASCII(name));
   }
   return dirs;
 }
@@ -223,19 +236,14 @@ struct OrphanTarget {
   std::vector<base::FilePath> dirs;
 };
 
-// The pool: first removes what an earlier run left half-deleted, then claims
-// and deletes each orphan.
-void ClaimAndDeleteOrphans(const base::FilePath& root,
+// The pool: first removes what an earlier run left half-deleted, in every root
+// that a claim moves a directory within (a crash between the move and the
+// delete leaves the trash there), then claims and deletes each orphan.
+void ClaimAndDeleteOrphans(std::vector<base::FilePath> roots,
                            std::vector<OrphanTarget> targets,
                            scoped_refptr<aerie_workspaces::OrphanClaims>
                                claims) {
-  base::FileEnumerator leftovers(root, /*recursive=*/false,
-                                 base::FileEnumerator::DIRECTORIES,
-                                 FILE_PATH_LITERAL("*.aerie-trash"));
-  for (base::FilePath dir = leftovers.Next(); !dir.empty();
-       dir = leftovers.Next()) {
-    base::DeletePathRecursively(dir);
-  }
+  aerie_workspaces::SweepOrphanTrash(roots);
   for (const OrphanTarget& target : targets) {
     for (const base::FilePath& trash :
          claims->Claim(target.name, target.dirs)) {
@@ -299,8 +307,14 @@ void WorkspaceEraseHost::CloseTabs(const WorkspaceId& workspace_id,
     std::move(done).Run();
     return;
   }
-  // A tab is destroyed after the call that closes it. The wipe waits for every
-  // one of them, because a live renderer or worker can still write.
+  // The user already confirmed the erase, so the tabs are deleted, not closed:
+  // DetachAndDeleteWebContentsAt runs no beforeunload or unload handler, so a
+  // page cannot veto the erase or hang it, and it leaves no "Reopen closed tab"
+  // entry of the Workspace behind (CloseWebContentsAt makes one). Every tab of
+  // the Tab Model sits in a tab strip (the records are made from the strip's
+  // observer), so the strips of all windows, popups included, hold them all.
+  // The wipe still waits for each WebContents to be gone, because the delete
+  // can end the renderer later than the call.
   base::RepeatingClosure barrier =
       base::BarrierClosure(contents.size(), std::move(done));
   for (content::WebContents* tab : contents) {
@@ -311,7 +325,7 @@ void WorkspaceEraseHost::CloseTabs(const WorkspaceId& workspace_id,
       TabStripModel* strip = browser->GetTabStripModel();
       const int index = strip->GetIndexOfWebContents(tab);
       if (index != TabStripModel::kNoTab) {
-        strip->CloseWebContentsAt(index, TabCloseTypes::CLOSE_NONE);
+        strip->DetachAndDeleteWebContentsAt(index);
         break;
       }
     }
@@ -456,14 +470,17 @@ void WorkspaceEraseHost::OnOrphanDeletionDone(
 void WorkspaceEraseHost::RemoveOrphanDirectories(base::Time delete_begin,
                                                  base::Time delete_end,
                                                  bool narrowed_to_sites) {
-  // "Last hour" and a clear of some sites leave the directories alone.
-  // The Workspace list of a profile from before the list existed is filled
-  // from the Tab Model, and only from one that read cleanly: when the file was
-  // missing, corrupt or newer, or has not loaded yet, the list can be missing
-  // real Workspaces, and one of them would look like an orphan.
+  // Only a clear of all time for every site may delete a directory ("last
+  // hour" and a clear of some sites leave them), and only when the Tab Model
+  // read cleanly. The Workspace list of a profile from before the list existed
+  // is filled from the Tab Model: when the file was missing, corrupt or newer,
+  // or has not loaded yet, the list can be missing real Workspaces, and one of
+  // them would look like an orphan.
   if (!aerie_workspaces::OrphanDeletionAllowed(
-          delete_begin, delete_end, narrowed_to_sites,
-          service_->tab_model_read_ok())) {
+          {.delete_begin = delete_begin,
+           .delete_end = delete_end,
+           .narrowed_to_sites = narrowed_to_sites,
+           .tab_model_read_ok = service_->tab_model_read_ok()})) {
     return;
   }
   // The directories are listed on the pool; which of them are orphans is
@@ -507,17 +524,12 @@ void WorkspaceEraseHost::DeleteOrphans(
   for (const std::string& name : remaining) {
     targets.push_back({name, DataDirectoriesOf(profile_->GetPath(), name)});
   }
-  if (targets.empty()) {
-    return;
-  }
   scoped_refptr<aerie_workspaces::OrphanClaims> claims = claims_.Start();
   base::ThreadPool::PostTaskAndReply(
       FROM_HERE,
       {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
-      base::BindOnce(&ClaimAndDeleteOrphans,
-                     AerieWorkspacePartition::RootDirectory(
-                         profile_->GetPath()),
+      base::BindOnce(&ClaimAndDeleteOrphans, DataRootsOf(profile_->GetPath()),
                      std::move(targets), claims),
       base::BindOnce(&WorkspaceEraseHost::OnOrphanDeletionDone,
                      weak_factory_.GetWeakPtr(), claims));

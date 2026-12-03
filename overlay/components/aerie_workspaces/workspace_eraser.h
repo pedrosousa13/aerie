@@ -64,6 +64,9 @@ class WorkspaceEraserRegistry {
 //   1. close the tabs of the Workspace (they hold its partition open) and wait
 //      until they are gone: a tab closes after the call that closes it, and a
 //      live renderer or worker can write while it is still there,
+//   1b. ask the host again, because the wait took time and the Workspace may
+//      have become the active one: if it may not be erased now, stop and touch
+//      nothing more,
 //   2. drop its records from the Tab Model, the Archive records among them (a
 //      record left behind would reopen the Workspace's pages),
 //   3. then, started in this order and finished in any order: erase the

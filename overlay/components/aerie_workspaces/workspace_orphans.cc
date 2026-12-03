@@ -6,8 +6,8 @@
 
 #include <algorithm>
 
+#include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
-
 #include "components/aerie_workspaces/workspace_partition.h"
 
 namespace aerie_workspaces {
@@ -32,12 +32,9 @@ std::vector<std::string> FindOrphanDirectoryNames(
   return orphans;
 }
 
-bool OrphanDeletionAllowed(base::Time delete_begin,
-                           base::Time delete_end,
-                           bool narrowed_to_sites,
-                           bool tab_model_read_ok) {
-  return tab_model_read_ok && !narrowed_to_sites && delete_begin.is_null() &&
-         delete_end.is_max();
+bool OrphanDeletionAllowed(const OrphanClearRequest& request) {
+  return request.tab_model_read_ok && !request.narrowed_to_sites &&
+         request.delete_begin.is_null() && request.delete_end.is_max();
 }
 
 OrphanClaims::~OrphanClaims() = default;
@@ -67,6 +64,24 @@ std::vector<base::FilePath> OrphanClaims::Claim(
     }
   }
   return moved;
+}
+
+void SweepOrphanTrash(const std::vector<base::FilePath>& roots) {
+  const base::FilePath::StringType pattern =
+      base::FilePath::FromUTF8Unsafe(std::string("*") +
+                                     OrphanClaims::kTrashSuffix)
+          .value();
+  for (const base::FilePath& root : roots) {
+    if (root.empty()) {
+      continue;
+    }
+    base::FileEnumerator leftovers(root, /*recursive=*/false,
+                                   base::FileEnumerator::DIRECTORIES, pattern);
+    for (base::FilePath dir = leftovers.Next(); !dir.empty();
+         dir = leftovers.Next()) {
+      base::DeletePathRecursively(dir);
+    }
+  }
 }
 
 OrphanClaimSet::OrphanClaimSet() = default;

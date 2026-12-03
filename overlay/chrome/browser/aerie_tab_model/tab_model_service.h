@@ -140,10 +140,10 @@ class TabModelService : public KeyedService {
   // chrome://workspace-test only (test builds): more Workspaces than the one,
   // and a chosen active one, so the Bench can open tabs in two Workspaces.
   bool AddTestWorkspace(const std::string& id);
+  bool ActivateTestWorkspace(const std::string& id);
   // A fresh test profile reads as "missing"; a test says how the Tab Model was
   // read.
   void SetLoadStatusForTesting(LoadStatus status) { load_status_ = status; }
-  bool ActivateTestWorkspace(const std::string& id);
 #endif
 
   // KeyedService:
