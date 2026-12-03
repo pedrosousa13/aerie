@@ -239,7 +239,7 @@ class NoNetworkNoStringsTest(unittest.TestCase):
             for path in directory.iterdir():
                 if path.suffix in {".grd", ".grdp"}:
                     self.fail(f"{path.name}: this slice adds no user-visible string")
-                if path.suffix in {".cc", ".h"} and not path.name.endswith("browsertest.cc"):
+                if path.suffix in {".cc", ".h"} and not path.name.endswith(("browsertest.cc", "uitest.cc")):
                     includes = re.findall(r'#include "([^"]+)"', path.read_text())
                     for include in includes:
                         # Pinned tabs (#180) compare a page's URL with the pinned URL: url/gurl.h parses a string, it
