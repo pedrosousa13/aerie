@@ -139,9 +139,6 @@ TEST_F(WorkspaceListTest, SeedingKeepsWhatIsListedAlready) {
   EXPECT_EQ(2u, list.All().size());
 }
 
-}  // namespace
-}  // namespace aerie_workspaces
-
 // A model that did not read cleanly says nothing about which Workspaces there
 // are: seeding from it would list home only, and a later clear of all time
 // would take every real Workspace for an orphan.
@@ -164,3 +161,6 @@ TEST_F(WorkspaceListTest, ABadReadOfTheModelSeedsNothingAndKeepsTheSeedOpen) {
   EXPECT_TRUE(list.Seed(model, aerie_tab_model::LoadStatus::kOk));
   EXPECT_TRUE(list.Contains(Id("ws-a")));
 }
+
+}  // namespace
+}  // namespace aerie_workspaces
