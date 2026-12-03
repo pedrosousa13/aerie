@@ -412,12 +412,24 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
       ResolveJavascriptCallback(args[0], base::Value(base::ListValue()));
       return;
     }
+    // The visit of a page the Bench has just opened is written on the
+    // backend's own sequence: ask after what is queued there.
+    history->FlushForTest(base::BindOnce(
+        &WorkspaceTestHandler::QueryHistory, weak_factory_.GetWeakPtr(),
+        args[0].Clone(), history->AsWeakPtr()));
+  }
+
+  void QueryHistory(base::Value callback_id,
+                    base::WeakPtr<history::HistoryService> history) {
+    if (!history) {
+      return;
+    }
     history::QueryOptions options;
     options.max_count = 500;
     history->QueryHistory(
         std::u16string(), options,
         base::BindOnce(&WorkspaceTestHandler::OnHistory,
-                       weak_factory_.GetWeakPtr(), args[0].Clone()),
+                       weak_factory_.GetWeakPtr(), std::move(callback_id)),
         &tracker_);
   }
 
