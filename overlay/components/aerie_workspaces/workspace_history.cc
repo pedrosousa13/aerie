@@ -20,12 +20,12 @@
 #include "base/no_destructor.h"
 #include "base/supports_user_data.h"
 #include "base/task/thread_pool.h"
-#include "base/threading/thread_restrictions.h"
 #include "components/aerie_workspaces/workspace_partition.h"
 #include "components/history/content/browser/content_visit_delegate.h"
 #include "components/history/content/browser/history_database_helper.h"
 #include "components/history/core/browser/history_backend_client.h"
 #include "components/history/core/browser/history_client.h"
+#include "components/history/core/browser/history_database_params.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/version_info/channel.h"
 #include "content/public/browser/browser_context.h"
@@ -131,15 +131,12 @@ class Services : public base::SupportsUserData::Data {
     }
     const base::FilePath directory =
         AerieWorkspacePartition::DirectoryFor(context_->GetPath(), id);
-    {
-      // A mkdir of one directory, once for each Workspace and run, before the
-      // backend (which needs the directory) opens its databases on its own
-      // sequence.
-      base::ScopedAllowBlocking allow_blocking;
-      if (!base::CreateDirectory(directory)) {
-        LOG(ERROR) << "Cannot make the history directory of a Workspace";
-        return nullptr;
-      }
+    // A mkdir of one directory, once for each Workspace and run, before the
+    // backend (which needs the directory) opens its databases on its own
+    // sequence.
+    if (!base::CreateDirectory(directory)) {
+      LOG(ERROR) << "Cannot make the history directory of a Workspace";
+      return nullptr;
     }
     auto service = std::make_unique<history::HistoryService>(
         std::make_unique<WorkspaceHistoryClient>(),
