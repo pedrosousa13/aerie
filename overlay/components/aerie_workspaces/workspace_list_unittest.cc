@@ -5,6 +5,7 @@
 #include "components/aerie_workspaces/workspace_list.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/test/simple_test_clock.h"
@@ -93,7 +94,7 @@ TEST_F(WorkspaceListTest, SeedingListsEveryWorkspaceOfTheTabModel) {
   folder.section = aerie_tab_model::Section::kToday;
   folder.workspace_id = "ws-c";
   folder.name = "f";
-  model.AddFolder(folder);
+  model.AddFolder(std::move(folder));
   aerie_tab_model::TabRecord damaged;
   damaged.section = aerie_tab_model::Section::kToday;
   damaged.workspace_id = "../x";
