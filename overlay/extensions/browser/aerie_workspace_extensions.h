@@ -5,6 +5,7 @@
 #ifndef EXTENSIONS_BROWSER_AERIE_WORKSPACE_EXTENSIONS_H_
 #define EXTENSIONS_BROWSER_AERIE_WORKSPACE_EXTENSIONS_H_
 
+#include <map>
 #include <string>
 
 #include "components/aerie_workspaces/extension_policy.h"
@@ -73,6 +74,17 @@ aerie_workspaces::WorkspaceScope WorkspaceOfProcessId(
 // so is a guest, whose partition is not a Workspace's.
 aerie_workspaces::WorkspaceScope WorkspaceOfWebContents(
     content::WebContents* contents);
+
+// The scope of a closed tab, from the extra data that its tab restore entry
+// kept (patches/workspaces/0006: the Workspace id of the tab's Tab Model
+// record, under the key "aerie.tab_workspace_id" of
+// chrome/browser/aerie_tab_model/session_record_id_hook.h). The storage
+// partition is gone with the tab, so this is all there is to go on. No saved
+// id (a tab from an older session, or one that had no record) is Unknown, not
+// "no Workspace": fail closed. A tab of another device, which has no extra
+// data, is Unknown too.
+aerie_workspaces::WorkspaceScope WorkspaceOfClosedTab(
+    const std::map<std::string, std::string>& extra_data);
 
 // ExtensionMayRunInWorkspace of the policy component, for `extension` of
 // `context`, with the setting read from the extension's prefs. A null

@@ -8,10 +8,10 @@
 #include "components/aerie_workspaces/extension_policy.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_process_host.h"
-#include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registry.h"
@@ -24,6 +24,12 @@ namespace {
 
 // The key in the extension's dictionary in the "extensions.settings" pref.
 constexpr char kPrefAllowedInAllWorkspaces[] = "aerie_allow_in_all_workspaces";
+
+// The key of a closed tab's extra data that holds its Workspace id: the same
+// string as kSessionWorkspaceIdKey of
+// chrome/browser/aerie_tab_model/session_record_id_hook.h, which this code may
+// not include (a test pins that the two are equal).
+constexpr char kClosedTabWorkspaceKey[] = "aerie.tab_workspace_id";
 
 HomeWorkspaceProvider g_home_workspace_provider = nullptr;
 
@@ -99,6 +105,15 @@ aerie_workspaces::WorkspaceScope WorkspaceOfWebContents(
           .GetStoragePartitionConfig();
   return aerie_workspaces::WorkspaceScopeOfSource(
       /*browser_initiated=*/false, &config);
+}
+
+aerie_workspaces::WorkspaceScope WorkspaceOfClosedTab(
+    const std::map<std::string, std::string>& extra_data) {
+  const auto it = extra_data.find(kClosedTabWorkspaceKey);
+  if (it == extra_data.end() || it->second.empty()) {
+    return aerie_workspaces::WorkspaceScope::Unknown();
+  }
+  return aerie_workspaces::WorkspaceScope::InWorkspace(it->second);
 }
 
 bool ExtensionMayRunInWorkspace(

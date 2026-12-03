@@ -42,6 +42,7 @@
 #include "chrome/browser/extensions/api/debugger/debugger_api.h"
 #include "chrome/browser/extensions/api/developer_private/developer_private_functions.h"
 #include "chrome/browser/extensions/api/page_capture/page_capture_api.h"
+#include "chrome/browser/extensions/api/sessions/sessions_api.h"
 #include "chrome/browser/extensions/api/tab_capture/tab_capture_registry.h"
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
@@ -51,6 +52,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/aerie_tab_model/tab_model.h"
+#include "components/aerie_workspaces/extension_policy.h"
 #include "components/aerie_workspaces/workspace_partition.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/devtools_agent_host.h"
@@ -176,7 +178,7 @@ constexpr char kManifest[] = R"({
   "version": "1",
   "manifest_version": 3,
   "permissions": ["webRequest", "scripting", "debugger", "activeTab", "tabs",
-                  "webNavigation", "pageCapture", "tabCapture"],
+                  "webNavigation", "pageCapture", "tabCapture", "sessions"],
   "host_permissions": ["<all_urls>"],
   "background": {"service_worker": "background.js"},
   "content_scripts": [{
@@ -199,6 +201,17 @@ class AerieWorkspaceExtensionsBrowserTest
 
   void SetUpOnMainThread() override {
     extensions::ExtensionBrowserTest::SetUpOnMainThread();
+    // Before this test asks the Tab Model service for anything: does the
+    // policy know the home Workspace of the fresh profile already? The browser
+    // makes every service factory at startup, before it makes a profile
+    // (EnsureBrowserContextKeyedServiceFactoriesBuilt), and the Tab Model's
+    // factory registers the provider when it is made. A missing extension has
+    // the facts of a new install, which the home Workspace allows.
+    home_known_at_startup_ =
+        extensions::aerie_workspaces_access::ExtensionMayRunInWorkspace(
+            static_cast<const extensions::Extension*>(nullptr), profile(),
+            aerie_workspaces::WorkspaceScope::InWorkspace(
+                aerie_tab_model::kDefaultWorkspaceId));
     embedded_test_server()->ServeFilesFromSourceDirectory("content/test/data");
     ASSERT_TRUE(site_dir_.CreateUniqueTempDir());
     ASSERT_TRUE(base::WriteFile(site_dir_.GetPath().AppendASCII("aerie-sw.js"),
@@ -241,6 +254,39 @@ class AerieWorkspaceExtensionsBrowserTest
       }
     }
     return count;
+  }
+
+  // The tabs that sessions.getRecentlyClosed shows the extension: the "tab" of
+  // each session, whatever of it the extension is allowed to see.
+  std::vector<base::DictValue> RecentlyClosedTabs() {
+    auto result = CallApi(
+        base::MakeRefCounted<extensions::SessionsGetRecentlyClosedFunction>(),
+        "[]");
+    EXPECT_TRUE(result.has_value());
+    std::vector<base::DictValue> tabs;
+    if (result.has_value() && !result->empty() && (*result)[0].is_list()) {
+      for (const base::Value& session : (*result)[0].GetList()) {
+        const base::DictValue* tab = session.GetDict().FindDict("tab");
+        if (tab) {
+          tabs.push_back(tab->Clone());
+        }
+      }
+    }
+    return tabs;
+  }
+
+  // Whether a tab of `tabs` shows the page `marker` in its URL or its title.
+  bool AnyTabShows(const std::vector<base::DictValue>& tabs,
+                   const std::string& marker) {
+    for (const base::DictValue& tab : tabs) {
+      for (const char* key : {"url", "title"}) {
+        const std::string* value = tab.FindString(key);
+        if (value && value->find("tab=" + marker) != std::string::npos) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   // The id of the home Workspace: the Tab Model's own.
@@ -572,6 +618,7 @@ class AerieWorkspaceExtensionsBrowserTest
   extensions::TestExtensionDir dir_;
   base::ScopedTempDir site_dir_;
   bool service_worker_ready_ = false;
+  bool home_known_at_startup_ = false;
   extensions::ExtensionId extension_id_;
   raw_ptr<TabModelService, DanglingUntriaged> service_ = nullptr;
   raw_ptr<BrowserWindowInterface, DanglingUntriaged> plain_window_ = nullptr;
@@ -993,6 +1040,60 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
   }));
   EXPECT_EQ(1, FilterReports("refused"));
   EXPECT_EQ(0, FilterReports("accepted"));
+}
+
+// Security: sessions.getRecentlyClosed builds its tabs from the tab restore
+// entries, not from a WebContents. A tab that was closed in another Workspace
+// shows an extension that is not allowed no URL, title or icon; the Workspace
+// comes from the extra data of the entry. A tab closed in the home Workspace is
+// shown as it was, and the closed Workspace tab is shown once allowed.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       SessionsHidesAClosedTabOfAnotherWorkspace) {
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  content::WebContents* other = OpenIn("ws-b", "closedother");
+  content::WebContents* home = OpenIn(HomeId(), "closedhome");
+  ASSERT_TRUE(other);
+  ASSERT_TRUE(home);
+  TabStripModel* strip = browser()->tab_strip_model();
+  for (content::WebContents* tab : {other, home}) {
+    const int index = strip->GetIndexOfWebContents(tab);
+    ASSERT_NE(TabStripModel::kNoTab, index);
+    strip->CloseWebContentsAt(index,
+                              TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  }
+
+  // Both are in the list: only the one of the home Workspace is readable.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return RecentlyClosedTabs().size() >= 2; }));
+  std::vector<base::DictValue> closed = RecentlyClosedTabs();
+  EXPECT_TRUE(AnyTabShows(closed, "closedhome"));
+  EXPECT_FALSE(AnyTabShows(closed, "closedother"));
+  int hidden = 0;
+  for (const base::DictValue& tab : closed) {
+    hidden += (!tab.Find("url") && !tab.Find("title") &&
+               !tab.Find("favIconUrl"))
+                  ? 1
+                  : 0;
+  }
+  EXPECT_GE(hidden, 1);
+
+  ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(true));
+  EXPECT_TRUE(AnyTabShows(RecentlyClosedTabs(), "closedother"));
+}
+
+// The policy knows the home Workspace from the start: a fresh profile's first
+// tab in the home Workspace runs the extension, with no setting.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       AFreshProfilesHomeTabRunsTheExtension) {
+  EXPECT_TRUE(home_known_at_startup_);
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  content::WebContents* home = OpenIn(HomeId(), "firsthome");
+  ASSERT_TRUE(home);
+  EXPECT_EQ(aerie_tab_model::kDefaultWorkspaceId, HomeId());
+  EXPECT_TRUE(extensions::aerie_workspaces_access::ExtensionMayRunInWorkspace(
+      TestExtension(), profile(),
+      aerie_workspaces::WorkspaceScope::InWorkspace(HomeId())));
+  EXPECT_TRUE(LoadAndObserve(home, "firsthome2", true).content_script);
 }
 
 }  // namespace aerie_tab_model

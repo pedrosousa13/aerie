@@ -9,8 +9,9 @@ chrome.debugger refuses to attach to a Workspace tab, to a target of it (a frame
 target in getTargets; tabs.captureVisibleTab refuses when the visible tab is in a Workspace; and an activeTab
 grant is not given for a Workspace tab, so a click on the extension does not give it the page. A target whose
 Workspace cannot be found out is unknown, which denies. A tab with no Workspace is not affected, nor is a
-component extension. The URL and title of a Workspace tab are still visible through tabs, webNavigation and
-history; that is a separate follow-up.
+component extension. The URL and title of a Workspace tab are hidden from such an extension by
+patches/workspaces/0014, and pageCapture and tabCapture are refused by 0015. Only chrome.history is left, one set
+for the whole profile until Workspaces get their own history (#345).
 
 --- a/chrome/browser/extensions/api/debugger/debugger_api.cc
 +++ b/chrome/browser/extensions/api/debugger/debugger_api.cc

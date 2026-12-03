@@ -20,6 +20,11 @@ namespace {
 constexpr char kHome[] = "personal";
 
 const ExtensionWorkspaceFacts kNewInstall = {.home_workspace_id = kHome};
+// An extension id that is not in the registry (not installed, or not enabled)
+// has no setting and is not a component, so it has the facts of a new install:
+// that is what FactsFor of aerie_workspace_extensions.cc builds for a null
+// extension.
+const ExtensionWorkspaceFacts kNotInRegistry = {.home_workspace_id = kHome};
 const ExtensionWorkspaceFacts kAllowed = {.allowed_in_all_workspaces = true,
                                           .home_workspace_id = kHome};
 const ExtensionWorkspaceFacts kComponent = {.is_component = true,
@@ -36,9 +41,18 @@ WorkspaceScope In(const std::string& id) {
   return WorkspaceScope::InWorkspace(id);
 }
 
-// The policy table. One row per (extension, scope) pair. To change the default
-// policy (for example to grandfather an extension), change
-// ExtensionMayRunInWorkspace and this table together.
+// The policy table. One row per (extension, scope) pair. The rule, in plain
+// words:
+//   - A component extension runs everywhere.
+//   - Any other extension runs in a tab with no Workspace and in the home
+//     Workspace, with no setting.
+//   - In any other Workspace it runs only when the user allowed it in all
+//     Workspaces.
+//   - An unknown scope, an invalid Workspace id and a missing Tab Model (so no
+//     home Workspace) never allow anything but a component extension or a tab
+//     with no Workspace.
+// To change the default policy (for example to grandfather an extension),
+// change ExtensionMayRunInWorkspace and this table together.
 struct PolicyRow {
   const char* name;
   ExtensionWorkspaceFacts extension;
@@ -64,6 +78,13 @@ const PolicyRow kPolicyRows[] = {
     {"new install, unknown", kNewInstall, kUnknown, false},
     {"allowed, unknown", kAllowed, kUnknown, false},
     {"component, unknown", kComponent, kUnknown, true},
+    // An extension that is not in the registry has no setting: denied in any
+    // Workspace but the home one, like a new install, and unknown denies.
+    {"not in the registry, other Workspace", kNotInRegistry, In("work"), false},
+    {"not in the registry, third Workspace", kNotInRegistry, In("ws-b"), false},
+    {"not in the registry, home", kNotInRegistry, In(kHome), true},
+    {"not in the registry, no Workspace", kNotInRegistry, kNone, true},
+    {"not in the registry, unknown", kNotInRegistry, kUnknown, false},
     // Fail closed: with no Tab Model no Workspace is home.
     {"no Tab Model, home id", kNoTabModel, In(kHome), false},
     {"no Tab Model, other Workspace", kNoTabModel, In("work"), false},

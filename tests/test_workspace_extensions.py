@@ -255,6 +255,54 @@ class WhereThePolicyAppliesTest(unittest.TestCase):
         test = (OVERLAY / "chrome/browser/aerie_tab_model/workspace_extensions_browsertest.cc").read_text(encoding="utf-8")
         self.assertIn("TabsOnUpdatedTakesNoListenerFilter", test)
 
+    def test_sessions_hides_a_closed_tab_by_the_workspace_of_its_restore_entry(self):
+        sessions = added_lines_of(TABS_PATCH, "chrome/browser/extensions/api/sessions/sessions_api.cc")
+        self.assertIn("ExtensionMayRunInWorkspace(", sessions)
+        # getRecentlyClosed: the Workspace comes from the entry's extra data
+        self.assertIn("WorkspaceOfClosedTab(tab.extra_data)", sessions)
+        # getDevices: a tab of another device has no Workspace to say, so it is unknown and hidden
+        self.assertIn("WorkspaceScope::Unknown()", sessions)
+        self.assertIn("kScrubTabFully", sessions)
+        # a closed tab with no saved Workspace is unknown, not "no Workspace"
+        helper = HELPER.read_text(encoding="utf-8")
+        body = re.search(r"WorkspaceOfClosedTab\(.*?\n\}", helper, re.S).group(0)
+        self.assertIn("WorkspaceScope::Unknown()", body)
+        self.assertIn("WorkspaceScope::InWorkspace(it->second)", body)
+        self.assertNotIn("NoWorkspace", body)
+
+    def test_the_closed_tab_key_is_the_one_the_session_hook_saves(self):
+        hook = (OVERLAY / "chrome/browser/aerie_tab_model/session_record_id_hook.h").read_text(encoding="utf-8")
+        saved = re.search(r'kSessionWorkspaceIdKey\[\] = "([^"]+)"', hook).group(1)
+        helper = HELPER.read_text(encoding="utf-8")
+        read = re.search(r'kClosedTabWorkspaceKey\[\] = "([^"]+)"', helper).group(1)
+        self.assertEqual(saved, read)
+
+    def test_the_navigation_callback_is_set_in_one_place(self):
+        nav = added_lines_of(TABS_PATCH, "chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.cc")
+        self.assertEqual(nav.count("will_dispatch_callback ="), 1)
+        self.assertIn("parameters are the ones that Event::WillDispatchCallback has", nav.replace("\n// ", " "))
+
+    def test_the_home_provider_is_registered_when_the_factory_is_made_and_the_factory_is_made_at_startup(self):
+        factory = (OVERLAY / "chrome/browser/aerie_tab_model/tab_model_service_factory.cc").read_text(encoding="utf-8")
+        ctor = re.search(r"TabModelServiceFactory::TabModelServiceFactory\(\).*?\n\}", factory, re.S).group(0)
+        self.assertIn("SetHomeWorkspaceProvider(", ctor)
+        # chrome_browser_main_extra_parts_profiles.cc makes every factory in
+        # EnsureBrowserContextKeyedServiceFactoriesBuilt, which startup_data.cc and
+        # ChromeBrowserMainExtraPartsProfiles call before any profile exists
+        series = (PATCHES.parent / "sidebar/0011-create-tab-model-service.patch").read_text(encoding="utf-8")
+        self.assertIn("+  aerie_tab_model::TabModelServiceFactory::GetInstance();", series)
+        test = (OVERLAY / "chrome/browser/aerie_tab_model/workspace_extensions_browsertest.cc").read_text(encoding="utf-8")
+        self.assertIn("home_known_at_startup_", test)
+
+    def test_the_patch_headers_and_the_adr_say_what_is_gated_now(self):
+        header = SURFACES_PATCH.read_text(encoding="utf-8").split("--- a/")[0]
+        self.assertNotIn("separate follow-up", header)
+        self.assertIn("chrome.history", header)
+        self.assertIn("#345", header)
+        adr = next((REPO / "docs/adr").glob("0006-*.md")).read_text(encoding="utf-8")
+        self.assertEqual(adr.count("Amended 2026-12-03 (#347)"), 2)
+        self.assertIn("TabModel::workspace().id", adr)
+
     def test_page_capture_and_tab_capture_ask_the_same_policy(self):
         page = added_lines_of(CAPTURE_PATCH, "chrome/browser/extensions/api/page_capture/page_capture_api.cc")
         self.assertIn("ExtensionMayRunInWorkspace(", page)

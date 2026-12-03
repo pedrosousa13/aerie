@@ -1,5 +1,5 @@
 Aerie-Purpose: Hide the URL, title, icon and navigation events of a Workspace tab from an extension that the user did not allow in all Workspaces.
-Aerie-Upstream-Area: chrome/browser/extensions (extension_tab_util.cc), chrome/browser/extensions/api/web_navigation (web_navigation_api_helpers.cc)
+Aerie-Upstream-Area: chrome/browser/extensions (extension_tab_util.cc), chrome/browser/extensions/api/sessions, chrome/browser/extensions/api/web_navigation (web_navigation_api_helpers.cc)
 Aerie-Kind: hook
 
 Issue #347 (ADR 0006 decision D3, threat model M-D1). Content scripts, requests, the debugger, screenshots and
@@ -10,7 +10,10 @@ every Tab object, tabs.query filter on url or title, and tabs.onCreated and tabs
 patches), so url, pendingUrl, title and favIconUrl are left out and the url and title filters of tabs.query do not
 match. An extension's own pages stay visible to it. Every webNavigation event is given a will-dispatch callback
 that drops it for such an extension; onCreatedNavigationTarget is dropped when either its source tab or its target
-tab is in such a Workspace. chrome.tabs.onUpdated takes no listener filter in this Chromium (tabs.json has none; a browser test pins that),
+tab is in such a Workspace. chrome.sessions (getRecentlyClosed, getDevices) builds Tab objects from the session data of a closed tab; it
+hides url, title and favIconUrl of one whose Workspace the extension may not run in. The Workspace of a closed tab
+is only in the extra data of its tab restore entry (patches/workspaces/0006); a tab with none, and every tab of
+another device, is an unknown Workspace and is hidden. chrome.tabs.onUpdated takes no listener filter in this Chromium (tabs.json has none; a browser test pins that),
 so there is no filter match to hide. chrome.history is not changed: it is one set for the whole profile until
 Workspaces get their own history (#345).
 
@@ -50,6 +53,85 @@ Workspaces get their own history (#345).
    return behavior;
  }
  
+--- a/chrome/browser/extensions/api/sessions/sessions_api.cc
++++ b/chrome/browser/extensions/api/sessions/sessions_api.cc
+@@ -47,6 +47,7 @@
+ #include "components/url_formatter/url_formatter.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/web_contents.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/extension_function_dispatcher.h"
+ #include "extensions/browser/extension_function_registry.h"
+ #include "extensions/browser/extension_system.h"
+@@ -129,6 +130,20 @@
+ }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
++// Aerie (issue #347, ADR 0006 decision D3): whether a closed tab in `scope` is
++// hidden from `extension`, the way a Workspace tab is on the tabs API. The session data of a closed tab says its Workspace only through the
++// extra data of its tab restore entry; a scope that could not be told is
++// Unknown, which hides it. A WebUI page, which has no extension, is not
++// affected.
++bool HiddenFromExtension(const Extension* extension,
++                         mojom::ContextType context,
++                         content::BrowserContext* browser_context,
++                         const aerie_workspaces::WorkspaceScope& scope) {
++  return extension && context != mojom::ContextType::kWebUi &&
++         !aerie_workspaces_access::ExtensionMayRunInWorkspace(
++             extension, browser_context, scope);
++}
++
+ // Creates an extensions tab API object. Takes primitive types as parameters
+ // so it can be used both with TabRestoreService (on Win/Mac/Linux) and
+ // TabModel (on Android).
+@@ -140,7 +155,8 @@
+                                     bool pinned,
+                                     bool active,
+                                     const Extension* extension,
+-                                    mojom::ContextType context) {
++                                    mojom::ContextType context,
++                                    bool hidden = false) {
+   api::tabs::Tab tab_struct;
+ 
+   const GURL& url = virtual_url;
+@@ -160,6 +176,10 @@
+ 
+   ExtensionTabUtil::ScrubTabBehavior scrub_tab_behavior =
+       ExtensionTabUtil::GetScrubTabBehavior(extension, context, url);
++  if (hidden) {
++    scrub_tab_behavior.committed_info = ExtensionTabUtil::kScrubTabFully;
++    scrub_tab_behavior.pending_info = ExtensionTabUtil::kScrubTabFully;
++  }
+   ExtensionTabUtil::ScrubTabForExtension(extension, nullptr, &tab_struct,
+                                          scrub_tab_behavior);
+   return tab_struct;
+@@ -289,7 +309,10 @@
+   return CreateTabModelHelper(
+       navigation.virtual_url(), navigation.title(), navigation.favicon_url(),
+       base::NumberToString(tab.id.id()), tab.tabstrip_index, tab.pinned, active,
+-      extension(), source_context_type());
++      extension(), source_context_type(),
++      HiddenFromExtension(
++          extension(), source_context_type(), browser_context(),
++          aerie_workspaces_access::WorkspaceOfClosedTab(tab.extra_data)));
+ }
+ 
+ api::windows::Window SessionsGetRecentlyClosedFunction::CreateWindowModel(
+@@ -506,7 +529,13 @@
+   return CreateTabModelHelper(navigation.virtual_url(), navigation.title(),
+                               navigation.favicon_url(), session_id, tab_index,
+                               tab.pinned, active, extension(),
+-                              source_context_type());
++                              source_context_type(),
++                              // A tab of another device has no Workspace of
++                              // ours to say: it is Unknown, so hidden.
++                              HiddenFromExtension(
++                                  extension(), source_context_type(),
++                                  browser_context(),
++                                  aerie_workspaces::WorkspaceScope::Unknown()));
+ }
+ 
+ std::optional<api::windows::Window>
 --- a/chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.cc
 +++ b/chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.cc
 @@ -7,7 +7,9 @@
@@ -70,7 +152,7 @@ Workspaces get their own history (#345).
  #include "extensions/browser/event_router.h"
  #include "extensions/browser/extension_api_frame_id_map.h"
  #include "extensions/common/mojom/event_dispatcher.mojom.h"
-@@ -39,10 +42,57 @@
+@@ -39,10 +42,63 @@
  
  namespace {
  
@@ -78,6 +160,9 @@ Workspaces get their own history (#345).
 +// of a tab in `scopes`. Only an extension that may run in every one of those
 +// Workspaces does; the URLs and the frames of a navigation are what a Workspace
 +// hides. A listener that is not an extension (a WebUI page) is not affected.
++// Only `scopes`, `browser_context` and `extension` are used: the other
++// parameters are the ones that Event::WillDispatchCallback has, and it is bound
++// as it is.
 +bool WillDispatchToAllowedExtension(
 +    const std::vector<aerie_workspaces::WorkspaceScope>& scopes,
 +    content::BrowserContext* browser_context,
@@ -101,7 +186,10 @@ Workspaces get their own history (#345).
 +
 +// Hides the event from the extensions that may not see the tab `web_contents`
 +// or, for an event that names a second tab, the tab of `other_scope`. The
-+// scopes are read now, so the event does not hold on to a tab.
++// scopes are read now, so the event does not hold on to a tab. This is the one
++// place that sets the callback; an event is hidden by DispatchEvent, or, for
++// onBeforeNavigate, which the tab observer keeps until the tab is ready and
++// then broadcasts itself, when it is created.
 +void HideFromBlockedExtensions(
 +    Event& event,
 +    content::WebContents* web_contents,
@@ -131,7 +219,7 @@ Workspaces get their own history (#345).
    Profile* profile = Profile::FromBrowserContext(browser_context);
    EventRouter* event_router = EventRouter::Get(profile);
    if (profile && event_router) {
-@@ -94,6 +144,7 @@
+@@ -94,6 +150,7 @@
    mojom::EventFilteringInfoPtr info = mojom::EventFilteringInfo::New();
    info->url = navigation_handle->GetURL();
    event->filter_info = std::move(info);
@@ -139,7 +227,7 @@ Workspaces get their own history (#345).
  
    return event;
  }
-@@ -171,7 +222,7 @@
+@@ -171,7 +228,7 @@
        navigation_handle->GetWebContents()->GetBrowserContext();
    auto event = std::make_unique<Event>(histogram_value, event_name,
                                         std::move(args), browser_context);
@@ -148,7 +236,7 @@ Workspaces get their own history (#345).
  }
  
  // Constructs and dispatches an onDOMContentLoaded event.
-@@ -205,7 +256,7 @@
+@@ -205,7 +262,7 @@
        std::make_unique<Event>(events::WEB_NAVIGATION_ON_DOM_CONTENT_LOADED,
                                web_navigation::OnDOMContentLoaded::kEventName,
                                std::move(event_args), browser_context);
@@ -157,7 +245,7 @@ Workspaces get their own history (#345).
  }
  
  // Constructs and dispatches an onCompleted event.
-@@ -238,7 +289,7 @@
+@@ -238,7 +295,7 @@
    auto event = std::make_unique<Event>(events::WEB_NAVIGATION_ON_COMPLETED,
                                         web_navigation::OnCompleted::kEventName,
                                         std::move(event_args), browser_context);
@@ -166,7 +254,7 @@ Workspaces get their own history (#345).
  }
  
  // Constructs and dispatches an onCreatedNavigationTarget event.
-@@ -272,7 +323,17 @@
+@@ -272,7 +329,17 @@
        events::WEB_NAVIGATION_ON_CREATED_NAVIGATION_TARGET,
        web_navigation::OnCreatedNavigationTarget::kEventName,
        std::move(event_args), browser_context);
@@ -185,7 +273,7 @@ Workspaces get their own history (#345).
  
    // If the target WebContents already received the onBeforeNavigate event,
    // send it immediately after the onCreatedNavigationTarget above.
-@@ -314,7 +375,7 @@
+@@ -314,7 +381,7 @@
        events::WEB_NAVIGATION_ON_ERROR_OCCURRED,
        web_navigation::OnErrorOccurred::kEventName, std::move(event_args),
        web_contents->GetBrowserContext());
@@ -194,7 +282,7 @@ Workspaces get their own history (#345).
  }
  
  void DispatchOnErrorOccurred(content::NavigationHandle* navigation_handle) {
-@@ -350,7 +411,8 @@
+@@ -350,7 +417,8 @@
        std::make_unique<Event>(events::WEB_NAVIGATION_ON_ERROR_OCCURRED,
                                web_navigation::OnErrorOccurred::kEventName,
                                std::move(event_args), browser_context);
@@ -204,7 +292,7 @@ Workspaces get their own history (#345).
  }
  
  // Constructs and dispatches an onTabReplaced event.
-@@ -369,7 +431,7 @@
+@@ -369,7 +437,7 @@
        std::make_unique<Event>(events::WEB_NAVIGATION_ON_TAB_REPLACED,
                                web_navigation::OnTabReplaced::kEventName,
                                std::move(event_args), browser_context);
