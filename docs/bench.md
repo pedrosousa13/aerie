@@ -967,7 +967,7 @@ Since issue #343 the test page `chrome://workspace-test` exists in test builds, 
 `dom_storage`, `noopener`, `renderer_process`, `tab_move` and `external_link` are no longer in `EXPECTED_TO_FAIL`.
 So are `cache_storage`, `http_cache`, `code_cache`, `service_workers`, `hsts`, `sockets`, `http_auth` and
 `fingerprint`: the first run of the real browser showed they pass with the partition alone, and an xpass fails the run.
-`permissions` left the set with issue #344: the grants are kept under a Workspace key (patch `workspaces/0010`), and
+`permissions` left the set with issue #344: the grants are kept under a Workspace key (patch `workspaces/0017`), and
 `setPermission` writes under the key of the Workspace it is given.
 The page cannot yet read the host cache or the client certificate choice of a partition, so `dnsCache`,
 `setClientCertChoice` and `clientCertChoice` reject with "not available yet" and `dns` and `client_cert` stay

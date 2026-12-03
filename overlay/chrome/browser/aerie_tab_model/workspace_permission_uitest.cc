@@ -3,8 +3,8 @@
 // the terms of the GPL-3.0 license that can be found in the LICENSE file.
 
 // Interactive UI test of the real permission prompt in a Workspace (issue #344,
-// ADR 0006 gap G2). It is not an aerie_browser_tests test: the browser tests run
-// with --ozone-platform=headless, and PermissionRequestManager::AddRequest
+// ADR 0006 gap G2). It is not an aerie_browser_tests test: the browser tests
+// run with --ozone-platform=headless, and PermissionRequestManager::AddRequest
 // (components/permissions/permission_request_manager.cc) denies every request
 // at once when display::Screen::IsHeadless() is true, before the auto response
 // for tests is read. Run with
@@ -106,7 +106,7 @@ class AerieWorkspacePermissionUiTest : public InProcessBrowserTest {
 };
 
 IN_PROC_BROWSER_TEST_F(AerieWorkspacePermissionUiTest,
-                       APromptAnsweredInOneWorkspaceIsAPromptInTheOtherBothWays) {
+                       APromptAnsweredInOneWorkspaceIsAPromptInTheOther) {
   const std::pair<std::string, std::string> directions[] = {
       {"ws-a", "ws-b"}, {"ws-b", "ws-a"}};
   int round = 0;

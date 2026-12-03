@@ -8,7 +8,7 @@ undelegated permissions (for example notifications) when the process partition i
 home partition. In a Workspace partition every such request would be blocked silently, so the request could never
 be asked for. A Workspace partition now counts as a home for the origin. Brave patches the same function
 (chromium_src/components/permissions/permission_util.cc). This patch does not split the grants by Workspace:
-patch 0010 does.
+patch 0017 does.
 
 --- a/components/permissions/permission_util.cc
 +++ b/components/permissions/permission_util.cc

@@ -728,7 +728,8 @@ TEST_F(TabModelTest, PreviousSectionSurvivesTheRoundTripAndAnOldFileWithoutItLoa
   EXPECT_EQ(ParseState(bad).status, LoadStatus::kCorrupt);
 }
 
-TEST_F(TabModelTest, RemoveWorkspaceRemovesItsTabsFoldersAndArchivedRecordsOnly) {
+TEST_F(TabModelTest,
+       RemoveWorkspaceRemovesItsTabsFoldersAndArchivedRecordsOnly) {
   auto add_tab = [&](const std::string& workspace, bool archived) {
     TabRecord tab;
     tab.section = Section::kToday;

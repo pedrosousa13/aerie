@@ -114,7 +114,8 @@ TEST(WorkspaceEraserRegistryTest, RunsEveryRegisteredEraser) {
         std::move(done).Run();
       }));
   bool done = false;
-  registry.EraseAll(Id("ws-a"), base::BindLambdaForTesting([&] { done = true; }));
+  registry.EraseAll(Id("ws-a"),
+                    base::BindLambdaForTesting([&] { done = true; }));
   EXPECT_THAT(calls, ElementsAre("first:ws-a", "second:ws-a"));
   EXPECT_TRUE(done);
 }
@@ -133,7 +134,8 @@ TEST(WorkspaceEraserRegistryTest, AnUnregisteredEraserIsNotRun) {
   }
   EXPECT_EQ(registry.size(), 0u);
   bool done = false;
-  registry.EraseAll(Id("ws-a"), base::BindLambdaForTesting([&] { done = true; }));
+  registry.EraseAll(Id("ws-a"),
+                    base::BindLambdaForTesting([&] { done = true; }));
   EXPECT_EQ(runs, 0);
   EXPECT_TRUE(done);
 }
