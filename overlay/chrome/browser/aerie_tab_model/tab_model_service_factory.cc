@@ -6,8 +6,21 @@
 
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 #include "chrome/browser/profiles/profile.h"
+#include "extensions/browser/aerie_workspace_extensions.h"
 
 namespace aerie_tab_model {
+
+namespace {
+
+// The home Workspace for the extensions policy (issue #347): the Tab Model's
+// one Workspace, by id. Empty when the profile has no Tab Model.
+std::string HomeWorkspaceOf(content::BrowserContext* context) {
+  TabModelService* service = TabModelServiceFactory::GetForProfile(
+      Profile::FromBrowserContext(context));
+  return service ? service->model()->workspace().id : std::string();
+}
+
+}  // namespace
 
 // static
 TabModelService* TabModelServiceFactory::GetForProfile(Profile* profile) {
@@ -32,7 +45,10 @@ TabModelServiceFactory::TabModelServiceFactory()
           // path. Guest and system profiles default to kNone and get none.
           ProfileSelections::Builder()
               .WithRegular(ProfileSelection::kOwnInstance)
-              .Build()) {}
+              .Build()) {
+  extensions::aerie_workspaces_access::SetHomeWorkspaceProvider(
+      &HomeWorkspaceOf);
+}
 
 TabModelServiceFactory::~TabModelServiceFactory() = default;
 

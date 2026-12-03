@@ -1,0 +1,116 @@
+Aerie-Purpose: Do not load an extension into the renderer processes of a Workspace unless the user allowed it in all Workspaces, so none of its content scripts runs in a Workspace tab.
+Aerie-Upstream-Area: extensions/browser (renderer_startup_helper.cc, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #347 (ADR 0006 decision D3, threat model M-D1). A renderer process serves one storage partition, so a
+process of a Workspace partition is a Workspace process. RendererStartupHelper tells a renderer which extensions
+exist (LoadExtensions, ActivateExtension). Content scripts, and the injection that tabs.executeScript and
+scripting.executeScript ask for, work only for an extension the renderer knows, and permission updates for an
+unknown extension are ignored. So the helper now skips an extension for a process when
+extensions::aerie_workspaces_access::ExtensionMayRunInProcess (overlay, extensions/browser/
+aerie_workspace_extensions.h) says no. That fails closed. A component extension and every extension the user
+allowed are loaded as before; a process of the default partition is not affected. A change of the setting
+reloads the extension (patches/workspaces/0011), which sends the new answer to every process.
+
+--- a/extensions/browser/BUILD.gn
++++ b/extensions/browser/BUILD.gn
+@@ -99,6 +99,8 @@
+     "active_install_data.h",
+     "activity.cc",
+     "activity.h",
++    "aerie_workspace_extensions.cc",
++    "aerie_workspace_extensions.h",
+     "allowlist_state.h",
+ 
+     # TODO(crbug.com/40593486): Anything under api/ should be moved out of
+@@ -618,6 +620,7 @@
+     "//base:i18n",
+     "//build:android_buildflags",
+     "//build:chromeos_buildflags",
++    "//components/aerie_workspaces:extension_policy",
+     "//components/back_forward_cache",
+     "//components/content_settings/core/browser",
+     "//components/content_settings/core/common",
+--- a/extensions/browser/renderer_startup_helper.cc
++++ b/extensions/browser/renderer_startup_helper.cc
+@@ -25,6 +25,7 @@
+ #include "components/keyed_service/content/browser_context_dependency_manager.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/render_process_host.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/bad_message.h"
+ #include "extensions/browser/extension_function_dispatcher.h"
+ #include "extensions/browser/extension_mojo_binder_registry.h"
+@@ -226,6 +227,19 @@
+   return {map.begin(), map.end()};
+ }
+ 
++// Aerie (issue #347): the renderer processes that know `extension`. One more
++// than the browser context: a process of a Workspace's storage partition knows
++// an extension only when the user allowed it in all Workspaces, so none of its
++// content scripts runs there and it cannot be asked to inject a script. A
++// process that does not know an extension also ignores later permission updates
++// for it, so this fails closed.
++bool IsExtensionVisibleToProcess(const Extension& extension,
++                                 content::RenderProcessHost* process) {
++  return util::IsExtensionVisibleToContext(extension,
++                                           process->GetBrowserContext()) &&
++         aerie_workspaces_access::ExtensionMayRunInProcess(extension, process);
++}
++
+ }  // namespace
+ 
+ RendererStartupHelper::RendererStartupHelper(BrowserContext* browser_context)
+@@ -398,7 +412,7 @@
+     DCHECK(extension_process_map_.contains(ext->id()));
+     DCHECK(!extension_process_map_[ext->id()].contains(process));
+ 
+-    if (!util::IsExtensionVisibleToContext(*ext, renderer_context)) {
++    if (!IsExtensionVisibleToProcess(*ext, process)) {
+       continue;
+     }
+ 
+@@ -458,9 +472,9 @@
+     return;
+   }
+ 
+-  if (!util::IsExtensionVisibleToContext(extension,
+-                                         process->GetBrowserContext()))
++  if (!IsExtensionVisibleToProcess(extension, process)) {
+     return;
++  }
+ 
+   // Populate NetworkContext's OriginAccessList for this extension.
+   //
+@@ -505,9 +519,9 @@
+ 
+   for (auto& process_entry : process_mojo_map_) {
+     content::RenderProcessHost* process = process_entry.first;
+-    if (!util::IsExtensionVisibleToContext(extension,
+-                                           process->GetBrowserContext()))
++    if (!IsExtensionVisibleToProcess(extension, process)) {
+       continue;
++    }
+ 
+     // We don't need to include tab permissions here, since the extension
+     // was just loaded.
+@@ -581,8 +595,7 @@
+       continue;
+     }
+ 
+-    if (!util::IsExtensionVisibleToContext(extension,
+-                                           process->GetBrowserContext())) {
++    if (!IsExtensionVisibleToProcess(extension, process)) {
+       continue;
+     }
+ 
+@@ -602,8 +615,7 @@
+       continue;
+     }
+ 
+-    if (!util::IsExtensionVisibleToContext(extension,
+-                                           process->GetBrowserContext())) {
++    if (!IsExtensionVisibleToProcess(extension, process)) {
+       continue;
+     }
+ 

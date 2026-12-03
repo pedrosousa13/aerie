@@ -94,7 +94,7 @@ class GrantSplitTest(unittest.TestCase):
         return (PATCHES / "workspaces" / name).read_text()
 
     def test_the_read_and_the_write_fold_the_same_key(self):
-        patch = self.patch("0010-split-permission-grants-by-workspace.patch")
+        patch = self.patch("0017-split-permission-grants-by-workspace.patch")
         self.assertIn("+      ->GetPermissionSetting(workspace_key.Fold(requesting_origin),", patch)
         self.assertIn("+          workspace_key.Fold(request_data.requesting_origin),", patch)
         self.assertIn("+      ->GetContentSetting(workspace_key.Fold(requesting_origin),", patch)
@@ -102,32 +102,32 @@ class GrantSplitTest(unittest.TestCase):
         self.assertIn("+  if (!aerie_frame) {\n+    return;", patch)
 
     def test_the_notifications_patch_is_the_prototype_one(self):
-        patch = self.patch("0009-allow-permission-requests-in-a-workspace-partition.patch")
+        patch = self.patch("0016-allow-permission-requests-in-a-workspace-partition.patch")
         self.assertIn("kAerieWorkspacePartitionDomain", patch)
         self.assertIn("IsPermissionBlockedInPartition", patch)
 
     def test_clear_browsing_data_visits_the_workspace_partitions(self):
-        patch = self.patch("0011-clear-browsing-data-in-every-workspace-partition.patch")
+        patch = self.patch("0018-clear-browsing-data-in-every-workspace-partition.patch")
         self.assertIn("UsedWorkspacePartitions(profile_)", patch)
         self.assertIn("SetStoragePartitionConfig(partition)", patch)
         self.assertIn("!filter_builder->GetStoragePartitionConfig().has_value()", patch)
 
     def test_the_new_patches_are_in_the_series(self):
         series = (PATCHES / "series").read_text()
-        for name in ("0009-allow-permission-requests-in-a-workspace-partition.patch",
-                     "0010-split-permission-grants-by-workspace.patch",
-                     "0011-clear-browsing-data-in-every-workspace-partition.patch"):
+        for name in ("0016-allow-permission-requests-in-a-workspace-partition.patch",
+                     "0017-split-permission-grants-by-workspace.patch",
+                     "0018-clear-browsing-data-in-every-workspace-partition.patch"):
             self.assertIn(f"workspaces/{name}\n", series)
 
     def test_a_worker_reads_the_grants_of_the_workspace_of_its_partition(self):
-        patch = self.patch("0010-split-permission-grants-by-workspace.patch")
+        patch = self.patch("0017-split-permission-grants-by-workspace.patch")
         self.assertIn("WorkspacePermissionKey::ForProcess(rph)", patch)
         self.assertIn("worker_key.Fold(", patch)
         # The old answer, "a worker of a Workspace always asks", is gone.
         self.assertNotIn("a worker of a Workspace never reads it, and asks", patch)
 
     def test_clear_browsing_data_also_removes_orphan_partition_directories(self):
-        patch = self.patch("0011-clear-browsing-data-in-every-workspace-partition.patch")
+        patch = self.patch("0018-clear-browsing-data-in-every-workspace-partition.patch")
         self.assertIn("aerie_tab_model::RemoveOrphanWorkspaceDirectories(profile_)", patch)
         host = (TAB_MODEL / "workspace_erase_host.cc").read_text()
         # Only a real directory with the name of a partition hash, and not a link, is deleted.

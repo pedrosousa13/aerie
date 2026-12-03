@@ -20,6 +20,8 @@ source_set("aerie_workspaces") {
     "workspace_tabs.h",
   ]
   public_deps = [
+    ":extension_policy",
+    ":partition",
     "//base",
     "//components/aerie_tab_model",
     "//content/public/browser",
@@ -28,9 +30,37 @@ source_set("aerie_workspaces") {
   ]
 }
 
+# The Workspace id rules and the partition config of a Workspace. Apart from
+# the rest so that //extensions/browser can use it without the Tab Model.
+source_set("partition") {
+  sources = [
+    "workspace_partition.cc",
+    "workspace_partition.h",
+  ]
+  public_deps = [
+    "//base",
+    "//content/public/browser",
+  ]
+}
+
+# Which extensions may run in a Workspace (issue #347, ADR 0006 decision D3).
+# Used by //extensions/browser, so it depends on nothing of the Tab Model.
+source_set("extension_policy") {
+  sources = [
+    "extension_policy.cc",
+    "extension_policy.h",
+  ]
+  public_deps = [
+    ":partition",
+    "//base",
+    "//content/public/browser",
+  ]
+}
+
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "extension_policy_unittest.cc",
     "workspace_eraser_unittest.cc",
     "workspace_id_unittest.cc",
     "workspace_partition_unittest.cc",

@@ -1,0 +1,66 @@
+Aerie-Purpose: Refuse pageCapture.saveAsMHTML and tabCapture (capture, getMediaStreamId) for a Workspace tab to an extension the user did not allow in all Workspaces.
+Aerie-Upstream-Area: chrome/browser/extensions/api (page_capture, tab_capture)
+Aerie-Kind: hook
+
+Issue #347 (ADR 0006 decision D3, threat model M-D1). Two more surfaces return the content of a page: an MHTML
+file of it (pageCapture) and a media stream of its picture and sound (tabCapture). They ask the same policy
+function as the other patches (extensions::aerie_workspaces_access::ExtensionMayRunInWorkspace) about the tab. For
+pageCapture the check is in CanCaptureCurrentPage, which both the call and the capture itself use; for tabCapture
+it is in TabCaptureRegistry::CanCaptureWebContents, which both capture and getMediaStreamId use. A tab with no
+Workspace, the home Workspace and a component extension are not affected.
+
+--- a/chrome/browser/extensions/api/page_capture/page_capture_api.cc
++++ b/chrome/browser/extensions/api/page_capture/page_capture_api.cc
+@@ -20,6 +20,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/child_process_id.h"
+ #include "content/public/common/mhtml_generation_params.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/extension_api_frame_id_map.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -155,6 +156,17 @@
+ bool PageCaptureSaveAsMHTMLFunction::CanCaptureCurrentPage(
+     WebContents& web_contents,
+     std::string* error) const {
++  // Aerie (issue #347, ADR 0006 decision D3): the MHTML file is the whole
++  // page, so an extension that the user did not allow in all Workspaces gets
++  // none of a Workspace tab. Both the call and the capture ask this function.
++  if (!aerie_workspaces_access::ExtensionMayRunInWorkspace(
++          extension(), browser_context(),
++          aerie_workspaces_access::WorkspaceOfWebContents(&web_contents))) {
++    if (error) {
++      *error = aerie_workspaces_access::kNotAllowedInWorkspaceError;
++    }
++    return false;
++  }
+   bool can_capture_page = CanCaptureFrame(web_contents.GetPrimaryMainFrame());
+   if (!can_capture_page && error) {
+     *error = kPageCaptureNotAllowed;
+--- a/chrome/browser/extensions/api/tab_capture/tab_capture_registry.cc
++++ b/chrome/browser/extensions/api/tab_capture/tab_capture_registry.cc
+@@ -20,6 +20,7 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/common/url_constants.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/event_router.h"
+ #include "extensions/browser/extension_util.h"
+ #include "extensions/buildflags/buildflags.h"
+@@ -347,6 +348,16 @@
+     content::WebContents& target_contents,
+     std::string& error,
+     bool is_navigation) {
++  // Aerie (issue #347, ADR 0006 decision D3): no capture of a Workspace tab
++  // for an extension that the user did not allow in all Workspaces. Both
++  // tabCapture.capture and tabCapture.getMediaStreamId ask this function.
++  if (!aerie_workspaces_access::ExtensionMayRunInWorkspace(
++          &extension, &browser_context,
++          aerie_workspaces_access::WorkspaceOfWebContents(&target_contents))) {
++    error = aerie_workspaces_access::kNotAllowedInWorkspaceError;
++    return false;
++  }
++
+   const url::Origin& origin =
+       target_contents.GetPrimaryMainFrame()->GetLastCommittedOrigin();
+   const GURL origin_url =
