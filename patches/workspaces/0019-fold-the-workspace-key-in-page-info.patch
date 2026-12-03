@@ -22,7 +22,7 @@ the settings is not folded, so a Workspace shows only requesters that the page i
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/browser_thread.h"
  #include "content/public/browser/permission_controller.h"
-@@ -110,6 +111,18 @@
+@@ -110,6 +111,19 @@
  
  namespace {
  
@@ -32,7 +32,8 @@ the settings is not folded, so a Workspace shows only requesters that the page i
 +// that the prompt folds, or its "Reset" and "Block" would write the plain
 +// origin and never revoke the grant of the Workspace. The default partition
 +// keeps the plain origin.
-+GURL AerieWorkspaceKey(content::WebContents* web_contents, const GURL& url) {
++GURL AerieWorkspaceKey(const base::WeakPtr<content::WebContents>& web_contents,
++                       const GURL& url) {
 +  return aerie_workspaces::WorkspacePermissionKey::ForFrame(
 +             web_contents ? web_contents->GetPrimaryMainFrame() : nullptr)
 +      .Fold(url);
