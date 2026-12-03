@@ -20,22 +20,27 @@ namespace {
 
 using ::testing::ElementsAre;
 
+WorkspaceId Id(const char* id) {
+  return *WorkspaceId::FromString(id);
+}
+
 // Records the calls in order. A step that takes a `done` closure keeps it, so a
 // test decides when that step finishes.
 class FakeHost : public WorkspaceEraser::Host {
  public:
-  void CloseTabs(const std::string& id) override {
-    log.push_back("close-tabs:" + id);
+  void CloseTabs(const WorkspaceId& id) override {
+    log.push_back("close-tabs:" + id.value());
   }
-  void DropRecords(const std::string& id) override {
-    log.push_back("drop-records:" + id);
+  void DropRecords(const WorkspaceId& id) override {
+    log.push_back("drop-records:" + id.value());
   }
-  void ErasePartition(const std::string& id, base::OnceClosure done) override {
-    log.push_back("erase-partition:" + id);
+  void ErasePartition(const WorkspaceId& id,
+                      base::OnceClosure done) override {
+    log.push_back("erase-partition:" + id.value());
     partition_done = std::move(done);
   }
-  void EraseGrants(const std::string& id, base::OnceClosure done) override {
-    log.push_back("erase-grants:" + id);
+  void EraseGrants(const WorkspaceId& id, base::OnceClosure done) override {
+    log.push_back("erase-grants:" + id.value());
     grants_done = std::move(done);
   }
 
@@ -56,7 +61,7 @@ class WorkspaceEraserTest : public testing::Test {
 
 TEST_F(WorkspaceEraserTest, ClosesTabsThenDropsRecordsThenErasesTheRest) {
   bool done = false;
-  eraser_.Erase("ws-a", base::BindLambdaForTesting([&] { done = true; }));
+  eraser_.Erase(Id("ws-a"), base::BindLambdaForTesting([&] { done = true; }));
   EXPECT_THAT(host_.log, ElementsAre("close-tabs:ws-a", "drop-records:ws-a",
                                      "erase-partition:ws-a",
                                      "erase-grants:ws-a"));
@@ -67,12 +72,12 @@ TEST_F(WorkspaceEraserTest, FinishesOnlyWhenEveryStepIsDone) {
   std::vector<std::string> registered_calls;
   base::OnceClosure registered_done;
   auto subscription = registry_.Register(base::BindLambdaForTesting(
-      [&](const std::string& id, base::OnceClosure done) {
-        registered_calls.push_back(id);
+      [&](const WorkspaceId& id, base::OnceClosure done) {
+        registered_calls.push_back(id.value());
         registered_done = std::move(done);
       }));
   bool done = false;
-  eraser_.Erase("ws-a", base::BindLambdaForTesting([&] { done = true; }));
+  eraser_.Erase(Id("ws-a"), base::BindLambdaForTesting([&] { done = true; }));
   EXPECT_THAT(registered_calls, ElementsAre("ws-a"));
 
   std::move(host_.partition_done).Run();
@@ -85,22 +90,13 @@ TEST_F(WorkspaceEraserTest, FinishesOnlyWhenEveryStepIsDone) {
 TEST_F(WorkspaceEraserTest, TheRegisteredErasersStartAfterTheTabsAreClosed) {
   std::vector<std::string> order;
   auto subscription = registry_.Register(base::BindLambdaForTesting(
-      [&](const std::string&, base::OnceClosure done) {
+      [&](const WorkspaceId&, base::OnceClosure done) {
         order = host_.log;  // What had happened when the eraser started.
         std::move(done).Run();
       }));
-  eraser_.Erase("ws-a", base::DoNothing());
+  eraser_.Erase(Id("ws-a"), base::DoNothing());
   EXPECT_THAT(order, ElementsAre("close-tabs:ws-a", "drop-records:ws-a",
                                  "erase-partition:ws-a", "erase-grants:ws-a"));
-}
-
-TEST_F(WorkspaceEraserTest, AnInvalidIdErasesNothingAndStillFinishes) {
-  for (const char* bad : {"", "..", "a/b", "A", "a.b"}) {
-    bool done = false;
-    eraser_.Erase(bad, base::BindLambdaForTesting([&] { done = true; }));
-    EXPECT_TRUE(done) << bad;
-  }
-  EXPECT_TRUE(host_.log.empty());
 }
 
 TEST(WorkspaceEraserRegistryTest, RunsEveryRegisteredEraser) {
@@ -108,17 +104,17 @@ TEST(WorkspaceEraserRegistryTest, RunsEveryRegisteredEraser) {
   WorkspaceEraserRegistry registry;
   std::vector<std::string> calls;
   auto first = registry.Register(base::BindLambdaForTesting(
-      [&](const std::string& id, base::OnceClosure done) {
-        calls.push_back("first:" + id);
+      [&](const WorkspaceId& id, base::OnceClosure done) {
+        calls.push_back("first:" + id.value());
         std::move(done).Run();
       }));
   auto second = registry.Register(base::BindLambdaForTesting(
-      [&](const std::string& id, base::OnceClosure done) {
-        calls.push_back("second:" + id);
+      [&](const WorkspaceId& id, base::OnceClosure done) {
+        calls.push_back("second:" + id.value());
         std::move(done).Run();
       }));
   bool done = false;
-  registry.EraseAll("ws-a", base::BindLambdaForTesting([&] { done = true; }));
+  registry.EraseAll(Id("ws-a"), base::BindLambdaForTesting([&] { done = true; }));
   EXPECT_THAT(calls, ElementsAre("first:ws-a", "second:ws-a"));
   EXPECT_TRUE(done);
 }
@@ -129,7 +125,7 @@ TEST(WorkspaceEraserRegistryTest, AnUnregisteredEraserIsNotRun) {
   int runs = 0;
   {
     auto subscription = registry.Register(base::BindLambdaForTesting(
-        [&](const std::string&, base::OnceClosure done) {
+        [&](const WorkspaceId&, base::OnceClosure done) {
           ++runs;
           std::move(done).Run();
         }));
@@ -137,7 +133,7 @@ TEST(WorkspaceEraserRegistryTest, AnUnregisteredEraserIsNotRun) {
   }
   EXPECT_EQ(registry.size(), 0u);
   bool done = false;
-  registry.EraseAll("ws-a", base::BindLambdaForTesting([&] { done = true; }));
+  registry.EraseAll(Id("ws-a"), base::BindLambdaForTesting([&] { done = true; }));
   EXPECT_EQ(runs, 0);
   EXPECT_TRUE(done);
 }

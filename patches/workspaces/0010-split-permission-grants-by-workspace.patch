@@ -9,8 +9,9 @@ and the write (PermissionContextBase::UpdateSetting) now fold the Workspace of t
 aerie_workspaces::WorkspacePermissionKey (overlay, content/public/browser/aerie_workspace_permission_key.h). The
 default partition keeps the plain origin and the plain map. A write from a frame that is gone is dropped, because
 the Workspace is not known any more and a plain-origin write would hand the grant to the default partition. A worker
-has a process and no frame, so PermissionManager answers "ask" for a worker of a Workspace instead of reading the
-default partition's grants.
+has a process and no frame, so PermissionManager reads the Workspace from the worker's process (its storage
+partition, as patch 0009 does) and folds the origins itself: a grant of a Workspace is honoured in that
+Workspace's workers, and never in another's.
 
 --- a/components/permissions/permission_context_base.cc
 +++ b/components/permissions/permission_context_base.cc
@@ -100,21 +101,30 @@ default partition's grants.
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/browser_thread.h"
  #include "content/public/browser/permission_controller.h"
-@@ -854,6 +855,17 @@
+@@ -854,12 +855,24 @@
          PermissionStatus::DENIED, content::PermissionStatusSource::UNSPECIFIED);
    }
  
-+  // Aerie: the grants of a Workspace are read through its frames (see
-+  // PermissionContextBase::GetPermissionStatusInternal, issue #344). A worker
-+  // has no frame to name its Workspace, and the plain profile map is the
-+  // default partition's: a worker of a Workspace never reads it, and asks.
-+  if (!render_frame_host && rph &&
-+      aerie_workspaces::WorkspacePermissionKey::ForProcess(rph)
-+          .is_workspace()) {
-+    return content::PermissionResult(
-+        PermissionStatus::ASK, content::PermissionStatusSource::UNSPECIFIED);
-+  }
++  // Aerie: a worker has a process and no frame. Its Workspace is the one of
++  // its process's storage partition, the same partition-to-Workspace mapping as
++  // patch 0009 (issue #344). The contexts fold the origin by frame
++  // (PermissionContextBase::GetPermissionStatusInternal), so for a worker the
++  // origins are folded here, and the context reads the key as it is. A worker
++  // of the default partition keeps the plain origins.
++  const aerie_workspaces::WorkspacePermissionKey worker_key =
++      render_frame_host
++          ? aerie_workspaces::WorkspacePermissionKey()
++          : aerie_workspaces::WorkspacePermissionKey::ForProcess(rph);
 +
    GURL canonical_requesting_origin = PermissionUtil::GetCanonicalOrigin(
        content_settings_type, requesting_origin, embedding_origin);
    content::PermissionResult result = context->GetPermissionStatus(
+       permission_descriptor, render_frame_host,
+-      canonical_requesting_origin.DeprecatedGetOriginAsURL(),
+-      embedding_origin.DeprecatedGetOriginAsURL());
++      worker_key.Fold(
++          canonical_requesting_origin.DeprecatedGetOriginAsURL()),
++      worker_key.Fold(embedding_origin.DeprecatedGetOriginAsURL()));
+   content::WebContents* const web_contents =
+       content::WebContents::FromRenderFrameHost(render_frame_host);
+   if (should_include_device_status || context->AlwaysIncludeDeviceStatus()) {

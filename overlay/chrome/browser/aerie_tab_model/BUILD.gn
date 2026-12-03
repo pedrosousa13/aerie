@@ -185,8 +185,8 @@ source_set("browser_tests") {
   ]
 }
 
-# Interactive UI test of the permission prompt in a Workspace (issue #344). Listed
-# in aerie_interactive_ui_tests (overlay/chrome/test/aerie/BUILD.gn).
+# Interactive UI test of the permission prompt in a Workspace (issue #344).
+# Listed in aerie_interactive_ui_tests (overlay/chrome/test/aerie/BUILD.gn).
 source_set("interactive_tests") {
   testonly = true
   # content/public/test/browser_test.h refuses to compile without it.

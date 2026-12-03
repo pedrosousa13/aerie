@@ -341,6 +341,31 @@ bool TabModel::RemoveFolder(const std::string& id) {
   return true;
 }
 
+size_t TabModel::RemoveWorkspace(const std::string& workspace_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // Ids first: removal changes the maps.
+  std::vector<std::string> tab_ids;
+  for (const auto& [id, tab] : tabs_) {
+    if (tab.workspace_id == workspace_id) {
+      tab_ids.push_back(id);
+    }
+  }
+  std::vector<std::string> folder_ids;
+  for (const auto& [id, folder] : folders_) {
+    if (folder.workspace_id == workspace_id) {
+      folder_ids.push_back(id);
+    }
+  }
+  size_t removed = 0;
+  for (const std::string& id : tab_ids) {
+    removed += RemoveTab(id);
+  }
+  for (const std::string& id : folder_ids) {
+    removed += RemoveFolder(id);
+  }
+  return removed;
+}
+
 base::DictValue TabModel::ToValue() const {
   base::DictValue dict;
   dict.Set("version", kSchemaVersion);

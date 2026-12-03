@@ -10,6 +10,7 @@
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/aerie_workspaces/workspace_id.h"
 #include "components/aerie_workspaces/workspace_partition.h"
 #include "content/public/browser/storage_partition.h"
 
@@ -21,10 +22,9 @@ std::vector<content::StoragePartitionConfig> UsedWorkspacePartitions(
   if (!profile || profile->IsOffTheRecord()) {
     return {};
   }
-  if (TabModelService* service = TabModelServiceFactory::GetForProfile(profile)) {
-    for (const std::string& id : service->UsedWorkspaceIds()) {
-      // ConfigFor checks the id again: a name never reaches a partition
-      // without that check.
+  if (TabModelService* service =
+          TabModelServiceFactory::GetForProfile(profile)) {
+    for (const auto& id : service->UsedWorkspaceIds()) {
       if (auto config =
               aerie_workspaces::AerieWorkspacePartition::ConfigFor(profile,
                                                                    id)) {
@@ -41,6 +41,16 @@ std::vector<content::StoragePartitionConfig> UsedWorkspacePartitions(
       });
   return std::vector<content::StoragePartitionConfig>(partitions.begin(),
                                                       partitions.end());
+}
+
+void RemoveOrphanWorkspaceDirectories(Profile* profile) {
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
+  if (TabModelService* service =
+          TabModelServiceFactory::GetForProfile(profile)) {
+    service->RemoveOrphanWorkspaceDirectories();
+  }
 }
 
 }  // namespace aerie_tab_model

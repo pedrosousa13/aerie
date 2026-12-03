@@ -10,7 +10,6 @@
 #include "base/barrier_closure.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
-#include "components/aerie_workspaces/workspace_partition.h"
 
 namespace aerie_workspaces {
 
@@ -28,7 +27,7 @@ void WorkspaceEraserRegistry::Unregister(int id) {
   erasers_.remove_if([id](const Entry& entry) { return entry.id == id; });
 }
 
-void WorkspaceEraserRegistry::EraseAll(const std::string& workspace_id,
+void WorkspaceEraserRegistry::EraseAll(const WorkspaceId& workspace_id,
                                        base::OnceClosure all_done) {
   // Copy first: an eraser may register or unregister another one.
   std::vector<Eraser> erasers;
@@ -51,12 +50,8 @@ WorkspaceEraser::WorkspaceEraser(Host* host, WorkspaceEraserRegistry* registry)
 
 WorkspaceEraser::~WorkspaceEraser() = default;
 
-void WorkspaceEraser::Erase(const std::string& workspace_id,
+void WorkspaceEraser::Erase(const WorkspaceId& workspace_id,
                             base::OnceClosure done) {
-  if (!IsValidWorkspaceId(workspace_id)) {
-    std::move(done).Run();
-    return;
-  }
   host_->CloseTabs(workspace_id);
   host_->DropRecords(workspace_id);
   // The partition, the grants and the registered erasers.

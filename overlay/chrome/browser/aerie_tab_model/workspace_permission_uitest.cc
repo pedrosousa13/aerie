@@ -124,7 +124,9 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspacePermissionUiTest,
                                      ContentSettingsType::NOTIFICATIONS));
     EXPECT_EQ(CONTENT_SETTING_ALLOW,
               map->GetContentSetting(
-                  aerie_workspaces::WorkspacePermissionKey(x).Fold(origin),
+                  aerie_workspaces::WorkspacePermissionKey(
+                      *aerie_workspaces::WorkspaceId::FromString(x))
+                      .Fold(origin),
                   GURL(), ContentSettingsType::NOTIFICATIONS));
 
     // Reset for the other direction.

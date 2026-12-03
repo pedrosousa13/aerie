@@ -17,15 +17,22 @@ namespace aerie_tab_model {
 // partitions to visit (patches/workspaces/0011, issue #344, ADR 0006 gap G3).
 // The partitions of the Workspaces the Tab Model knows, and every Workspace
 // partition that is loaded in this run (in memory ones too, the Private
-// Workspace's among them). The partition directories on disk cannot be listed:
-// a directory is named by a hash of the Workspace id, which is not an id and
-// cannot be turned back into one. Empty for an off-the-record profile.
+// Workspace's among them). The partition directories on disk cannot be turned
+// back into ids (a directory is named by a hash of the id), so the disk is
+// handled by RemoveOrphanWorkspaceDirectories below. Empty for an
+// off-the-record profile.
 //
 // This header has no dependencies of its own, so that
 // //chrome/browser/browsing_data can include it without a cycle; the definition
 // is in workspace_partitions_hook.cc.
 std::vector<content::StoragePartitionConfig> UsedWorkspacePartitions(
     Profile* profile);
+
+// Also made by "Clear browsing data": removes the partition directories on
+// disk that match no Workspace of the Tab Model (a Workspace removed without
+// an erase, a crash leftover). A directory whose partition is loaded waits for
+// the next start. Does nothing for an off-the-record profile.
+void RemoveOrphanWorkspaceDirectories(Profile* profile);
 
 }  // namespace aerie_tab_model
 

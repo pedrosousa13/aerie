@@ -61,7 +61,7 @@ class EraseReachabilityTest(unittest.TestCase):
 
     def test_the_service_documents_that_it_is_the_only_path(self):
         header = (TAB_MODEL / "tab_model_service.h").read_text()
-        self.assertIn("void EraseWorkspaceData(const std::string& workspace_id,", header)
+        self.assertIn("void EraseWorkspaceData(const aerie_workspaces::WorkspaceId& workspace_id,", header)
         self.assertIn("not\n  // reachable from a web page, an extension or a command-line switch", header)
 
 
@@ -74,10 +74,14 @@ class EraseOrderTest(unittest.TestCase):
 
     def test_a_directory_name_is_checked_before_it_is_used(self):
         host = (TAB_MODEL / "workspace_erase_host.cc").read_text()
-        # The ids that come back from the profile prefs pass the id check.
-        self.assertIn("IsValidWorkspaceId(value.GetString())", host)
-        part = (OVERLAY / "components/aerie_workspaces/workspace_partition.cc").read_text()
-        self.assertRegex(part, r"DirectoryFor\([^)]*\)\s*\{\s*if \(!IsValidWorkspaceId\(workspace_id\)\)")
+        # The ids that come back from the profile prefs become WorkspaceIds, which only a validating factory makes.
+        self.assertIn("WorkspaceId::FromString(value.GetString())", host)
+        part = (OVERLAY / "components/aerie_workspaces/workspace_partition.h").read_text()
+        self.assertRegex(part, r"DirectoryFor\(const base::FilePath& profile_path,\s*const WorkspaceId& workspace_id\)")
+        wid = (OVERLAY / "components/aerie_workspaces/workspace_id.h").read_text()
+        self.assertIn("static std::optional<WorkspaceId> FromString(std::string_view id)", wid)
+        self.assertIn("explicit WorkspaceId(std::string value)", wid)  # private: the factory is the only way in
+        self.assertLess(wid.index("private:"), wid.index("explicit WorkspaceId(std::string value)"))
 
     def test_the_partitions_to_clear_all_go_through_the_id_check(self):
         hook = (TAB_MODEL / "workspace_partitions_hook.cc").read_text()
@@ -114,6 +118,21 @@ class GrantSplitTest(unittest.TestCase):
                      "0010-split-permission-grants-by-workspace.patch",
                      "0011-clear-browsing-data-in-every-workspace-partition.patch"):
             self.assertIn(f"workspaces/{name}\n", series)
+
+    def test_a_worker_reads_the_grants_of_the_workspace_of_its_partition(self):
+        patch = self.patch("0010-split-permission-grants-by-workspace.patch")
+        self.assertIn("WorkspacePermissionKey::ForProcess(rph)", patch)
+        self.assertIn("worker_key.Fold(", patch)
+        # The old answer, "a worker of a Workspace always asks", is gone.
+        self.assertNotIn("a worker of a Workspace never reads it, and asks", patch)
+
+    def test_clear_browsing_data_also_removes_orphan_partition_directories(self):
+        patch = self.patch("0011-clear-browsing-data-in-every-workspace-partition.patch")
+        self.assertIn("aerie_tab_model::RemoveOrphanWorkspaceDirectories(profile_)", patch)
+        host = (TAB_MODEL / "workspace_erase_host.cc").read_text()
+        # Only a real directory with the name of a partition hash, and not a link, is deleted.
+        self.assertIn("IsPartitionDirectoryName(name)", host)
+        self.assertIn("!base::IsLink(dir)", host)
 
     def test_the_folded_host_is_one_no_page_can_load(self):
         key = (OVERLAY / "content/public/browser/aerie_workspace_permission_key.h").read_text()

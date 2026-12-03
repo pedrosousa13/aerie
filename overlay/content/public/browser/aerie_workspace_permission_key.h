@@ -10,10 +10,12 @@
 #ifndef CONTENT_PUBLIC_BROWSER_AERIE_WORKSPACE_PERMISSION_KEY_H_
 #define CONTENT_PUBLIC_BROWSER_AERIE_WORKSPACE_PERMISSION_KEY_H_
 
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "base/strings/string_util.h"
+#include "components/aerie_workspaces/workspace_id.h"
 #include "content/public/browser/aerie_workspace_partition.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
@@ -33,28 +35,27 @@ namespace aerie_workspaces {
 // The default partition, which is no Workspace, keeps the plain origin and the
 // plain profile map.
 //
-// The key holds only a Workspace id that passed the id check of issue #343
-// (lowercase letters, digits and '-'); any other partition counts as the
-// default one. The id is never logged or sent.
+// The key holds only a WorkspaceId (workspace_id.h: lowercase letters, digits
+// and '-'); any other partition counts as the default one. The id is never
+// logged or sent.
 class WorkspacePermissionKey {
  public:
   // The key of the default partition: no Workspace.
   WorkspacePermissionKey() = default;
 
-  // The key of Workspace `workspace_id`. An id that is not a valid Workspace id
-  // gives the default key.
-  explicit WorkspacePermissionKey(std::string_view workspace_id) {
-    if (IsValidId(workspace_id)) {
-      workspace_id_ = std::string(workspace_id);
-    }
-  }
+  // The key of Workspace `workspace_id`.
+  explicit WorkspacePermissionKey(const WorkspaceId& workspace_id)
+      : workspace_id_(workspace_id.value()) {}
 
   static WorkspacePermissionKey ForPartition(
       const content::StoragePartitionConfig& config) {
     if (config.partition_domain() != content::kAerieWorkspacePartitionDomain) {
       return WorkspacePermissionKey();
     }
-    return WorkspacePermissionKey(config.partition_name());
+    // A partition name that is no valid id gives the default key.
+    std::optional<WorkspaceId> id =
+        WorkspaceId::FromString(config.partition_name());
+    return id ? WorkspacePermissionKey(*id) : WorkspacePermissionKey();
   }
 
   // The key of the Workspace whose partition holds the frame. Null: default.
@@ -129,18 +130,6 @@ class WorkspacePermissionKey {
   static constexpr char kHostSuffix[] = ".grants.aerie.invalid";
   // A DNS label is 63 characters at most.
   static constexpr size_t kLabelLength = 60;
-
-  static bool IsValidId(std::string_view id) {
-    if (id.empty() || id.size() > 64) {
-      return false;
-    }
-    for (char c : id) {
-      if (!base::IsAsciiLower(c) && !base::IsAsciiDigit(c) && c != '-') {
-        return false;
-      }
-    }
-    return true;
-  }
 
   static std::string HexOf(std::string_view bytes) {
     static constexpr char kDigits[] = "0123456789abcdef";

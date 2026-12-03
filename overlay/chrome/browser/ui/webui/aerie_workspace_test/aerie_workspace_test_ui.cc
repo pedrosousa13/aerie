@@ -5,6 +5,7 @@
 #include "chrome/browser/ui/webui/aerie_workspace_test/aerie_workspace_test_ui.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -32,6 +33,7 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/aerie_workspaces/workspace_id.h"
 #include "content/public/browser/aerie_workspace_permission_key.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/devtools_agent_host.h"
@@ -381,10 +383,12 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     if (!origin.is_valid()) {
       return Fail(args, "bad origin");
     }
-    const aerie_workspaces::WorkspacePermissionKey key(WorkspaceArg(args, 4));
-    if (!key.is_workspace()) {
+    std::optional<aerie_workspaces::WorkspaceId> workspace_id =
+        aerie_workspaces::WorkspaceId::FromString(WorkspaceArg(args, 4));
+    if (!workspace_id) {
       return Fail(args, "bad workspace");
     }
+    const aerie_workspaces::WorkspacePermissionKey key(*workspace_id);
     HostContentSettingsMapFactory::GetForProfile(browser->GetProfile())
         ->SetContentSettingDefaultScope(key.Fold(origin), GURL(), type,
                                         setting);

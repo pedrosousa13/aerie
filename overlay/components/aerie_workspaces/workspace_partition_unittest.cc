@@ -46,22 +46,32 @@ TEST_F(WorkspacePartitionTest, TheDirectoryIsNamedByAHashOfTheId) {
   const base::FilePath profile(FILE_PATH_LITERAL("/profile"));
   // The expected names are the first 6 bytes of SHA-256("personal") and
   // SHA-256("ws-a"), worked out outside the code (sha256sum).
-  EXPECT_EQ(AerieWorkspacePartition::DirectoryFor(profile, "personal"),
+  EXPECT_EQ(AerieWorkspacePartition::DirectoryFor(profile, *WorkspaceId::FromString("personal")),
             profile.AppendASCII("Storage")
                 .AppendASCII("ext")
                 .AppendASCII("aerieworkspace")
                 .AppendASCII("4A0A339B0C6D"));
-  EXPECT_EQ(AerieWorkspacePartition::DirectoryFor(profile, "ws-a"),
+  EXPECT_EQ(AerieWorkspacePartition::DirectoryFor(profile, *WorkspaceId::FromString("ws-a")),
             profile.AppendASCII("Storage")
                 .AppendASCII("ext")
                 .AppendASCII("aerieworkspace")
                 .AppendASCII("4E4FF5527149"));
 }
 
-TEST_F(WorkspacePartitionTest, ABadIdHasNoDirectory) {
+TEST_F(WorkspacePartitionTest, OnlyAHashNamesAPartitionDirectory) {
   const base::FilePath profile(FILE_PATH_LITERAL("/profile"));
-  for (const char* bad : {"", "..", "../x", "a/b", "A"}) {
-    EXPECT_TRUE(AerieWorkspacePartition::DirectoryFor(profile, bad).empty())
+  EXPECT_EQ(AerieWorkspacePartition::DirectoryFor(
+                profile, *WorkspaceId::FromString("ws-a"))
+                .DirName(),
+            AerieWorkspacePartition::RootDirectory(profile));
+  for (const char* good : {"4A0A339B0C6D", "4E4FF5527149", "000000000000"}) {
+    EXPECT_TRUE(AerieWorkspacePartition::IsPartitionDirectoryName(good))
+        << good;
+  }
+  for (const char* bad : {"", "..", "4A0A339B0C6", "4A0A339B0C6D0",
+                          "4a0a339b0c6d", "4A0A339B0C6G", "not-a-hash",
+                          "4A0A339B0C6/"}) {
+    EXPECT_FALSE(AerieWorkspacePartition::IsPartitionDirectoryName(bad))
         << bad;
   }
 }

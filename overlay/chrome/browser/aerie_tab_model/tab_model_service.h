@@ -16,6 +16,7 @@
 #include "base/time/time.h"
 #include "chrome/browser/aerie_tab_model/buildflags.h"
 #include "components/aerie_workspaces/workspace_eraser.h"
+#include "components/aerie_workspaces/workspace_id.h"
 #include "components/aerie_workspaces/workspace_tabs.h"
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/aerie_tab_model/tab_model_persistence.h"
@@ -83,8 +84,11 @@ class TabModelService : public KeyedService {
   aerie_workspaces::WorkspaceExistsFn workspace_exists_fn();
   // Every Workspace id this profile may have data for: the Tab Model's own (the
   // Workspace, the Workspace of every tab and folder) and, in test builds, the
-  // test Workspaces. Every id passed the Workspace id check.
-  std::vector<std::string> UsedWorkspaceIds() const;
+  // test Workspaces. A damaged id of the Tab Model is left out.
+  std::vector<aerie_workspaces::WorkspaceId> UsedWorkspaceIds() const;
+  // Removes the partition directories that belong to no Workspace of
+  // UsedWorkspaceIds: "Clear browsing data" calls it (patch 0011).
+  void RemoveOrphanWorkspaceDirectories();
 
   // Erases everything a Workspace holds (issue #344, ADR 0006 gap G3): closes
   // its tabs, drops its records (the Archive's among them), then erases its
@@ -96,7 +100,7 @@ class TabModelService : public KeyedService {
   // This is the only way to remove the data of a Workspace, and only browser
   // UI calls it: the sidebar's delete flow and the editor's handler. It is not
   // reachable from a web page, an extension or a command-line switch.
-  void EraseWorkspaceData(const std::string& workspace_id,
+  void EraseWorkspaceData(const aerie_workspaces::WorkspaceId& workspace_id,
                           base::OnceClosure done);
   // The hook other issues add to the erase (history, issue #345).
   aerie_workspaces::WorkspaceEraserRegistry* eraser_registry() {
@@ -124,6 +128,10 @@ class TabModelService : public KeyedService {
   // A tab with a record changed (its address, title, loading state...): hands a
   // watched new tab's page to the auto-filing controller.
   void OnTabChanged(const std::string& record_id, tabs::TabInterface* tab);
+
+  // The one place a Workspace is added through: the next start must not remove
+  // the directory of a Workspace that is back.
+  void OnWorkspaceAdded(const aerie_workspaces::WorkspaceId& workspace_id);
 
   const raw_ptr<Profile> profile_;
 #if BUILDFLAG(AERIE_TEST_WORKSPACES)

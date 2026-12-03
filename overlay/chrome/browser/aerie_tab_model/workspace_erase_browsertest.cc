@@ -21,6 +21,7 @@
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/values.h"
 #include "chrome/browser/aerie_tab_model/browser_workspace_tabs.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
@@ -63,6 +64,8 @@
 #include "content/public/test/browsing_data_remover_test_util.h"
 #include "content/public/test/test_utils.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/test/embedded_test_server/http_request.h"
+#include "net/test/embedded_test_server/http_response.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/page_transition_types.h"
@@ -72,6 +75,7 @@ namespace aerie_tab_model {
 namespace {
 
 using aerie_workspaces::AerieWorkspacePartition;
+using aerie_workspaces::WorkspaceId;
 using aerie_workspaces::WorkspacePermissionKey;
 
 constexpr char kDirectoryTestPrefix[] = "ErasedWorkspaceDirectory";
@@ -111,6 +115,24 @@ class AerieWorkspaceEraseBrowserTest : public InProcessBrowserTest {
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
     embedded_test_server()->ServeFilesFromSourceDirectory("content/test/data");
+    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+        [](const net::test_server::HttpRequest& request)
+            -> std::unique_ptr<net::test_server::HttpResponse> {
+          if (request.relative_url != "/aerie-permission-worker.js") {
+            return nullptr;
+          }
+          // Answers a message with what the worker reads for notifications.
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_content_type("application/javascript");
+          response->set_content(
+              "self.addEventListener('message', async e => {"
+              "  const s = await navigator.permissions.query("
+              "      {name: 'notifications'});"
+              "  e.source.postMessage(s.state);"
+              "});");
+          return response;
+        }));
     ASSERT_TRUE(embedded_test_server()->Start());
     profile_ = browser()->GetProfile();
     service_ = TabModelServiceFactory::GetForProfile(profile_);
@@ -183,9 +205,18 @@ class AerieWorkspaceEraseBrowserTest : public InProcessBrowserTest {
     return found;
   }
 
+  static WorkspaceId Id(const std::string& workspace) {
+    return *WorkspaceId::FromString(workspace);
+  }
+
+  base::FilePath Dir(const std::string& workspace) {
+    return AerieWorkspacePartition::DirectoryFor(profile_->GetPath(),
+                                                 Id(workspace));
+  }
+
   void Erase(const std::string& workspace) {
     base::test::TestFuture<void> done;
-    service_->EraseWorkspaceData(workspace, done.GetCallback());
+    service_->EraseWorkspaceData(Id(workspace), done.GetCallback());
     ASSERT_TRUE(done.Wait());
   }
 
@@ -219,7 +250,7 @@ class AerieWorkspaceEraseBrowserTest : public InProcessBrowserTest {
   void Grant(const std::string& workspace) {
     HostContentSettingsMapFactory::GetForProfile(profile_)
         ->SetContentSettingDefaultScope(
-            WorkspacePermissionKey(workspace).Fold(Origin()), GURL(),
+            WorkspacePermissionKey(Id(workspace)).Fold(Origin()), GURL(),
             ContentSettingsType::NOTIFICATIONS, CONTENT_SETTING_ALLOW);
   }
 
@@ -234,8 +265,28 @@ class AerieWorkspaceEraseBrowserTest : public InProcessBrowserTest {
         .ExtractString();
   }
 
+
+  // What a service worker registered by the page of `contents` reads for the
+  // notification permission: it runs in the process of that Workspace's
+  // partition and has no frame.
+  std::string WorkerNotificationState(content::WebContents* contents) {
+    return content::EvalJs(
+               contents,
+               "(async () => {"
+               "  const r = await navigator.serviceWorker.register("
+               "      '/aerie-permission-worker.js');"
+               "  await navigator.serviceWorker.ready;"
+               "  return await new Promise(resolve => {"
+               "    navigator.serviceWorker.addEventListener("
+               "        'message', e => resolve(e.data), {once: true});"
+               "    r.active.postMessage('state');"
+               "  });"
+               "})()")
+        .ExtractString();
+  }
+
   bool HasGrantRuleOf(const std::string& workspace) {
-    const WorkspacePermissionKey key(workspace);
+    const WorkspacePermissionKey key(Id(workspace));
     auto* map = HostContentSettingsMapFactory::GetForProfile(profile_);
     for (const ContentSettingPatternSource& rule :
          map->GetSettingsForOneType(ContentSettingsType::NOTIFICATIONS)) {
@@ -354,6 +405,22 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   EXPECT_EQ("default", NotificationPermission(back));
 }
 
+// A worker has a process and no frame. It reads the grants of the Workspace
+// whose partition it runs in: a grant of X is honoured in X's workers (a
+// service worker's showNotification, push), and never in Y's.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
+                       AWorkerReadsTheGrantOfItsOwnWorkspaceOnly) {
+  content::WebContents* in_a = OpenIn("ws-a");
+  content::WebContents* in_b = OpenIn("ws-b");
+  ASSERT_TRUE(in_a);
+  ASSERT_TRUE(in_b);
+  EXPECT_EQ("prompt", WorkerNotificationState(in_a));
+  EXPECT_EQ("prompt", WorkerNotificationState(in_b));
+  Grant("ws-a");
+  EXPECT_EQ("granted", WorkerNotificationState(in_a));
+  EXPECT_EQ("prompt", WorkerNotificationState(in_b));
+}
+
 // ----------------------------------------------------- G3: clear and erase
 
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
@@ -435,9 +502,9 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   std::vector<std::string> erased_ids;
   auto registration = service_->eraser_registry()->Register(
       base::BindRepeating(
-          [](std::vector<std::string>* ids, const std::string& id,
+          [](std::vector<std::string>* ids, const WorkspaceId& id,
              base::OnceClosure done) {
-            ids->push_back(id);
+            ids->push_back(id.value());
             std::move(done).Run();
           },
           &erased_ids));
@@ -483,9 +550,9 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
 
   // The directory Chromium made is the directory the code names.
   const base::FilePath dir_a =
-      AerieWorkspacePartition::DirectoryFor(profile_->GetPath(), "ws-a");
+      Dir("ws-a");
   const base::FilePath dir_b =
-      AerieWorkspacePartition::DirectoryFor(profile_->GetPath(), "ws-b");
+      Dir("ws-b");
   EXPECT_EQ(dir_a, a->GetPrimaryMainFrame()->GetProcess()->GetStoragePartition()->GetPath());
   EXPECT_EQ(dir_b, b->GetPrimaryMainFrame()->GetProcess()->GetStoragePartition()->GetPath());
   {
@@ -502,9 +569,9 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
                        ErasedWorkspaceDirectoryIsGoneAfterRestart) {
   const base::FilePath dir_a =
-      AerieWorkspacePartition::DirectoryFor(profile_->GetPath(), "ws-a");
+      Dir("ws-a");
   const base::FilePath dir_b =
-      AerieWorkspacePartition::DirectoryFor(profile_->GetPath(), "ws-b");
+      Dir("ws-b");
   ASSERT_TRUE(base::test::RunUntil([&] {
     base::ScopedAllowBlockingForTesting allow_blocking;
     return !base::PathExists(dir_a);
@@ -520,13 +587,66 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   EXPECT_EQ("who=B", content::EvalJs(b, "document.cookie"));
 }
 
+// "Clear browsing data" also removes the partition directories that no
+// Workspace of the Tab Model owns: a Workspace removed without an erase, a
+// crash leftover. A directory is named by a hash, so it is an orphan when it
+// matches the hash of no known Workspace id.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
+                       ClearBrowsingDataRemovesOrphanPartitionDirectories) {
+  content::WebContents* a = OpenIn("ws-a");
+  ASSERT_TRUE(a);
+  const base::FilePath dir_a =
+      Dir("ws-a");
+  const base::FilePath dir_b =
+      Dir("ws-b");
+  const base::FilePath root = dir_a.DirName();
+  const base::FilePath orphan = root.AppendASCII("0123456789AB");
+  const base::FilePath stranger = root.AppendASCII("not-a-hash");
+  // A Workspace the Tab Model does not know, whose partition is loaded: its
+  // files are open, so it waits for the next start.
+  const auto ghost_config = AerieWorkspacePartition::ConfigFor(
+      profile_, "ws-ghost", /*in_memory=*/false);
+  ASSERT_TRUE(ghost_config);
+  ASSERT_TRUE(profile_->GetStoragePartition(*ghost_config));
+  const base::FilePath dir_ghost =
+      Dir("ws-ghost");
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    for (const base::FilePath& dir : {orphan, stranger, dir_b, dir_ghost}) {
+      ASSERT_TRUE(base::CreateDirectory(dir.AppendASCII("Cache")));
+      ASSERT_TRUE(base::WriteFile(dir.AppendASCII("Cache").AppendASCII("f"),
+                                  "x"));
+    }
+  }
+
+  ClearBrowsingData();
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    return !base::PathExists(orphan);
+  }));
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  // A name that is no partition hash is not Aerie's to remove.
+  EXPECT_TRUE(base::DirectoryExists(stranger));
+  // Known Workspaces keep their directories: the loaded one and the one that
+  // has no tab open.
+  EXPECT_TRUE(base::DirectoryExists(dir_a));
+  EXPECT_TRUE(base::DirectoryExists(dir_b));
+  // The loaded orphan is queued, not deleted under a live partition.
+  EXPECT_TRUE(base::DirectoryExists(dir_ghost));
+  const base::ListValue& pending =
+      profile_->GetPrefs()->GetList(kPendingWorkspaceErase);
+  ASSERT_EQ(1u, pending.size());
+  EXPECT_EQ("ws-ghost", pending[0].GetString());
+}
+
 // A Workspace whose partition is not loaded has its directory removed at once.
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
                        AWorkspaceThatIsNotLoadedLosesItsDirectoryAtOnce) {
   const base::FilePath dir =
-      AerieWorkspacePartition::DirectoryFor(profile_->GetPath(), "ws-zombie");
+      Dir("ws-zombie");
   const base::FilePath other =
-      AerieWorkspacePartition::DirectoryFor(profile_->GetPath(), "ws-other");
+      Dir("ws-other");
   {
     base::ScopedAllowBlockingForTesting allow_blocking;
     ASSERT_TRUE(base::CreateDirectory(dir.AppendASCII("Cache")));
@@ -556,8 +676,7 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   {
     // Nothing of it is left on disk after the erase.
     base::ScopedAllowBlockingForTesting allow_blocking;
-    EXPECT_FALSE(base::PathExists(AerieWorkspacePartition::DirectoryFor(
-        profile_->GetPath(), "ws-private")));
+    EXPECT_FALSE(base::PathExists(Dir("ws-private")));
   }
 
   content::WebContents* again = OpenPrivate("ws-private");
@@ -567,14 +686,17 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
             content::EvalJs(again, "localStorage.getItem('who') === null"));
 }
 
+// An id that is not a Workspace id cannot be built, so it cannot reach an erase.
+// An id of a Workspace that has no data leaves the others alone.
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
-                       AnIdThatIsNotAWorkspaceIdErasesNothing) {
+                       ErasingAnUnknownWorkspaceLeavesTheOthersAlone) {
   content::WebContents* a = OpenIn("ws-a");
   ASSERT_TRUE(a);
   ASSERT_TRUE(content::ExecJs(a, "document.cookie = 'who=A';"));
   for (const char* bad : {"", "..", "../x", "a/b", "A", "ws.a"}) {
-    Erase(bad);
+    EXPECT_FALSE(WorkspaceId::FromString(bad)) << bad;
   }
+  Erase("ws-unknown");
   EXPECT_EQ(1u, TabsOf("ws-a").size());
   EXPECT_EQ("who=A", content::EvalJs(a, "document.cookie"));
   EXPECT_TRUE(profile_->GetPrefs()->GetList(kPendingWorkspaceErase).empty());

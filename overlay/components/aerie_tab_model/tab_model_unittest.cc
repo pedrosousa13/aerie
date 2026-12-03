@@ -728,6 +728,45 @@ TEST_F(TabModelTest, PreviousSectionSurvivesTheRoundTripAndAnOldFileWithoutItLoa
   EXPECT_EQ(ParseState(bad).status, LoadStatus::kCorrupt);
 }
 
+TEST_F(TabModelTest, RemoveWorkspaceRemovesItsTabsFoldersAndArchivedRecordsOnly) {
+  auto add_tab = [&](const std::string& workspace, bool archived) {
+    TabRecord tab;
+    tab.section = Section::kToday;
+    tab.workspace_id = workspace;
+    if (archived) {
+      tab.archived_at = clock_.Now();
+    }
+    return model_->AddTab(std::move(tab));
+  };
+  auto add_folder = [&](const std::string& workspace) {
+    FolderRecord folder;
+    folder.section = Section::kToday;
+    folder.workspace_id = workspace;
+    folder.name = "f";
+    return model_->AddFolder(std::move(folder));
+  };
+  const std::string a_live = add_tab("ws-a", false);
+  const std::string a_archived = add_tab("ws-a", true);
+  const std::string a_folder = add_folder("ws-a");
+  const std::string b_live = add_tab("ws-b", false);
+  const std::string b_archived = add_tab("ws-b", true);
+  const std::string b_folder = add_folder("ws-b");
+  ASSERT_FALSE(a_live.empty());
+  ASSERT_FALSE(a_folder.empty());
+
+  EXPECT_EQ(3u, model_->RemoveWorkspace("ws-a"));
+
+  EXPECT_EQ(nullptr, model_->GetTab(a_live));
+  EXPECT_EQ(nullptr, model_->GetTab(a_archived));
+  EXPECT_EQ(nullptr, model_->GetFolder(a_folder));
+  EXPECT_NE(nullptr, model_->GetTab(b_live));
+  EXPECT_NE(nullptr, model_->GetTab(b_archived));
+  EXPECT_NE(nullptr, model_->GetFolder(b_folder));
+  // A Workspace with nothing left removes nothing.
+  EXPECT_EQ(0u, model_->RemoveWorkspace("ws-a"));
+  EXPECT_EQ(0u, model_->RemoveWorkspace("ws-unknown"));
+}
+
 }  // namespace
 
 }  // namespace aerie_tab_model

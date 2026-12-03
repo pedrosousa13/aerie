@@ -15,6 +15,10 @@
 namespace aerie_workspaces {
 namespace {
 
+WorkspacePermissionKey Key(const char* id) {
+  return WorkspacePermissionKey(*WorkspaceId::FromString(id));
+}
+
 GURL Origin() {
   return GURL("https://example.test");
 }
@@ -27,8 +31,8 @@ TEST(WorkspacePermissionKeyTest, TheDefaultPartitionKeepsTheProfileOrigin) {
 }
 
 TEST(WorkspacePermissionKeyTest, AWorkspaceFoldsItsIdIntoTheLookup) {
-  const WorkspacePermissionKey a("ws-a");
-  const WorkspacePermissionKey b("ws-b");
+  const WorkspacePermissionKey a = Key("ws-a");
+  const WorkspacePermissionKey b = Key("ws-b");
   ASSERT_TRUE(a.is_workspace());
   const GURL in_a = a.Fold(Origin());
   const GURL in_b = b.Fold(Origin());
@@ -38,11 +42,11 @@ TEST(WorkspacePermissionKeyTest, AWorkspaceFoldsItsIdIntoTheLookup) {
   // A grant stored under one key is never found under another.
   EXPECT_NE(in_a.host(), in_b.host());
   // The same Workspace and origin always give the same key (read = write).
-  EXPECT_EQ(in_a, WorkspacePermissionKey("ws-a").Fold(Origin()));
+  EXPECT_EQ(in_a, Key("ws-a").Fold(Origin()));
 }
 
 TEST(WorkspacePermissionKeyTest, TwoOriginsOfOneWorkspaceHaveTwoKeys) {
-  const WorkspacePermissionKey a("ws-a");
+  const WorkspacePermissionKey a = Key("ws-a");
   EXPECT_NE(a.Fold(GURL("https://example.test")),
             a.Fold(GURL("http://example.test")));
   EXPECT_NE(a.Fold(GURL("https://example.test")),
@@ -52,27 +56,27 @@ TEST(WorkspacePermissionKeyTest, TwoOriginsOfOneWorkspaceHaveTwoKeys) {
 }
 
 TEST(WorkspacePermissionKeyTest, TheKeyCannotBeLoadedByAWebPage) {
-  const GURL folded = WorkspacePermissionKey("ws-a").Fold(Origin());
+  const GURL folded = Key("ws-a").Fold(Origin());
   EXPECT_TRUE(folded.DomainIs("invalid"));
   // A very long origin still gives labels a resolver would accept.
   const GURL long_origin("https://" + std::string(200, 'a') + ".test");
   for (const std::string& label : base::SplitString(
-           WorkspacePermissionKey("ws-a").Fold(long_origin).host(), ".",
+           Key("ws-a").Fold(long_origin).host(), ".",
            base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
     EXPECT_LE(label.size(), 63u);
   }
 }
 
 TEST(WorkspacePermissionKeyTest, AnEmptyOrInvalidURLStaysAsItIs) {
-  const WorkspacePermissionKey a("ws-a");
+  const WorkspacePermissionKey a = Key("ws-a");
   EXPECT_EQ(a.Fold(GURL()), GURL());
   EXPECT_EQ(a.Fold(GURL("not a url")), GURL("not a url"));
 }
 
 TEST(WorkspacePermissionKeyTest, OwnsOnlyTheKeysOfItsOwnWorkspace) {
-  const WorkspacePermissionKey a("ws-a");
-  const WorkspacePermissionKey b("ws-b");
-  const WorkspacePermissionKey tail("a");  // "ws-a" ends in "a".
+  const WorkspacePermissionKey a = Key("ws-a");
+  const WorkspacePermissionKey b = Key("ws-b");
+  const WorkspacePermissionKey tail = Key("a");  // "ws-a" ends in "a".
   EXPECT_TRUE(a.Owns(a.Fold(Origin())));
   EXPECT_FALSE(a.Owns(b.Fold(Origin())));
   EXPECT_FALSE(tail.Owns(a.Fold(Origin())));
@@ -81,31 +85,29 @@ TEST(WorkspacePermissionKeyTest, OwnsOnlyTheKeysOfItsOwnWorkspace) {
 }
 
 TEST(WorkspacePermissionKeyTest, OwnsAPatternOfItsOwnKeyOnly) {
-  const WorkspacePermissionKey a("ws-a");
+  const WorkspacePermissionKey a = Key("ws-a");
   const std::string host(a.Fold(Origin()).host());
   EXPECT_TRUE(a.OwnsPattern("[*.]" + host));
   EXPECT_TRUE(a.OwnsPattern("https://[*.]" + host + ":8443"));
   EXPECT_TRUE(a.OwnsPattern(host));
-  EXPECT_FALSE(WorkspacePermissionKey("ws-b").OwnsPattern("[*.]" + host));
-  EXPECT_FALSE(WorkspacePermissionKey("a").OwnsPattern("[*.]" + host));
+  EXPECT_FALSE(Key("ws-b").OwnsPattern("[*.]" + host));
+  EXPECT_FALSE(Key("a").OwnsPattern("[*.]" + host));
   EXPECT_FALSE(a.OwnsPattern("[*.]example.test"));
   EXPECT_FALSE(a.OwnsPattern("[*.]" + host + "x"));
   EXPECT_FALSE(WorkspacePermissionKey().OwnsPattern("[*.]" + host));
 }
 
-TEST(WorkspacePermissionKeyTest, ABadIdIsTheDefaultKey) {
-  for (const char* bad : {"", "..", "a/b", "A", "a.b", "a b"}) {
-    EXPECT_FALSE(WorkspacePermissionKey(bad).is_workspace()) << bad;
-    EXPECT_FALSE(IsValidWorkspaceId(bad)) << bad;
+TEST(WorkspacePermissionKeyTest, ABadPartitionNameIsTheDefaultKey) {
+  content::BrowserTaskEnvironment task_environment;
+  content::TestBrowserContext context;
+  for (const char* bad : {"..", "a/b", "A", "a.b", "a b"}) {
+    EXPECT_FALSE(WorkspacePermissionKey::ForPartition(
+                     content::StoragePartitionConfig::Create(
+                         &context, content::kAerieWorkspacePartitionDomain,
+                         bad, false))
+                     .is_workspace())
+        << bad;
   }
-  // The key accepts what the id check of the partition accepts.
-  for (const char* good : {"personal", "ws-1", "0b7e1c2a-4f3d"}) {
-    EXPECT_TRUE(WorkspacePermissionKey(good).is_workspace()) << good;
-    EXPECT_TRUE(IsValidWorkspaceId(good)) << good;
-  }
-  EXPECT_FALSE(
-      WorkspacePermissionKey(std::string(kMaxWorkspaceIdLength + 1, 'x'))
-          .is_workspace());
 }
 
 TEST(WorkspacePermissionKeyTest, OnlyAWorkspacePartitionMakesAWorkspaceKey) {
@@ -114,7 +116,7 @@ TEST(WorkspacePermissionKeyTest, OnlyAWorkspacePartitionMakesAWorkspaceKey) {
   auto workspace = AerieWorkspacePartition::ConfigFor(&context, "ws-a");
   ASSERT_TRUE(workspace.has_value());
   EXPECT_EQ(WorkspacePermissionKey::ForPartition(*workspace),
-            WorkspacePermissionKey("ws-a"));
+            Key("ws-a"));
   EXPECT_FALSE(WorkspacePermissionKey::ForPartition(
                    content::StoragePartitionConfig::CreateDefault(&context))
                    .is_workspace());

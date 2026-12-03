@@ -7,12 +7,12 @@
 
 #include <list>
 #include <string>
-#include <string_view>
 
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "components/aerie_workspaces/workspace_id.h"
 
 namespace aerie_workspaces {
 
@@ -23,7 +23,7 @@ namespace aerie_workspaces {
 class WorkspaceEraserRegistry {
  public:
   using Eraser =
-      base::RepeatingCallback<void(const std::string& workspace_id,
+      base::RepeatingCallback<void(const WorkspaceId& workspace_id,
                                    base::OnceClosure done)>;
 
   WorkspaceEraserRegistry();
@@ -38,7 +38,7 @@ class WorkspaceEraserRegistry {
   // Starts every registered eraser for `workspace_id`, in the order they were
   // registered, and runs `all_done` when each has run its closure. With none
   // registered, `all_done` runs at once.
-  void EraseAll(const std::string& workspace_id, base::OnceClosure all_done);
+  void EraseAll(const WorkspaceId& workspace_id, base::OnceClosure all_done);
 
   size_t size() const { return erasers_.size(); }
 
@@ -66,19 +66,19 @@ class WorkspaceEraserRegistry {
 //      partition (cookies, logins, every storage type, caches), erase its
 //      permission grants, and run every registered eraser.
 //
-// `done` runs once, after the last one is done. An id that is not a valid
-// Workspace id (workspace_partition.h) erases nothing and runs `done` at once.
+// `done` runs once, after the last one is done. The id is a WorkspaceId, so an
+// id that is not valid (workspace_id.h) cannot reach any step.
 class WorkspaceEraser {
  public:
   // What the browser does. In tests it is a fake that records the calls.
   class Host {
    public:
     virtual ~Host() = default;
-    virtual void CloseTabs(const std::string& workspace_id) = 0;
-    virtual void DropRecords(const std::string& workspace_id) = 0;
-    virtual void ErasePartition(const std::string& workspace_id,
+    virtual void CloseTabs(const WorkspaceId& workspace_id) = 0;
+    virtual void DropRecords(const WorkspaceId& workspace_id) = 0;
+    virtual void ErasePartition(const WorkspaceId& workspace_id,
                                 base::OnceClosure done) = 0;
-    virtual void EraseGrants(const std::string& workspace_id,
+    virtual void EraseGrants(const WorkspaceId& workspace_id,
                              base::OnceClosure done) = 0;
   };
 
@@ -88,7 +88,7 @@ class WorkspaceEraser {
   WorkspaceEraser& operator=(const WorkspaceEraser&) = delete;
   ~WorkspaceEraser();
 
-  void Erase(const std::string& workspace_id, base::OnceClosure done);
+  void Erase(const WorkspaceId& workspace_id, base::OnceClosure done);
 
  private:
   const raw_ptr<Host> host_;

@@ -33,6 +33,8 @@
 
 namespace aerie_tab_model {
 
+using aerie_workspaces::WorkspaceId;
+
 namespace {
 
 base::FilePath StatePath(Profile* profile) {
@@ -183,11 +185,22 @@ bool TabModelService::WorkspaceExists(std::string_view id) const {
 #endif
 }
 
-std::vector<std::string> TabModelService::UsedWorkspaceIds() const {
-  std::set<std::string> ids;
+void TabModelService::OnWorkspaceAdded(const WorkspaceId& workspace_id) {
+  // The Workspace is back: a directory that waited to be removed holds its new
+  // files now, and the next start must not remove them. Every way to add a
+  // Workspace goes through here.
+  if (erase_host_) {
+    erase_host_->ForgetPending(workspace_id);
+  }
+}
+
+std::vector<WorkspaceId> TabModelService::UsedWorkspaceIds() const {
+  std::set<WorkspaceId> ids;
+  // The strings of the Tab Model came from disk or from a test: each is
+  // validated here, once, and a damaged one is dropped.
   auto add = [&ids](const std::string& id) {
-    if (aerie_workspaces::IsValidWorkspaceId(id)) {
-      ids.insert(id);
+    if (std::optional<WorkspaceId> valid = WorkspaceId::FromString(id)) {
+      ids.insert(*valid);
     }
   };
   add(model_.workspace().id);
@@ -203,16 +216,22 @@ std::vector<std::string> TabModelService::UsedWorkspaceIds() const {
     add(id);
   }
 #endif
-  return std::vector<std::string>(ids.begin(), ids.end());
+  return std::vector<WorkspaceId>(ids.begin(), ids.end());
 }
 
-void TabModelService::EraseWorkspaceData(const std::string& workspace_id,
+void TabModelService::EraseWorkspaceData(const WorkspaceId& workspace_id,
                                          base::OnceClosure done) {
   if (!eraser_) {
     std::move(done).Run();
     return;
   }
   eraser_->Erase(workspace_id, std::move(done));
+}
+
+void TabModelService::RemoveOrphanWorkspaceDirectories() {
+  if (erase_host_ && !profile_->IsOffTheRecord()) {
+    erase_host_->RemoveOrphanDirectories();
+  }
 }
 
 aerie_workspaces::WorkspaceExistsFn TabModelService::workspace_exists_fn() {
@@ -225,15 +244,12 @@ aerie_workspaces::WorkspaceExistsFn TabModelService::workspace_exists_fn() {
 
 #if BUILDFLAG(AERIE_TEST_WORKSPACES)
 bool TabModelService::AddTestWorkspace(const std::string& id) {
-  if (!aerie_workspaces::IsValidWorkspaceId(id)) {
+  std::optional<WorkspaceId> workspace = WorkspaceId::FromString(id);
+  if (!workspace) {
     return false;
   }
   test_workspaces_.insert(id);
-  // The Workspace is back: a directory that waited to be removed holds its new
-  // files now.
-  if (erase_host_) {
-    erase_host_->ForgetPending(id);
-  }
+  OnWorkspaceAdded(*workspace);
   return true;
 }
 
