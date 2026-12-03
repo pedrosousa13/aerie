@@ -1,0 +1,147 @@
+Aerie-Purpose: Add the "Allow in all Workspaces" toggle, with a short explanation, to the details page of an extension in chrome://extensions.
+Aerie-Upstream-Area: chrome/browser/resources/extensions (detail_view, item, service, item_util), chrome/browser/ui/webui/extensions/extensions_ui.cc, chrome/app (generated_resources.grd and its gritdeps)
+Aerie-Kind: hook
+
+Issue #347 (ADR 0006 decision D3). A toggle in the options section of the details page, next to "Allow in
+Incognito", written through the extensions delegate to developerPrivate.updateExtensionConfiguration
+(patches/workspaces/0011). It is off until the user turns it on. A component extension has no toggle. The two
+strings are in the overlay's chrome/app/aerie_workspace_extensions_strings.grdp, which this patch includes in
+generated_resources.grd; extensions_ui.cc hands them to the page.
+
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -314,6 +314,9 @@
+       <!-- Aerie Widevine prompt strings -->
+       <part file="../browser/aerie_widevine/aerie_widevine_strings.grdp" />
+ 
++      <!-- Aerie extension Workspace access strings -->
++      <part file="aerie_workspace_extensions_strings.grdp" />
++
+       <!-- Media live preview specific strings -->
+       <part file="media_live_preview_strings.grdp" />
+ 
+--- a/chrome/app/generated_resources.grd.gritdeps
++++ b/chrome/app/generated_resources.grd.gritdeps
+@@ -3,6 +3,7 @@
+ chrome/app/access_code_cast_strings.grdp
+ chrome/app/actor_strings.grdp
+ chrome/app/aerie_services_strings.grdp
++chrome/app/aerie_workspace_extensions_strings.grdp
+ chrome/app/app_management_strings.grdp
+ chrome/app/bookmarks_strings.grdp
+ chrome/app/certificate_manager.grdp
+--- a/chrome/browser/resources/extensions/detail_view.html.ts
++++ b/chrome/browser/resources/extensions/detail_view.html.ts
+@@ -383,6 +383,16 @@
+             </div>
+           </extensions-toggle-row>
+         ` : ''}
++        ${this.shouldShowWorkspacesOption_() ? html`
++          <extensions-toggle-row id="allow-in-all-workspaces"
++              ?checked="${this.data.workspacesAccess.isActive}" class="hr"
++              @change="${this.onAllowInAllWorkspacesChange_}">
++            <div>
++              <div>$i18n{itemAllowInAllWorkspaces}</div>
++              <div class="section-content">$i18n{workspacesInfoWarning}</div>
++            </div>
++          </extensions-toggle-row>
++        ` : ''}
+         ${this.data.fileAccess.isEnabled ? html`
+           <extensions-toggle-row id="allow-on-file-urls"
+               ?checked="${this.data.fileAccess.isActive}" class="hr"
+--- a/chrome/browser/resources/extensions/detail_view.ts
++++ b/chrome/browser/resources/extensions/detail_view.ts
+@@ -263,7 +263,8 @@
+ 
+   protected shouldShowOptionsSection_(): boolean {
+     return this.canPinToToolbar_() || this.data.incognitoAccess.isEnabled ||
+-        this.data.fileAccess.isEnabled || this.data.errorCollection.isEnabled;
++        this.data.workspacesAccess.isEnabled || this.data.fileAccess.isEnabled ||
++        this.data.errorCollection.isEnabled;
+   }
+ 
+   protected canPinToToolbar_(): boolean {
+@@ -274,6 +275,12 @@
+     return this.data.incognitoAccess.isEnabled && this.incognitoAvailable;
+   }
+ 
++  // Aerie (issue #347): a component extension always runs in every
++  // Workspace, so it has no toggle.
++  protected shouldShowWorkspacesOption_(): boolean {
++    return this.data.workspacesAccess.isEnabled;
++  }
++
+   protected showUserScriptSectionToggle_(): boolean {
+     return this.data.userScriptsAccess.isEnabled;
+   }
+@@ -368,6 +375,14 @@
+     }
+   }
+ 
++  protected onAllowInAllWorkspacesChange_() {
++    this.delegate.setItemAllowedInAllWorkspaces(
++        this.data.id,
++        this.shadowRoot
++            .querySelector<ExtensionsToggleRowElement>(
++                '#allow-in-all-workspaces')!.checked);
++  }
++
+   protected onAllowUserScriptsChange_() {
+     this.delegate.setItemAllowedUserScripts(
+         this.data.id,
+--- a/chrome/browser/resources/extensions/item.ts
++++ b/chrome/browser/resources/extensions/item.ts
+@@ -37,6 +37,7 @@
+   openReviewPage(id: string): Promise<void>;
+   setItemEnabled(id: string, isEnabled: boolean): Promise<void>;
+   setItemAllowedIncognito(id: string, isAllowedIncognito: boolean): void;
++  setItemAllowedInAllWorkspaces(id: string, isAllowed: boolean): void;
+   setItemAllowedUserScripts(id: string, isAllowedUserScripts: boolean): void;
+   setItemAllowedOnFileUrls(id: string, isAllowedOnFileUrls: boolean): void;
+   setItemHostAccess(id: string, hostAccess: chrome.developerPrivate.HostAccess):
+@@ -89,6 +90,7 @@
+     return Promise.resolve();
+   }
+   setItemAllowedIncognito(_id: string, _isAllowedIncognito: boolean) {}
++  setItemAllowedInAllWorkspaces(_id: string, _isAllowed: boolean) {}
+   setItemAllowedUserScripts(_id: string, _isAllowedUserScripts: boolean) {}
+   setItemAllowedOnFileUrls(_id: string, _isAllowedOnFileUrls: boolean) {}
+   setItemHostAccess(
+--- a/chrome/browser/resources/extensions/item_util.ts
++++ b/chrome/browser/resources/extensions/item_util.ts
+@@ -298,6 +298,7 @@
+     incognitoAccess: {isEnabled: false, isActive: false},
+     userScriptsAccess: {isEnabled: false, isActive: false},
+     incognitoAccessPendingChange: false,
++    workspacesAccess: {isEnabled: false, isActive: false},
+     installWarnings: [],
+     location: chrome.developerPrivate.Location.UNKNOWN,
+     manifestErrors: [],
+--- a/chrome/browser/resources/extensions/service.ts
++++ b/chrome/browser/resources/extensions/service.ts
+@@ -274,6 +274,13 @@
+     });
+   }
+ 
++  setItemAllowedInAllWorkspaces(id: string, isAllowed: boolean) {
++    this.updateExtensionConfiguration_({
++      extensionId: id,
++      workspacesAccess: isAllowed,
++    });
++  }
++
+   setItemAllowedUserScripts(id: string, isAllowedUserScripts: boolean) {
+     this.updateExtensionConfiguration_({
+       extensionId: id,
+--- a/chrome/browser/ui/webui/extensions/extensions_ui.cc
++++ b/chrome/browser/ui/webui/extensions/extensions_ui.cc
+@@ -184,6 +184,9 @@
+       {"itemInspectViewsExtra", IDS_EXTENSIONS_ITEM_INSPECT_VIEWS_EXTRA},
+       {"noActiveViews", IDS_EXTENSIONS_ITEM_NO_ACTIVE_VIEWS},
+       {"itemAllowIncognito", IDS_EXTENSIONS_ITEM_ALLOW_INCOGNITO},
++      {"itemAllowInAllWorkspaces",
++       IDS_AERIE_EXTENSIONS_ITEM_ALLOW_IN_ALL_WORKSPACES},
++      {"workspacesInfoWarning", IDS_AERIE_EXTENSIONS_WORKSPACES_INFO_WARNING},
+       {"itemAllowUserScripts", IDS_EXTENSIONS_ITEM_ALLOW_USER_SCRIPTS},
+       {"itemDescriptionLabel", IDS_EXTENSIONS_ITEM_DESCRIPTION},
+       {"itemDependencies", IDS_EXTENSIONS_ITEM_DEPENDENCIES},
