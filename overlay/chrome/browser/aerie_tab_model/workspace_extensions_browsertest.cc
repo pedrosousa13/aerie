@@ -17,6 +17,7 @@
 // The extension reports what it sees with a request to the test server, so the
 // test learns of a webRequest event without a chrome.test channel.
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <utility>
@@ -40,6 +41,8 @@
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
 #include "chrome/browser/extensions/api/debugger/debugger_api.h"
 #include "chrome/browser/extensions/api/developer_private/developer_private_functions.h"
+#include "chrome/browser/extensions/api/page_capture/page_capture_api.h"
+#include "chrome/browser/extensions/api/tab_capture/tab_capture_registry.h"
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
@@ -113,6 +116,14 @@ chrome.webRequest.onBeforeRequest.addListener(details => {
   }
 }, {urls: ['<all_urls>']});
 chrome.webNavigation.onCommitted.addListener(d => report('nav', d.url));
+// chrome.tabs.onUpdated takes no listener filter in this Chromium (so the
+// event router has no URL to match for it); report whether a filter is refused.
+try {
+  chrome.tabs.onUpdated.addListener(() => {}, {urls: ['*://127.0.0.1/*']});
+  fetch(BASE + '/aerie-filt?accepted');
+} catch (e) {
+  fetch(BASE + '/aerie-filt?refused');
+}
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   fetch(BASE + '/aerie-upd?id=' + tabId +
         '&url=' + encodeURIComponent(change.url || '') +
@@ -165,7 +176,7 @@ constexpr char kManifest[] = R"({
   "version": "1",
   "manifest_version": 3,
   "permissions": ["webRequest", "scripting", "debugger", "activeTab", "tabs",
-                  "webNavigation"],
+                  "webNavigation", "pageCapture", "tabCapture"],
   "host_permissions": ["<all_urls>"],
   "background": {"service_worker": "background.js"},
   "content_scripts": [{
@@ -291,6 +302,14 @@ class AerieWorkspaceExtensionsBrowserTest
       }
     }
     return nullptr;
+  }
+
+  // How many times the extension reported "/aerie-filt?<what>".
+  int FilterReports(const std::string& what) {
+    const std::string url = "/aerie-filt?" + what;
+    base::AutoLock lock(lock_);
+    return static_cast<int>(
+        std::count(requests_.begin(), requests_.end(), url));
   }
 
   int ReadyCount() {
@@ -899,6 +918,81 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return Reported("nav", "allowed") > 0; }));
   EXPECT_TRUE(AnyUpdateShowsThePage(id));
+}
+
+// Security: pageCapture.saveAsMHTML returns the page itself, so it is refused
+// for a tab of a Workspace to an extension that is not allowed. A tab with no
+// Workspace is not refused.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       PageCaptureRefusesAWorkspaceTab) {
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  content::WebContents* tab = OpenIn("ws-a", "mhtml");
+  ASSERT_TRUE(tab);
+  const std::string args =
+      base::StringPrintf("[{\"tabId\": %d}]", TabId(tab));
+  auto refused = CallApi(
+      base::MakeRefCounted<extensions::PageCaptureSaveAsMHTMLFunction>(),
+      args);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(extensions::aerie_workspaces_access::kNotAllowedInWorkspaceError,
+            refused.error());
+
+  ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(true));
+  auto saved = CallApi(
+      base::MakeRefCounted<extensions::PageCaptureSaveAsMHTMLFunction>(),
+      args);
+  // Whatever the capture itself does in this test, it is not this refusal.
+  EXPECT_TRUE(saved.has_value() ||
+              saved.error() !=
+                  extensions::aerie_workspaces_access::
+                      kNotAllowedInWorkspaceError)
+      << saved.error();
+}
+
+// Security: tabCapture.capture and tabCapture.getMediaStreamId both ask
+// TabCaptureRegistry::CanCaptureWebContents, which refuses a Workspace tab to
+// an extension that is not allowed. (Called directly: a click on the extension
+// is what grants it a tab, and an extension that is not allowed never gets
+// that grant, see NoActiveTabGrantForAWorkspaceTab.)
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       TabCaptureRefusesAWorkspaceTab) {
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  content::WebContents* tab = OpenIn("ws-a", "tabcap");
+  ASSERT_TRUE(tab);
+  auto can_capture = [&](content::WebContents* contents, std::string& error) {
+    return extensions::TabCaptureRegistry::CanCaptureWebContents(
+        *TestExtension(), *profile(), *contents, error);
+  };
+  std::string error;
+  EXPECT_FALSE(can_capture(tab, error));
+  EXPECT_EQ(extensions::aerie_workspaces_access::kNotAllowedInWorkspaceError,
+            error);
+  // A tab with no Workspace is not refused for this reason.
+  error.clear();
+  can_capture(PlainTab(), error);
+  EXPECT_NE(extensions::aerie_workspaces_access::kNotAllowedInWorkspaceError,
+            error);
+
+  ASSERT_NO_FATAL_FAILURE(SetAllowedInAllWorkspaces(true));
+  error.clear();
+  can_capture(tab, error);
+  EXPECT_NE(extensions::aerie_workspaces_access::kNotAllowedInWorkspaceError,
+            error);
+}
+
+// Security: a listener filter is matched against the real URL of a tab by the
+// event router, before any Workspace check could hide the event. tabs.onUpdated
+// has no listener filter in this Chromium, so there is nothing to hide; if a
+// Chromium update adds one, this fails and the filter needs a gate (the
+// webNavigation events are dropped for a blocked extension, filters or not).
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceExtensionsBrowserTest,
+                       TabsOnUpdatedTakesNoListenerFilter) {
+  ASSERT_NO_FATAL_FAILURE(LoadTestExtension());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return FilterReports("refused") + FilterReports("accepted") > 0;
+  }));
+  EXPECT_EQ(1, FilterReports("refused"));
+  EXPECT_EQ(0, FilterReports("accepted"));
 }
 
 }  // namespace aerie_tab_model

@@ -22,7 +22,8 @@ API_PATCH = PATCHES / "0011-add-the-allow-in-all-workspaces-setting-to-developer
 UI_PATCH = PATCHES / "0012-add-the-allow-in-all-workspaces-toggle-to-extension-details.patch"
 SURFACES_PATCH = PATCHES / "0013-keep-a-workspace-tab-from-debugger-capture-and-active-tab.patch"
 TABS_PATCH = PATCHES / "0014-hide-the-url-and-title-of-a-workspace-tab-from-blocked-extensions.patch"
-ALL_PATCHES = (PROCESS_PATCH, REQUESTS_PATCH, API_PATCH, UI_PATCH, SURFACES_PATCH, TABS_PATCH)
+CAPTURE_PATCH = PATCHES / "0015-keep-a-workspace-tab-from-page-capture-and-tab-capture.patch"
+ALL_PATCHES = (PROCESS_PATCH, REQUESTS_PATCH, API_PATCH, UI_PATCH, SURFACES_PATCH, TABS_PATCH, CAPTURE_PATCH)
 
 HELPER = OVERLAY / "extensions/browser/aerie_workspace_extensions.cc"
 POLICY = OVERLAY / "components/aerie_workspaces/extension_policy.cc"
@@ -232,10 +233,41 @@ class WhereThePolicyAppliesTest(unittest.TestCase):
         self.assertIn("behavior.pending_info = kScrubTabFully;", util)
         nav = raw_hunk_for(TABS_PATCH, "chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.cc")
         # every event goes through the one function that hides it, and none is dispatched without a tab
-        self.assertIn("HideFromBlockedExtensions(*event, web_contents);", nav)
+        self.assertIn("HideFromBlockedExtensions(*event, web_contents, other_scope);", nav)
         self.assertIn("HideFromBlockedExtensions(*event, navigation_handle->GetWebContents());", nav)
         self.assertEqual(nav.count("-  DispatchEvent(browser_context, std::move(event)"), 7)
-        self.assertEqual(len(re.findall(r"^\+\s+DispatchEvent\(browser_context,\s*(?:web_contents|target_web_contents|new_web_contents|navigation_handle->GetWebContents\(\)),", nav, re.M)), 7)
+        self.assertEqual(len(re.findall(r"^\+\s+DispatchEvent\((?:\s|\+)*browser_context,\s*(?:web_contents|target_web_contents|new_web_contents|navigation_handle->GetWebContents\(\)),", nav, re.M)), 7)
+
+    def test_a_navigation_target_event_is_also_hidden_by_its_source_tab(self):
+        # onCreatedNavigationTarget names two tabs: the extension must be allowed in both Workspaces
+        # (source_tab_id is resolved to its tab; one that cannot be found is unknown, which denies)
+        nav = added_lines_of(TABS_PATCH, "chrome/browser/extensions/api/web_navigation/web_navigation_api_helpers.cc")
+        self.assertIn("ExtensionTabUtil::GetTabById(source_tab_id", nav)
+        self.assertIn("WorkspaceOfWebContents(source_web_contents)", nav)
+        self.assertIn("scopes.push_back(*other_scope);", nav)
+        # every scope of the event has to be allowed, not just one
+        self.assertRegex(nav, r"for \(const auto& scope : scopes\) \{\s*if \(!aerie_workspaces_access::ExtensionMayRunInWorkspace\(")
+
+    def test_tab_updated_listener_filters_are_pinned_by_a_browser_test_not_gated(self):
+        # chrome.tabs.onUpdated has no listener filter in this Chromium, so the patch does not touch the
+        # tabs event router; the browser test fails if a filter ever becomes possible
+        self.assertNotIn("tabs_event_router", TABS_PATCH.read_text(encoding="utf-8"))
+        test = (OVERLAY / "chrome/browser/aerie_tab_model/workspace_extensions_browsertest.cc").read_text(encoding="utf-8")
+        self.assertIn("TabsOnUpdatedTakesNoListenerFilter", test)
+
+    def test_page_capture_and_tab_capture_ask_the_same_policy(self):
+        page = added_lines_of(CAPTURE_PATCH, "chrome/browser/extensions/api/page_capture/page_capture_api.cc")
+        self.assertIn("ExtensionMayRunInWorkspace(", page)
+        self.assertIn("WorkspaceOfWebContents(&web_contents)", page)
+        self.assertIn("kNotAllowedInWorkspaceError", page)
+        # the one function that the call and the capture both use
+        hunk = raw_hunk_for(CAPTURE_PATCH, "chrome/browser/extensions/api/page_capture/page_capture_api.cc")
+        self.assertIn("CanCaptureCurrentPage(", hunk)
+        self.assertLess(hunk.index("ExtensionMayRunInWorkspace("), hunk.index("bool can_capture_page"))
+        tab = added_lines_of(CAPTURE_PATCH, "chrome/browser/extensions/api/tab_capture/tab_capture_registry.cc")
+        self.assertIn("ExtensionMayRunInWorkspace(", tab)
+        self.assertIn("WorkspaceOfWebContents(&target_contents)", tab)
+        self.assertIn("kNotAllowedInWorkspaceError", tab)
 
     def test_history_is_not_hidden_until_it_is_per_workspace(self):
         # chrome.history is one set for the whole profile until #345: no patch of #347 touches it
