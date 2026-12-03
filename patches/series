@@ -254,3 +254,9 @@ workspaces/0016-allow-permission-requests-in-a-workspace-partition.patch
 workspaces/0017-split-permission-grants-by-workspace.patch
 workspaces/0018-clear-browsing-data-in-every-workspace-partition.patch
 workspaces/0019-fold-the-workspace-key-in-page-info.patch
+
+# History per Workspace (#345, ADR 0006 gap G8, decision D1): each Workspace records its visits in a HistoryService of its own, and its visited-link table reaches only its own renderers.
+workspaces/0020-record-a-tab-visit-in-the-history-of-its-workspace.patch
+workspaces/0021-take-the-visited-link-salt-from-the-history-of-the-tab-workspace.patch
+workspaces/0022-let-a-history-visit-delegate-serve-one-workspace.patch
+workspaces/0023-send-a-visited-link-table-only-to-its-own-workspace-partition.patch

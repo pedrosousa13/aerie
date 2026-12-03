@@ -20,12 +20,12 @@
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
-#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/aerie_workspaces/workspace_history.h"
 #include "components/aerie_workspaces/workspace_partition.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
@@ -396,13 +396,21 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
   }
 
   void HandleHistory(const base::ListValue& args) {
+    // The history of that Workspace (issue #345). A Workspace that has not
+    // visited a page has no service, and an empty history.
     BrowserWindowInterface* browser = GetBrowser();
+    std::optional<aerie_workspaces::WorkspaceId> workspace =
+        aerie_workspaces::WorkspaceId::FromString(WorkspaceArg(args, 1));
+    if (!browser || !workspace) {
+      return Fail(args, "bad history");
+    }
     history::HistoryService* history =
-        browser ? HistoryServiceFactory::GetForProfile(
-                      browser->GetProfile(), ServiceAccessType::EXPLICIT_ACCESS)
-                : nullptr;
-    if (!history || WorkspaceArg(args, 1).empty()) {
-      return Fail(args, "no history");
+        aerie_workspaces::WorkspaceHistoryServiceFactory::
+            GetForWorkspaceIfExists(browser->GetProfile(), *workspace);
+    if (!history) {
+      AllowJavascript();
+      ResolveJavascriptCallback(args[0], base::Value(base::ListValue()));
+      return;
     }
     history::QueryOptions options;
     options.max_count = 500;

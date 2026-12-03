@@ -18,6 +18,7 @@
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
 #include "chrome/browser/aerie_tab_model/workspace_erase_host.h"
+#include "chrome/browser/history/history_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -25,6 +26,7 @@
 #include "components/aerie_tab_model/auto_file_controller.h"
 #include "components/aerie_tab_model/tab_model_prefs.h"
 #include "components/aerie_tab_model/tab_model_types.h"
+#include "components/aerie_workspaces/workspace_history.h"
 #include "components/aerie_workspaces/workspace_list.h"
 #include "components/aerie_workspaces/workspace_partition.h"
 #include "components/prefs/pref_service.h"
@@ -61,6 +63,13 @@ TabModelService::TabModelService(Profile* profile)
   // The read runs on the pool; only the merge comes back to this sequence.
   persistence_.Load(base::BindOnce(&TabModelService::OnModelLoaded,
                                    base::Unretained(this)));
+  // History per Workspace (issue #345): which URLs a Workspace records is
+  // Chrome's rule, and erasing a Workspace removes its history files.
+  aerie_workspaces::WorkspaceHistoryServiceFactory::SetCanAddUrlCallback(
+      base::BindRepeating(&CanAddURLToHistory));
+  history_eraser_registration_ =
+      aerie_workspaces::WorkspaceHistoryServiceFactory::RegisterEraser(
+          profile_, &eraser_registry_);
   erase_host_ = std::make_unique<WorkspaceEraseHost>(profile_, this);
   eraser_ = std::make_unique<aerie_workspaces::WorkspaceEraser>(
       erase_host_.get(), &eraser_registry_);
@@ -307,6 +316,9 @@ bool TabModelService::ActivateTestWorkspace(const std::string& id) {
 #endif
 
 void TabModelService::Shutdown() {
+  history_eraser_registration_.RunAndReset();
+  aerie_workspaces::WorkspaceHistoryServiceFactory::ShutdownForContext(
+      profile_);
   adapter_->SetRecordKeptCallback(base::RepeatingClosure());
   restore_pass_.reset();
   auto_file_.reset();

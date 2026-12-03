@@ -13,6 +13,8 @@ source_set("aerie_workspaces") {
   sources = [
     "workspace_eraser.cc",
     "workspace_eraser.h",
+    "workspace_history.cc",
+    "workspace_history.h",
     "workspace_id.h",
     "workspace_orphans.cc",
     "workspace_orphans.h",
@@ -21,10 +23,14 @@ source_set("aerie_workspaces") {
   ]
   public_deps = [
     ":extension_policy",
+    ":history_target",
     ":list",
     ":partition",
     "//base",
     "//components/aerie_tab_model",
+    "//components/history/content/browser",
+    "//components/history/core/browser",
+    "//components/version_info",
     "//content/public/browser",
     "//crypto",
     "//url",
@@ -59,6 +65,23 @@ source_set("partition") {
   ]
 }
 
+# Which history a tab records into, and which renderers a visited-link table
+# reaches (issue #345, ADR 0006 gap G8). Apart from the rest so that
+# //components/visitedlink and //components/history can use it without the Tab
+# Model.
+source_set("history_target") {
+  sources = [
+    "workspace_history_target.cc",
+    "workspace_history_target.h",
+    "workspace_id.h",
+  ]
+  public_deps = [
+    ":partition",
+    "//base",
+    "//content/public/browser",
+  ]
+}
+
 # Which extensions may run in a Workspace (issue #347, ADR 0006 decision D3).
 # Used by //extensions/browser, so it depends on nothing of the Tab Model.
 source_set("extension_policy") {
@@ -78,6 +101,8 @@ source_set("unit_tests") {
   sources = [
     "extension_policy_unittest.cc",
     "workspace_eraser_unittest.cc",
+    "workspace_history_target_unittest.cc",
+    "workspace_history_unittest.cc",
     "workspace_id_unittest.cc",
     "workspace_list_unittest.cc",
     "workspace_orphans_unittest.cc",
@@ -90,6 +115,7 @@ source_set("unit_tests") {
     ":list",
     "//base",
     "//base/test:test_support",
+    "//components/history/core/browser",
     "//components/prefs:test_support",
     "//content/public/browser",
     "//content/test:test_support",

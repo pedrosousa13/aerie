@@ -1,0 +1,334 @@
+Aerie-Purpose: Send a visited-link table only to the renderers of its own Workspace partition, and keep a Workspace's table file in its directory.
+Aerie-Upstream-Area: components/visitedlink/browser (visitedlink_event_listener.cc, visitedlink_event_listener.h, visitedlink_writer.cc, visitedlink_writer.h, partitioned_visitedlink_writer.cc, partitioned_visitedlink_writer.h, BUILD.gn, DEPS)
+Aerie-Kind: hook
+
+Issue #345 (ADR 0006, gap G8), the security half. VisitedLinkEventListener sent its table to every renderer of the
+browser context. It now asks aerie_workspaces::VisitedTableReaches (overlay, components/aerie_workspaces/
+workspace_history_target.h) for each renderer, with the Workspace of its writer (none for the profile's): a Workspace
+table reaches only the renderers of that Workspace's persistent partition, and the profile's table reaches no
+renderer of any Workspace partition, a malformed or in-memory one included. A Workspace's history is made after its
+first renderer, so when its table is built the listener also adds the Workspace's renderers that exist already.
+Both writers take the Workspace id and hand it to their listener; the unpartitioned writer keeps its file in the
+Workspace's partition directory.
+
+--- a/components/visitedlink/browser/visitedlink_event_listener.h
++++ b/components/visitedlink/browser/visitedlink_event_listener.h
+@@ -7,11 +7,13 @@
+ 
+ #include <map>
+ #include <memory>
++#include <optional>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/read_only_shared_memory_region.h"
+ #include "base/scoped_multi_source_observation.h"
+ #include "base/timer/timer.h"
++#include "components/aerie_workspaces/workspace_id.h"
+ #include "components/visitedlink/browser/partitioned_visitedlink_writer.h"
+ #include "components/visitedlink/browser/visitedlink_writer.h"
+ #include "content/public/browser/render_process_host_creation_observer.h"
+@@ -37,13 +39,22 @@
+       public content::RenderProcessHostObserver,
+       public content::RenderWidgetHostObserver {
+  public:
+-  explicit VisitedLinkEventListener(content::BrowserContext* browser_context);
++  // `workspace` (Aerie, issue #345, ADR 0006 gap G8): the Workspace whose
++  // history the writer of this listener serves. The table goes to the
++  // renderers of that Workspace's partition and to no other. With none, the
++  // table is the profile's and goes to every renderer that is in no Workspace
++  // partition. The check is aerie_workspaces::VisitedTableReaches.
++  explicit VisitedLinkEventListener(
++      content::BrowserContext* browser_context,
++      std::optional<aerie_workspaces::WorkspaceId> workspace = std::nullopt);
+ 
+   // Used by PartitionedVisitedLinkWriter to provide and store a raw pointer to
+   // the owning object.
+-  VisitedLinkEventListener(content::BrowserContext* browser_context,
+-                           PartitionedVisitedLinkWriter* partitioned_writer,
+-                           bool is_pseudo_partitioned);
++  VisitedLinkEventListener(
++      content::BrowserContext* browser_context,
++      PartitionedVisitedLinkWriter* partitioned_writer,
++      bool is_pseudo_partitioned,
++      std::optional<aerie_workspaces::WorkspaceId> workspace = std::nullopt);
+ 
+   VisitedLinkEventListener(const VisitedLinkEventListener&) = delete;
+   VisitedLinkEventListener& operator=(const VisitedLinkEventListener&) = delete;
+@@ -76,6 +87,13 @@
+  private:
+   void CommitVisitedLinks();
+ 
++  // Whether the table of this listener may go to `rph`: it is in the browser
++  // context, and its partition is one the table may reach.
++  bool ServesProcess(content::RenderProcessHost* rph) const;
++
++  // Starts to send updates to `rph`, and sends it the table.
++  void AddProcess(content::RenderProcessHost* rph);
++
+   // The default Timer to use for coalescing events. This should not be used
+   // directly to allow overriding it in tests. Instead, |coalesce_timer_|
+   // should be used.
+@@ -111,6 +129,9 @@
+ 
+   // Whether the visited link hashtable is pseudo-partitioned.
+   bool is_pseudo_partitioned_ = false;
++
++  // The Workspace whose table this is, or none for the profile's.
++  std::optional<aerie_workspaces::WorkspaceId> workspace_;
+ };
+ 
+ }  // namespace visitedlink
+--- a/components/visitedlink/browser/visitedlink_event_listener.cc
++++ b/components/visitedlink/browser/visitedlink_event_listener.cc
+@@ -9,6 +9,7 @@
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/time/time.h"
++#include "components/aerie_workspaces/workspace_history_target.h"
+ #include "components/visitedlink/browser/visitedlink_delegate.h"
+ #include "components/visitedlink/common/visitedlink.mojom.h"
+ #include "content/public/browser/navigation_handle.h"
+@@ -16,6 +17,7 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/render_widget_host.h"
+ #include "content/public/browser/render_widget_host_iterator.h"
++#include "content/public/browser/storage_partition.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ 
+ using base::Time;
+@@ -147,18 +149,22 @@
+ };
+ 
+ VisitedLinkEventListener::VisitedLinkEventListener(
+-    content::BrowserContext* browser_context)
++    content::BrowserContext* browser_context,
++    std::optional<aerie_workspaces::WorkspaceId> workspace)
+     : coalesce_timer_(&default_coalesce_timer_),
+-      browser_context_(browser_context) {}
++      browser_context_(browser_context),
++      workspace_(std::move(workspace)) {}
+ 
+ VisitedLinkEventListener::VisitedLinkEventListener(
+     content::BrowserContext* browser_context,
+     PartitionedVisitedLinkWriter* partitioned_writer,
+-    bool is_pseudo_partitioned)
++    bool is_pseudo_partitioned,
++    std::optional<aerie_workspaces::WorkspaceId> workspace)
+     : coalesce_timer_(&default_coalesce_timer_),
+       partitioned_writer_(partitioned_writer),
+       browser_context_(browser_context),
+-      is_pseudo_partitioned_(is_pseudo_partitioned) {}
++      is_pseudo_partitioned_(is_pseudo_partitioned),
++      workspace_(std::move(workspace)) {}
+ 
+ VisitedLinkEventListener::~VisitedLinkEventListener() {
+   if (!pending_visited_links_.empty())
+@@ -172,6 +178,19 @@
+   if (!table_region_.IsValid())
+     return;
+ 
++  // Aerie (issue #345): the history of a Workspace is made on its first visit,
++  // after the renderers of the Workspace exist, so none of them was added when
++  // it was created. Add the ones that are there now.
++  if (workspace_) {
++    for (auto it = content::RenderProcessHost::AllHostsIterator();
++         !it.IsAtEnd(); it.Advance()) {
++      content::RenderProcessHost* rph = it.GetCurrentValue();
++      if (ServesProcess(rph) && !updaters_.contains(rph->GetID())) {
++        AddProcess(rph);
++      }
++    }
++  }
++
+   // Send to all RenderProcessHosts.
+   for (auto& updater : updaters_) {
+     // Make sure to not send to incognito renderers.
+@@ -280,15 +299,29 @@
+   pending_visited_links_.clear();
+ }
+ 
++bool VisitedLinkEventListener::ServesProcess(
++    content::RenderProcessHost* rph) const {
++  if (browser_context_ != rph->GetBrowserContext()) {
++    return false;
++  }
++  content::StoragePartition* partition = rph->GetStoragePartition();
++  return partition && aerie_workspaces::VisitedTableReaches(
++                          workspace_, partition->GetConfig());
++}
++
+ void VisitedLinkEventListener::OnRenderProcessHostCreated(
+     content::RenderProcessHost* rph) {
+-  if (browser_context_ != rph->GetBrowserContext())
++  if (!ServesProcess(rph))
+     return;
+ 
+   // Happens on browser start up.
+   if (!table_region_.IsValid())
+     return;
+ 
++  AddProcess(rph);
++}
++
++void VisitedLinkEventListener::AddProcess(content::RenderProcessHost* rph) {
+   std::unique_ptr<content::RenderWidgetHostIterator> widgets(
+       content::RenderWidgetHost::GetRenderWidgetHosts());
+   while (auto* rwh = widgets->GetNextHost()) {
+--- a/components/visitedlink/browser/visitedlink_writer.h
++++ b/components/visitedlink/browser/visitedlink_writer.h
+@@ -9,6 +9,7 @@
+ #include <stdint.h>
+ 
+ #include <memory>
++#include <optional>
+ #include <set>
+ #include <vector>
+ 
+@@ -27,6 +28,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "build/build_config.h"
++#include "components/aerie_workspaces/workspace_id.h"
+ #include "components/visitedlink/common/visitedlink_common.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -78,9 +80,14 @@
+     virtual void Reset(bool invalidate_hashes) = 0;
+   };
+ 
++  // `workspace` (Aerie, issue #345): the Workspace whose history this writer
++  // serves. Its table goes to the renderers of that Workspace's partition only,
++  // and its file is kept in the Workspace's partition directory.
+   VisitedLinkWriter(content::BrowserContext* browser_context,
+                     VisitedLinkDelegate* delegate,
+-                    bool persist_to_disk);
++                    bool persist_to_disk,
++                    std::optional<aerie_workspaces::WorkspaceId> workspace =
++                        std::nullopt);
+ 
+   // In unit test mode, we allow the caller to optionally specify the database
+   // filename so that it can be run from a unit test. The directory where this
+@@ -378,6 +385,9 @@
+   // VisitedLinkEventListener to handle incoming events.
+   std::unique_ptr<Listener> listener_;
+ 
++  // The Workspace whose history this writer serves (Aerie, issue #345).
++  std::optional<aerie_workspaces::WorkspaceId> workspace_;
++
+   // Task runner for posting file tasks.
+   scoped_refptr<base::SequencedTaskRunner> file_task_runner_ =
+       base::ThreadPool::CreateSequencedTaskRunner(
+--- a/components/visitedlink/browser/visitedlink_writer.cc
++++ b/components/visitedlink/browser/visitedlink_writer.cc
+@@ -27,6 +27,7 @@
+ #include "base/threading/thread_restrictions.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "components/aerie_workspaces/workspace_partition.h"
+ #include "components/visitedlink/browser/visitedlink_delegate.h"
+ #include "components/visitedlink/browser/visitedlink_event_listener.h"
+ #include "content/public/browser/browser_context.h"
+@@ -227,12 +228,16 @@
+ 
+ // VisitedLinkWriter ----------------------------------------------------------
+ 
+-VisitedLinkWriter::VisitedLinkWriter(content::BrowserContext* browser_context,
+-                                     VisitedLinkDelegate* delegate,
+-                                     bool persist_to_disk)
++VisitedLinkWriter::VisitedLinkWriter(
++    content::BrowserContext* browser_context,
++    VisitedLinkDelegate* delegate,
++    bool persist_to_disk,
++    std::optional<aerie_workspaces::WorkspaceId> workspace)
+     : browser_context_(browser_context),
+       delegate_(delegate),
+-      listener_(std::make_unique<VisitedLinkEventListener>(browser_context)),
++      listener_(std::make_unique<VisitedLinkEventListener>(browser_context,
++                                                           workspace)),
++      workspace_(std::move(workspace)),
+       persist_to_disk_(persist_to_disk) {}
+ 
+ VisitedLinkWriter::VisitedLinkWriter(Listener* listener,
+@@ -844,6 +849,11 @@
+     return false;
+ 
+   base::FilePath profile_dir = browser_context_->GetPath();
++  if (workspace_) {
++    // Aerie (issue #345): a Workspace keeps its table next to its history.
++    profile_dir = aerie_workspaces::AerieWorkspacePartition::DirectoryFor(
++        profile_dir, *workspace_);
++  }
+   *filename = profile_dir.Append(FILE_PATH_LITERAL("Visited Links"));
+   return true;
+ }
+--- a/components/visitedlink/browser/partitioned_visitedlink_writer.h
++++ b/components/visitedlink/browser/partitioned_visitedlink_writer.h
+@@ -6,12 +6,14 @@
+ #define COMPONENTS_VISITEDLINK_BROWSER_PARTITIONED_VISITEDLINK_WRITER_H_
+ 
+ #include <map>
++#include <optional>
+ #include <set>
+ 
+ #include "base/compiler_specific.h"
+ #include "base/functional/callback.h"
+ #include "base/gtest_prod_util.h"
+ #include "base/memory/read_only_shared_memory_region.h"
++#include "components/aerie_workspaces/workspace_id.h"
+ #include "components/visitedlink/common/visitedlink_common.h"
+ #include "components/visitedlink/core/visited_link.h"
+ #include "content/public/browser/browser_context.h"
+@@ -77,9 +79,13 @@
+     virtual void UpdateOriginSalts() = 0;
+   };
+ 
+-  PartitionedVisitedLinkWriter(content::BrowserContext* browser_context,
+-                               VisitedLinkDelegate* delegate,
+-                               bool use_constant_salt = false);
++  // `workspace` (Aerie, issue #345): the Workspace whose history this writer
++  // serves. Its table goes to the renderers of that Workspace's partition only.
++  PartitionedVisitedLinkWriter(
++      content::BrowserContext* browser_context,
++      VisitedLinkDelegate* delegate,
++      bool use_constant_salt = false,
++      std::optional<aerie_workspaces::WorkspaceId> workspace = std::nullopt);
+ 
+   // This constructor is used by unit tests.
+   PartitionedVisitedLinkWriter(std::unique_ptr<Listener> listener,
+--- a/components/visitedlink/browser/partitioned_visitedlink_writer.cc
++++ b/components/visitedlink/browser/partitioned_visitedlink_writer.cc
+@@ -210,12 +210,14 @@
+ PartitionedVisitedLinkWriter::PartitionedVisitedLinkWriter(
+     content::BrowserContext* browser_context,
+     VisitedLinkDelegate* delegate,
+-    bool use_constant_salt)
++    bool use_constant_salt,
++    std::optional<aerie_workspaces::WorkspaceId> workspace)
+     : browser_context_(browser_context),
+       delegate_(delegate),
+       listener_(std::make_unique<VisitedLinkEventListener>(browser_context,
+                                                            this,
+-                                                           use_constant_salt)),
++                                                           use_constant_salt,
++                                                           std::move(workspace))),
+       use_constant_salt_(use_constant_salt) {
+   if (use_constant_salt_) {
+     is_pseudo_partitioned_ = true;
+--- a/components/visitedlink/browser/BUILD.gn
++++ b/components/visitedlink/browser/BUILD.gn
+@@ -15,6 +15,7 @@
+ 
+   deps = [
+     "//base",
++    "//components/aerie_workspaces:history_target",
+     "//components/visitedlink/common",
+     "//components/visitedlink/core",
+     "//content/public/browser",
+--- a/components/visitedlink/browser/DEPS
++++ b/components/visitedlink/browser/DEPS
+@@ -1,4 +1,5 @@
+ include_rules = [
++  "+components/aerie_workspaces",
+   "+content/public/browser",
+   "+net",
+   "+third_party/blink/public/common",
