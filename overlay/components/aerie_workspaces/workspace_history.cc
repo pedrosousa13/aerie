@@ -14,7 +14,6 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
-#include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
@@ -71,7 +70,7 @@ class WorkspaceHistoryClient : public history::HistoryClient {
   }
   void NotifyProfileError(sql::InitStatus init_status,
                           const std::string& diagnostics) override {
-    LOG(ERROR) << "Workspace history database error: " << diagnostics;
+    // Nothing is logged about a Workspace: its id is private.
   }
   std::unique_ptr<history::HistoryBackendClient> CreateBackendClient()
       override {
@@ -135,7 +134,6 @@ class Services : public base::SupportsUserData::Data {
     // backend (which needs the directory) opens its databases on its own
     // sequence.
     if (!base::CreateDirectory(directory)) {
-      LOG(ERROR) << "Cannot make the history directory of a Workspace";
       return nullptr;
     }
     auto service = std::make_unique<history::HistoryService>(
