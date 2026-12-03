@@ -97,17 +97,29 @@ TEST(WorkspacePermissionKeyTest, OwnsAPatternOfItsOwnKeyOnly) {
   EXPECT_FALSE(WorkspacePermissionKey().OwnsPattern("[*.]" + host));
 }
 
-TEST(WorkspacePermissionKeyTest, ABadPartitionNameIsTheDefaultKey) {
+// A Workspace-domain partition whose name is no valid id is not the default
+// partition: a worker there must never read the grants of the plain profile
+// origin, so the key is denied (fail closed).
+TEST(WorkspacePermissionKeyTest, ABadPartitionNameIsADeniedKey) {
   content::BrowserTaskEnvironment task_environment;
   content::TestBrowserContext context;
-  for (const char* bad : {"..", "a/b", "A", "a.b", "a b"}) {
-    EXPECT_FALSE(WorkspacePermissionKey::ForPartition(
-                     content::StoragePartitionConfig::Create(
-                         &context, content::kAerieWorkspacePartitionDomain,
-                         bad, false))
-                     .is_workspace())
-        << bad;
+  for (const char* bad : {"..", "a/b", "A", "a.b", "a b", ""}) {
+    const WorkspacePermissionKey key = WorkspacePermissionKey::ForPartition(
+        content::StoragePartitionConfig::Create(
+            &context, content::kAerieWorkspacePartitionDomain, bad, false));
+    EXPECT_TRUE(key.is_denied()) << bad;
+    EXPECT_FALSE(key.is_workspace()) << bad;
   }
+}
+
+TEST(WorkspacePermissionKeyTest, ADeniedKeyNeverFoldsToThePlainOrigin) {
+  const WorkspacePermissionKey denied = WorkspacePermissionKey::Denied();
+  EXPECT_TRUE(denied.is_denied());
+  EXPECT_NE(denied.Fold(Origin()), Origin());
+  EXPECT_TRUE(denied.Fold(Origin()).DomainIs("invalid"));
+  // It is not the key of any Workspace either.
+  EXPECT_NE(denied.Fold(Origin()), Key("ws-a").Fold(Origin()));
+  EXPECT_FALSE(denied.Owns(denied.Fold(Origin())));
 }
 
 TEST(WorkspacePermissionKeyTest, OnlyAWorkspacePartitionMakesAWorkspaceKey) {
@@ -125,8 +137,23 @@ TEST(WorkspacePermissionKeyTest, OnlyAWorkspacePartitionMakesAWorkspaceKey) {
                    content::StoragePartitionConfig::Create(
                        &context, "someotherdomain", "ws-a", false))
                    .is_workspace());
-  EXPECT_FALSE(WorkspacePermissionKey::ForFrame(nullptr).is_workspace());
-  EXPECT_FALSE(WorkspacePermissionKey::ForProcess(nullptr).is_workspace());
+  EXPECT_FALSE(WorkspacePermissionKey::ForPartition(
+                   content::StoragePartitionConfig::CreateDefault(&context))
+                   .is_denied());
+}
+
+// A worker whose process is unknown cannot be placed in a Workspace, so it
+// gets no grant at all.
+TEST(WorkspacePermissionKeyTest, AWorkerWithNoProcessIsDenied) {
+  EXPECT_TRUE(WorkspacePermissionKey::ForProcess(nullptr).is_denied());
+}
+
+// A frame lookup with no frame is the pre-folded worker path (the origins are
+// folded by the caller), so it stays the plain key.
+TEST(WorkspacePermissionKeyTest, ANullFrameIsThePlainKey) {
+  const WorkspacePermissionKey key = WorkspacePermissionKey::ForFrame(nullptr);
+  EXPECT_FALSE(key.is_workspace());
+  EXPECT_FALSE(key.is_denied());
 }
 
 }  // namespace

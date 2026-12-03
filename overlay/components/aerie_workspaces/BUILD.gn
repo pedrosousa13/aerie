@@ -14,6 +14,8 @@ source_set("aerie_workspaces") {
     "workspace_eraser.cc",
     "workspace_eraser.h",
     "workspace_id.h",
+    "workspace_orphans.cc",
+    "workspace_orphans.h",
     "workspace_partition.cc",
     "workspace_partition.h",
     "workspace_tabs.cc",
@@ -21,12 +23,28 @@ source_set("aerie_workspaces") {
   ]
   public_deps = [
     ":extension_policy",
+    ":list",
     ":partition",
     "//base",
     "//components/aerie_tab_model",
     "//content/public/browser",
     "//crypto",
     "//url",
+  ]
+}
+
+# The list of Workspaces that exist, in one profile pref (issue #344). Apart
+# from the rest so that the Tab Model's prefs can register it without content.
+source_set("list") {
+  sources = [
+    "workspace_id.h",
+    "workspace_list.cc",
+    "workspace_list.h",
+  ]
+  public_deps = [
+    "//base",
+    "//components/aerie_tab_model",
+    "//components/prefs",
   ]
 }
 
@@ -63,14 +81,18 @@ source_set("unit_tests") {
     "extension_policy_unittest.cc",
     "workspace_eraser_unittest.cc",
     "workspace_id_unittest.cc",
+    "workspace_list_unittest.cc",
+    "workspace_orphans_unittest.cc",
     "workspace_partition_unittest.cc",
     "workspace_permission_key_unittest.cc",
     "workspace_tabs_unittest.cc",
   ]
   deps = [
     ":aerie_workspaces",
+    ":list",
     "//base",
     "//base/test:test_support",
+    "//components/prefs:test_support",
     "//content/public/browser",
     "//content/test:test_support",
     "//testing/gmock",

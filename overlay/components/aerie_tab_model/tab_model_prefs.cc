@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "components/aerie_workspaces/workspace_list.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 
@@ -21,6 +22,7 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterBooleanPref(kTidyTitles, true);
   registry->RegisterListPref(kTidyOffSites);
   registry->RegisterListPref(kPendingWorkspaceErase);
+  aerie_workspaces::WorkspaceList::RegisterProfilePrefs(registry);
   registry->RegisterBooleanPref(kRenameRulesEnabled, true);
   registry->RegisterListPref(kRenameRules);
 }

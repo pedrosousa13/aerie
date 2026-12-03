@@ -30,10 +30,17 @@ namespace aerie_workspaces {
 // origin, folded with the id of the Workspace into a host that no web page can
 // load (the `.invalid` top-level domain, RFC 6761). The read and the write fold
 // the same way, so a grant made in Workspace A is stored under a key that
-// Workspace B never looks up, and a Workspace that never had a grant reads none.
+// Workspace B never looks up, and a Workspace that never had a grant reads
+// none.
 //
 // The default partition, which is no Workspace, keeps the plain origin and the
 // plain profile map.
+//
+// A partition that claims to be a Workspace's but cannot be placed (a bad
+// partition name, a worker with no process) is not the default partition: its
+// key is "denied", which folds to a key that no grant is ever stored under, and
+// which a caller turns into a denial. Falling back to the plain origin would
+// hand the profile's grants to a Workspace worker (fail closed).
 //
 // The key holds only a WorkspaceId (workspace_id.h: lowercase letters, digits
 // and '-'); any other partition counts as the default one. The id is never
@@ -47,39 +54,56 @@ class WorkspacePermissionKey {
   explicit WorkspacePermissionKey(const WorkspaceId& workspace_id)
       : workspace_id_(workspace_id.value()) {}
 
+  // The key of a request that cannot be placed. See the class comment.
+  static WorkspacePermissionKey Denied() {
+    WorkspacePermissionKey key;
+    key.denied_ = true;
+    return key;
+  }
+
   static WorkspacePermissionKey ForPartition(
       const content::StoragePartitionConfig& config) {
     if (config.partition_domain() != content::kAerieWorkspacePartitionDomain) {
       return WorkspacePermissionKey();
     }
-    // A partition name that is no valid id gives the default key.
+    // A Workspace-domain partition whose name is no valid id is denied.
     std::optional<WorkspaceId> id =
         WorkspaceId::FromString(config.partition_name());
-    return id ? WorkspacePermissionKey(*id) : WorkspacePermissionKey();
+    return id ? WorkspacePermissionKey(*id) : Denied();
   }
 
-  // The key of the Workspace whose partition holds the frame. Null: default.
+  // The key of the Workspace whose partition holds the frame. Null: default
+  // (the lookup of a worker, whose origins the caller folded already).
   static WorkspacePermissionKey ForFrame(content::RenderFrameHost* frame) {
     return frame ? ForProcess(frame->GetProcess()) : WorkspacePermissionKey();
   }
 
   // The key of the Workspace whose partition holds the process (a worker has a
-  // process and no frame). Null: default.
+  // process and no frame). A null process, or one with no partition, is
+  // denied: the Workspace is not known, and the plain origin is not its own.
   static WorkspacePermissionKey ForProcess(content::RenderProcessHost* host) {
-    return host ? ForPartition(host->GetStoragePartition()->GetConfig())
-                : WorkspacePermissionKey();
+    if (!host || !host->GetStoragePartition()) {
+      return Denied();
+    }
+    return ForPartition(host->GetStoragePartition()->GetConfig());
   }
 
   bool is_workspace() const { return !workspace_id_.empty(); }
+  bool is_denied() const { return denied_; }
   const std::string& workspace_id() const { return workspace_id_; }
 
   // The URL to look up or write in the profile's content settings for
   // `origin`. For the default key, `origin` itself; for an empty or invalid
   // URL, also `origin` (a wildcard secondary origin stays a wildcard). For a
-  // Workspace: https://<hex of the origin, in labels>.<id>.grants.aerie.invalid/
+  // Workspace:
+  // https://<hex of the origin, in labels>.<id>.grants.aerie.invalid/
   // The hex is the whole serialisation of the origin, so two origins never
-  // share a key and nothing is hashed.
+  // share a key and nothing is hashed. For a denied key, a fixed key that no
+  // grant is stored under.
   GURL Fold(const GURL& origin) const {
+    if (denied_) {
+      return GURL(std::string("https://denied") + kHostSuffix + "/");
+    }
     if (!is_workspace() || !origin.is_valid() || origin.is_empty()) {
       return origin;
     }
@@ -143,6 +167,7 @@ class WorkspacePermissionKey {
   }
 
   std::string workspace_id_;
+  bool denied_ = false;
 };
 
 }  // namespace aerie_workspaces
