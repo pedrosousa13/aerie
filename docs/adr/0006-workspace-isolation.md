@@ -188,8 +188,11 @@ the UI):
 6. **WebUI and `chrome://`/`aerie://` pages in a Workspace tab are unverified.** `GetSiteInstanceForNewTab` creates
    WebUI with `CreateForURL`, in the default partition. A new-tab page in a Workspace must be tested on the train; if a
    fixed non-default partition cannot host the new-tab page, the new tab starts as a Workspace blank page.
-7. **The Workspace list lives in one profile pref.** Clear-data, the Bench, history and the sidebar all enumerate it
-   (to be written in M5; the prototype has no list).
+7. **The Workspace list lives in one profile pref** (`aerie.workspaces.list`, #344). Clear-data, erase, orphan
+   detection, the Bench, history and the sidebar all enumerate it, not the tabs: a Workspace with no tab is still a
+   Workspace, and its data is never an orphan. Creating a Workspace lists it; `EraseWorkspaceData` unlists it. A profile
+   from before the list is seeded from the Tab Model when it loads. Whole orphan directories are deleted only by a
+   "Clear browsing data" of all time that is not narrowed to some sites.
 8. **Test hook for the Bench.** The model exposes `OpenInWorkspace(url, id)` and `MoveToWorkspace(tab, id)` to a WebUI
    message handler, as `chrome://filters` exposes `aerieFilters.*` to `filter_lists`. The Bench drives them over CDP.
 9. **Workspaces are off in incognito windows** and in app/popup windows that are not tabs of the main window.
