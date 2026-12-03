@@ -54,6 +54,9 @@ The built-in, on-device clean-up of a title (#146). It drops a trailing site nam
 **Workspace**
 A context such as work, personal or a side project, inside one window (stories 91 to 95). It has its own name, icon, Workspace colour, Favorites, Pinned tabs and Today tabs, and its own cookies and site storage, as one storage partition in one profile ([ADR 0006](docs/adr/0006-workspace-isolation.md)). Every tab belongs to a Workspace. The Workspace record lives in the Tab Model and syncs later.
 
+**Allow in all Workspaces**
+A per-extension setting on the extension's details page in `chrome://extensions` (#347, ADR 0006 decision D3). Off until the user turns it on, for every extension. While it is off, the extension runs only in tabs that are in no Workspace: its content scripts do not run in a Workspace tab, its `webRequest` listeners and `declarativeNetRequest` rules see no request of one, and it cannot inject a script there. A component extension, such as the PDF viewer, always runs. Only the extensions page writes it. A password manager extension (#323) needs it on to fill in a Workspace tab.
+
 **Workspace colour**
 The hue of a Workspace: one of eight presets (dusk, tide, moss, ember, lilac, slate, sand, mint) or a custom colour. Every Theme draws it in its own way. It is separate from the Theme and does not choose light or dark.
 

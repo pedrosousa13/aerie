@@ -141,6 +141,7 @@ source_set("browser_tests") {
     "sleep_controller_browsertest.cc",
     "tab_archiver_browsertest.cc",
     "workspace_browsertest.cc",
+    "workspace_extensions_browsertest.cc",
   ]
   deps = [
     ":aerie_tab_model",
@@ -148,6 +149,8 @@ source_set("browser_tests") {
     "//chrome/app:generated_resources",
     "//base/test:test_support",
     "//chrome/browser:browser",
+    "//chrome/browser/extensions",
+    "//chrome/browser/extensions:test_support",
     "//chrome/browser/profiles:profile",
     "//chrome/test:test_support",
     "//chrome/test:test_support_ui",
@@ -158,6 +161,9 @@ source_set("browser_tests") {
     "//components/prefs",
     "//content/public/browser",
     "//content/test:test_support",
+    "//extensions/browser",
+    "//extensions/common",
+    "//extensions:test_support",
     "//net:test_support",
     "//third_party/blink/public/common",
     "//url",
