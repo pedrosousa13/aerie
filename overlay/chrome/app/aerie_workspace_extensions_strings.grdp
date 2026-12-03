@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 The Aerie Authors
+     You can use, redistribute, and/or modify this source code under
+     the terms of the GPL-3.0 license that can be found in the LICENSE file.
+
+     Strings for the "Allow in all Workspaces" setting of an extension on its details page in
+     chrome://extensions (issue #347, ADR 0006 decision D3).
+     tests/test_workspace_extensions.py checks that every message is used. -->
+<grit-part>
+  <message name="IDS_AERIE_EXTENSIONS_ITEM_ALLOW_IN_ALL_WORKSPACES" desc="Label of the toggle on an extension's details page that lets the extension run in tabs of every Workspace. A Workspace is a named group of tabs with its own cookies and site data.">
+    Allow in all Workspaces
+  </message>
+  <message name="IDS_AERIE_EXTENSIONS_WORKSPACES_INFO_WARNING" desc="Explanation under the toggle that lets an extension run in tabs of every Workspace. Without it, the extension runs only in tabs that are in no Workspace.">
+    Until you allow it, this extension runs only in tabs that are in no Workspace. Allowing it lets the extension read and change the pages and requests of every Workspace, so allow only extensions you trust.
+  </message>
+</grit-part>

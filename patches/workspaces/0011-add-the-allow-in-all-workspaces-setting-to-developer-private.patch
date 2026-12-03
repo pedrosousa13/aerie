@@ -1,0 +1,134 @@
+Aerie-Purpose: Add the "allow in all Workspaces" setting of an extension to the extensions page API, written only by the chrome://extensions page.
+Aerie-Upstream-Area: chrome/common/extensions/api (developer_private.webidl), tools/typescript/definitions, chrome/browser/extensions/api/developer_private
+Aerie-Kind: hook
+
+Issue #347 (ADR 0006 decision D3, threat model M-D1). ExtensionInfo gets `workspacesAccess` (isEnabled: false for
+a component extension, which always runs; isActive: the user's setting, off by default) and
+ExtensionConfigurationUpdate gets `workspacesAccess`. The setting is one key in the extension's ExtensionPrefs
+dictionary (extensions/browser/aerie_workspace_extensions.h). This is the same shape as "Allow in Incognito":
+updateExtensionConfiguration is the only writer, and a change reloads the extension so that every renderer
+process learns the new answer. It is stricter than the incognito toggle in one way: the call must come from a
+WebUI context, a user gesture on an extension page is not enough, so a web page or another extension cannot
+widen what an extension sees of the Workspaces.
+
+--- a/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_functions.cc
+@@ -56,6 +56,7 @@
+ #include "components/signin/public/base/signin_switches.h"
+ #include "components/sync/base/features.h"
+ #include "content/public/common/drop_data.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/crx_installer.h"
+ #include "extensions/browser/disable_reason.h"
+ #include "extensions/browser/extension_file_task_runner.h"
+@@ -160,6 +161,11 @@
+ constexpr char kUnpackedAppsFolder[] = "apps_target";
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ 
++// Aerie (issue #347).
++const char kWorkspacesAccessWebUiOnlyError[] =
++    "Only the extensions page can change where an extension runs in "
++    "Workspaces.";
++
+ const char kCannotUpdateChildAccountProfileSettingsError[] =
+     "Cannot change settings for a child account profile.";
+ 
+@@ -699,6 +705,37 @@
+       return RespondNow(NoSuchExtensionError());
+     }
+   }
++  if (update.workspaces_access) {
++    // Aerie (issue #347, ADR 0006 decision D3, threat model M-D1). This is the
++    // only writer of the setting. Unlike the toggles above, it answers only to
++    // the chrome://extensions page (the gate above already needs that page or a
++    // user gesture): a web page or an extension that holds a user gesture must
++    // not be able to widen what an extension sees of the Workspaces.
++    if (source_context_type() != mojom::ContextType::kWebUi) {
++      return RespondNow(Error(kWorkspacesAccessWebUiOnlyError));
++    }
++    // A component extension always runs everywhere, so it has no setting.
++    if (!Manifest::IsComponentLocation(extension->location()) &&
++        aerie_workspaces_access::IsAllowedInAllWorkspaces(
++            *ExtensionPrefs::Get(browser_context()), update.extension_id) !=
++            *update.workspaces_access) {
++      aerie_workspaces_access::SetAllowedInAllWorkspaces(
++          *ExtensionPrefs::Get(browser_context()), update.extension_id,
++          *update.workspaces_access);
++      // Reloading makes every renderer process learn the new answer (the way
++      // the incognito setting does). `extension` is invalid after it.
++      if (ExtensionRegistry::Get(browser_context())
++              ->enabled_extensions()
++              .Contains(update.extension_id)) {
++        ExtensionRegistrar::Get(browser_context())
++            ->ReloadExtension(update.extension_id);
++      }
++      extension = GetExtensionById(update.extension_id);
++      if (!extension) {
++        return RespondNow(NoSuchExtensionError());
++      }
++    }
++  }
+   if (update.user_scripts_access) {
+     ExtensionSystem::Get(browser_context())
+         ->user_script_manager()
+--- a/chrome/browser/extensions/api/developer_private/extension_info_generator.cc
++++ b/chrome/browser/extensions/api/developer_private/extension_info_generator.cc
+@@ -38,6 +38,7 @@
+ #include "components/signin/public/base/signin_switches.h"
+ #include "components/sync/base/features.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/blocklist_extension_prefs.h"
+ #include "extensions/browser/blocklist_state.h"
+ #include "extensions/browser/extension_allowlist.h"
+@@ -749,6 +750,14 @@
+   info.incognito_access_pending_change = false;
+ #endif
+ 
++  // Aerie (issue #347): "Allow in all Workspaces". A component extension is
++  // always allowed, so it has no toggle.
++  info.workspaces_access.is_enabled =
++      !Manifest::IsComponentLocation(extension.location());
++  info.workspaces_access.is_active =
++      aerie_workspaces_access::IsAllowedInAllWorkspaces(*extension_prefs_,
++                                                        extension.id());
++
+   // User Scripts toggle.
+   info.user_scripts_access.is_enabled =
+       UserScriptManager::IsUserScriptsAPIPermissionAvailable(extension);
+--- a/chrome/common/extensions/api/developer_private.webidl
++++ b/chrome/common/extensions/api/developer_private.webidl
+@@ -226,6 +226,7 @@
+   required AccessModifier incognitoAccess;
+   required AccessModifier userScriptsAccess;
+   required boolean incognitoAccessPendingChange;
++  required AccessModifier workspacesAccess;
+   required sequence<DOMString> installWarnings;
+   required boolean isCommandRegistrationHandledExternally;
+   DOMString launchUrl;
+@@ -278,6 +279,7 @@
+   required DOMString extensionId;
+   boolean fileAccess;
+   boolean incognitoAccess;
++  boolean workspacesAccess;
+   boolean userScriptsAccess;
+   boolean errorCollection;
+   HostAccess hostAccess;
+--- a/tools/typescript/definitions/developer_private.d.ts
++++ b/tools/typescript/definitions/developer_private.d.ts
+@@ -226,6 +226,7 @@
+         incognitoAccess: AccessModifier;
+         userScriptsAccess: AccessModifier;
+         incognitoAccessPendingChange: boolean;
++        workspacesAccess: AccessModifier;
+         installWarnings: string[];
+         isCommandRegistrationHandledExternally: boolean;
+         launchUrl?: string;
+@@ -273,6 +274,7 @@
+         extensionId: string;
+         fileAccess?: boolean;
+         incognitoAccess?: boolean;
++        workspacesAccess?: boolean;
+         userScriptsAccess?: boolean;
+         errorCollection?: boolean;
+         hostAccess?: HostAccess;
