@@ -38,6 +38,7 @@
 #include "components/history/core/browser/history_types.h"
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition_config.h"
@@ -169,8 +170,8 @@ class AerieWorkspaceHistoryBrowserTest : public InProcessBrowserTest {
         base::StringPrintf(
             "document.head.innerHTML = '<style>html, body {margin: 0;}"
             "a {display: block; width: 300px; height: 300px;}"
-            "a:link {background: rgb(0, 0, 255);}"
-            "a:visited {background: rgb(255, 0, 0);}</style>';"
+            "a:link {background-color: rgb(0, 0, 255);}"
+            "a:visited {background-color: rgb(255, 0, 0);}</style>';"
             "document.body.innerHTML = '<a id=\"t\" href=\"%s\">x</a>';",
             embedded_test_server()->GetURL(target).spec().c_str())));
   }
@@ -213,9 +214,13 @@ class AerieWorkspaceHistoryBrowserTest : public InProcessBrowserTest {
   SkColor WaitForLink(content::WebContents* contents,
                       const std::string& target,
                       SkColor wanted) {
+    int attempts = 0;
     SkColor colour = SK_ColorTRANSPARENT;
     Show(contents);
     base::test::RunUntil([&] {
+      if (++attempts > 40) {
+        return true;
+      }
       ShowLinkTo(contents, target);
       colour = LinkColour(contents);
       return colour == wanted;
@@ -285,10 +290,16 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryBrowserTest,
 // the same the other way round.
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryBrowserTest,
                        AVisitedLinkIsVisitedOnlyInItsWorkspace) {
-  content::WebContents* x = OpenIn("ws-x", "/title1.html?x");
-  content::WebContents* y = OpenIn("ws-y", "/title1.html?y");
+  content::WebContents* x = OpenIn("ws-x", "/title1.html");
+  content::WebContents* y = OpenIn("ws-y", "/title2.html");
   ASSERT_TRUE(x);
   ASSERT_TRUE(y);
+  // A visit that a page makes (a click on a link) is the one that the visited
+  // link table keys by the page it came from; a typed address has none.
+  ASSERT_TRUE(content::NavigateToURLFromRenderer(
+      x, embedded_test_server()->GetURL("/title1.html?x")));
+  ASSERT_TRUE(content::NavigateToURLFromRenderer(
+      y, embedded_test_server()->GetURL("/title1.html?y")));
   // The table of each Workspace reaches its own renderer.
   EXPECT_EQ(kVisited, WaitForLink(x, "/title1.html?x", kVisited));
   EXPECT_EQ(kVisited, WaitForLink(y, "/title1.html?y", kVisited));

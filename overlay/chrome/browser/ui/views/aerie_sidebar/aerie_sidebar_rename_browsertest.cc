@@ -29,6 +29,7 @@
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
+#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -559,8 +560,11 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarRenameBrowserTest,
   EXPECT_EQ(window_title.find(u"Renamed"), std::u16string::npos);
 
   // The history entry keeps the real title.
-  history::HistoryService* history = HistoryServiceFactory::GetForProfile(
-      browser()->GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
+  // A tab lives in a Workspace partition, so its visit is in the history of
+  // that Workspace (issue #345), not the profile's.
+  history::HistoryService* history = aerie_tab_model::GetHistoryForWebContents(
+      browser()->tab_strip_model()->GetActiveWebContents(),
+      ServiceAccessType::EXPLICIT_ACCESS);
   ASSERT_TRUE(history);
   std::u16string history_title;
   bool answered = false;

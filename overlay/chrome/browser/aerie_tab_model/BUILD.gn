@@ -197,6 +197,7 @@ source_set("browser_tests") {
     "//components/performance_manager",
     "//components/permissions",
     "//components/prefs",
+    "//components/viz/common",
     "//content/public/browser",
     "//content/test:test_support",
     "//extensions/browser",
