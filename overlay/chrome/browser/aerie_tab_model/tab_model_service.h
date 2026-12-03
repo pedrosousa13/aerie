@@ -82,13 +82,23 @@ class TabModelService : public KeyedService {
   // The injected "exists" check of WorkspaceTabs and the navigator hook.
   bool WorkspaceExists(std::string_view id) const;
   aerie_workspaces::WorkspaceExistsFn workspace_exists_fn();
-  // Every Workspace id this profile may have data for: the Tab Model's own (the
-  // Workspace, the Workspace of every tab and folder) and, in test builds, the
-  // test Workspaces. A damaged id of the Tab Model is left out.
+  // Every Workspace that exists, read from the Workspace list pref (ADR 0006
+  // constraint 7): the one source of truth that "Clear browsing data", erase
+  // and orphan detection enumerate. A Workspace with no tab and no folder is
+  // in it. A profile from before the list is seeded from the Tab Model when it
+  // has loaded. Empty for an off-the-record profile.
   std::vector<aerie_workspaces::WorkspaceId> UsedWorkspaceIds() const;
-  // Removes the partition directories that belong to no Workspace of
-  // UsedWorkspaceIds: "Clear browsing data" calls it (patch 0011).
-  void RemoveOrphanWorkspaceDirectories();
+  // Removes `workspace_id` from the Workspace list. Only the erase calls it,
+  // after it dropped the records. The home and the active Workspace stay
+  // listed: they exist whatever they hold.
+  void UnlistWorkspace(const aerie_workspaces::WorkspaceId& workspace_id);
+  // Removes the partition directories that belong to no listed Workspace:
+  // "Clear browsing data" calls it (patch 0018) with its range and whether it
+  // is narrowed to some sites, and only a clear of all time for every site
+  // deletes anything.
+  void RemoveOrphanWorkspaceDirectories(base::Time delete_begin,
+                                        base::Time delete_end,
+                                        bool filtered);
 
   // Erases everything a Workspace holds (issue #344, ADR 0006 gap G3): closes
   // its tabs, drops its records (the Archive's among them), then erases its
@@ -122,6 +132,8 @@ class TabModelService : public KeyedService {
   void Shutdown() override;
 
  private:
+  // The Workspace of the Tab Model; the default id when its own is damaged.
+  std::string home_workspace_id() const;
   // A tab got a Today record. A tab that is not a brand-new, blank one (session
   // restore, Reopen closed tab, a duplicate) is not a candidate for filing.
   void OnTabInserted(const std::string& record_id, tabs::TabInterface* tab);
@@ -129,13 +141,15 @@ class TabModelService : public KeyedService {
   // watched new tab's page to the auto-filing controller.
   void OnTabChanged(const std::string& record_id, tabs::TabInterface* tab);
 
-  // The one place a Workspace is added through: the next start must not remove
-  // the directory of a Workspace that is back.
+  // The one place a Workspace is added through: lists it, and the next start
+  // must not remove the directory of a Workspace that is back.
   void OnWorkspaceAdded(const aerie_workspaces::WorkspaceId& workspace_id);
+  // Runs once when the Tab Model has been read: lists the Workspaces of a
+  // profile that has none listed yet.
+  void OnModelLoaded(LoadStatus status);
 
   const raw_ptr<Profile> profile_;
 #if BUILDFLAG(AERIE_TEST_WORKSPACES)
-  std::set<std::string> test_workspaces_;
   std::string test_active_workspace_;
 #endif
   // The members below are destroyed in reverse order: the adapter first, then

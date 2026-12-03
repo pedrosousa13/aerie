@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/test/test_future.h"
 #include "chrome/browser/aerie_tab_model/browser_workspace_tabs.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
@@ -25,6 +26,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
+#include "components/aerie_workspaces/workspace_id.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/aerie_workspace_permission_key.h"
@@ -65,7 +67,7 @@ class AerieWorkspacePermissionUiTest : public InProcessBrowserTest {
   }
 
   // The page asks; the prompt is answered by the test auto response, and the
-  // grant goes through PermissionContextBase::UpdateSetting (patch 0010).
+  // grant goes through PermissionContextBase::UpdateSetting (patch 0017).
   std::string RequestNotifications(content::WebContents* contents) {
     // A prompt of a hidden tab waits until the tab is shown.
     TabStripModel* strip = browser()->tab_strip_model();
@@ -77,6 +79,18 @@ class AerieWorkspacePermissionUiTest : public InProcessBrowserTest {
         permissions::PermissionRequestManager::ACCEPT_ALL);
     return content::EvalJs(contents, "Notification.requestPermission()")
         .ExtractString();
+  }
+  // The prompt is dismissed: the request resolves as "default".
+  void DismissNotifications(content::WebContents* contents) {
+    TabStripModel* strip = browser()->tab_strip_model();
+    strip->ActivateTabAt(strip->GetIndexOfWebContents(contents));
+    auto* manager =
+        permissions::PermissionRequestManager::FromWebContents(contents);
+    ASSERT_TRUE(manager);
+    manager->set_auto_response_for_test(
+        permissions::PermissionRequestManager::DISMISS);
+    EXPECT_EQ("default", content::EvalJs(
+                             contents, "Notification.requestPermission()"));
   }
   std::string State(content::WebContents* contents) {
     return content::EvalJs(contents,
@@ -132,6 +146,38 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspacePermissionUiTest,
     // Reset for the other direction.
     map->ClearSettingsForOneType(ContentSettingsType::NOTIFICATIONS);
   }
+}
+
+// The embargo counts of PermissionDecisionAutoBlocker are kept per Workspace:
+// dismissing the prompt again and again in one Workspace blocks the site there
+// and never in another, and erasing the Workspace clears the counts.
+IN_PROC_BROWSER_TEST_F(AerieWorkspacePermissionUiTest,
+                       ARepeatedDismissalInOneWorkspaceDoesNotEmbargoTheOther) {
+  content::WebContents* in_a = OpenIn("ws-a", "/title1.html");
+  content::WebContents* in_b = OpenIn("ws-b", "/title1.html");
+  ASSERT_TRUE(in_a);
+  ASSERT_TRUE(in_b);
+  ASSERT_EQ("prompt", State(in_a));
+  ASSERT_EQ("prompt", State(in_b));
+
+  // The prompt is dismissed until the site is embargoed in A (three
+  // dismissals; one more is allowed for).
+  for (int i = 0; i < 4 && State(in_a) != "denied"; ++i) {
+    DismissNotifications(in_a);
+  }
+  EXPECT_EQ("denied", State(in_a));
+  // Same origin, other Workspace: still asks.
+  EXPECT_EQ("prompt", State(in_b));
+
+  // Erasing A clears its counts: a new A asks again.
+  base::test::TestFuture<void> done;
+  service_->EraseWorkspaceData(
+      *aerie_workspaces::WorkspaceId::FromString("ws-a"), done.GetCallback());
+  ASSERT_TRUE(done.Wait());
+  ASSERT_TRUE(service_->AddTestWorkspace("ws-a"));
+  content::WebContents* back = OpenIn("ws-a", "/title1.html");
+  ASSERT_TRUE(back);
+  EXPECT_EQ("prompt", State(back));
 }
 
 }  // namespace aerie_tab_model

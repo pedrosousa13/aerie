@@ -73,15 +73,15 @@ TEST(WorkspaceOrphansTest, AnEmptyListMakesEveryHashDirectoryAnOrphan) {
 
 TEST(WorkspaceOrphansTest, OnlyAFullRangeUnfilteredClearMayDeleteOrphans) {
   const base::Time now = base::Time::Now();
-  EXPECT_TRUE(
-      OrphanDeletionAllowed(base::Time(), base::Time::Max(), /*filtered=*/false));
+  EXPECT_TRUE(OrphanDeletionAllowed(base::Time(), base::Time::Max(),
+                                    /*filtered=*/false));
   // "Last hour", "last 24 hours" and any other part of the time.
   EXPECT_FALSE(OrphanDeletionAllowed(now - base::Hours(1), base::Time::Max(),
                                      /*filtered=*/false));
   EXPECT_FALSE(OrphanDeletionAllowed(base::Time(), now, /*filtered=*/false));
   // Clear of some sites only.
-  EXPECT_FALSE(
-      OrphanDeletionAllowed(base::Time(), base::Time::Max(), /*filtered=*/true));
+  EXPECT_FALSE(OrphanDeletionAllowed(base::Time(), base::Time::Max(),
+                                     /*filtered=*/true));
 }
 
 }  // namespace

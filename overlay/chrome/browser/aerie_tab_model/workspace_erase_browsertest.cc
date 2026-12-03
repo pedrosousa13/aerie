@@ -15,11 +15,14 @@
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/run_until.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/test_future.h"
+#include "base/time/time.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/values.h"
 #include "chrome/browser/aerie_tab_model/browser_workspace_tabs.h"
@@ -35,12 +38,14 @@
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/chrome_paths_internal.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/aerie_tab_model/archive.h"
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/aerie_tab_model/tab_model_prefs.h"
+#include "components/aerie_workspaces/workspace_list.h"
 #include "components/aerie_workspaces/workspace_partition.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
@@ -209,6 +214,13 @@ class AerieWorkspaceEraseBrowserTest : public InProcessBrowserTest {
     return *WorkspaceId::FromString(workspace);
   }
 
+  static base::FilePath PartitionPathOf(content::WebContents* contents) {
+    return contents->GetPrimaryMainFrame()
+        ->GetProcess()
+        ->GetStoragePartition()
+        ->GetPath();
+  }
+
   base::FilePath Dir(const std::string& workspace) {
     return AerieWorkspacePartition::DirectoryFor(profile_->GetPath(),
                                                  Id(workspace));
@@ -222,21 +234,23 @@ class AerieWorkspaceEraseBrowserTest : public InProcessBrowserTest {
 
   // What "Clear browsing data" does, and waits for the Workspace partitions it
   // queues behind itself: a task that is queued later runs later.
-  void ClearBrowsingData() {
+  // `begin` is the start of the cleared range: null is all time, an hour ago
+  // is "last hour".
+  void ClearBrowsingData(base::Time begin = base::Time()) {
     content::BrowsingDataRemover* remover = profile_->GetBrowsingDataRemover();
     const uint64_t origins =
         content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB;
     {
       content::BrowsingDataRemoverCompletionObserver observer(remover);
       remover->RemoveAndReply(
-          base::Time(), base::Time::Max(),
+          begin, base::Time::Max(),
           content::BrowsingDataRemover::DATA_TYPE_COOKIES |
               content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE,
           origins, &observer);
       observer.BlockUntilCompletion();
     }
     content::BrowsingDataRemoverCompletionObserver last(remover);
-    remover->RemoveAndReply(base::Time(), base::Time::Max(),
+    remover->RemoveAndReply(begin, base::Time::Max(),
                             content::BrowsingDataRemover::DATA_TYPE_CACHE,
                             origins, &last);
     last.BlockUntilCompletion();
@@ -553,8 +567,8 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
       Dir("ws-a");
   const base::FilePath dir_b =
       Dir("ws-b");
-  EXPECT_EQ(dir_a, a->GetPrimaryMainFrame()->GetProcess()->GetStoragePartition()->GetPath());
-  EXPECT_EQ(dir_b, b->GetPrimaryMainFrame()->GetProcess()->GetStoragePartition()->GetPath());
+  EXPECT_EQ(dir_a, PartitionPathOf(a));
+  EXPECT_EQ(dir_b, PartitionPathOf(b));
   {
     base::ScopedAllowBlockingForTesting allow_blocking;
     ASSERT_TRUE(base::DirectoryExists(dir_a));
@@ -650,7 +664,8 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   {
     base::ScopedAllowBlockingForTesting allow_blocking;
     ASSERT_TRUE(base::CreateDirectory(dir.AppendASCII("Cache")));
-    ASSERT_TRUE(base::WriteFile(dir.AppendASCII("Cache").AppendASCII("f"), "x"));
+    ASSERT_TRUE(
+        base::WriteFile(dir.AppendASCII("Cache").AppendASCII("f"), "x"));
     ASSERT_TRUE(base::CreateDirectory(other));
   }
   Erase("ws-zombie");
@@ -658,6 +673,167 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   EXPECT_FALSE(base::PathExists(dir));
   EXPECT_TRUE(base::DirectoryExists(other));
   EXPECT_TRUE(profile_->GetPrefs()->GetList(kPendingWorkspaceErase).empty());
+}
+
+// "Last hour" and any clear that is not for all time leave the orphan
+// directories alone: only a clear of everything may delete a whole directory
+// that no Workspace owns.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
+                       ALastHourClearLeavesAnOrphanDirectoryInPlace) {
+  const base::FilePath orphan =
+      AerieWorkspacePartition::RootDirectory(profile_->GetPath())
+          .AppendASCII("0123456789AB");
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::CreateDirectory(orphan.AppendASCII("Cache")));
+  }
+
+  ClearBrowsingData(base::Time::Now() - base::Hours(1));
+  // A deletion that was started wrongly is a task of the thread pool: let the
+  // pool run what it has before looking.
+  base::ThreadPoolInstance::Get()->FlushForTesting();
+  base::RunLoop().RunUntilIdle();
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    EXPECT_TRUE(base::DirectoryExists(orphan));
+  }
+
+  // The control: a clear of everything does delete it.
+  ClearBrowsingData();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    return !base::PathExists(orphan);
+  }));
+}
+
+// A listed Workspace with no tab and no folder is still a Workspace: Clear
+// browsing data leaves its partition directory alone.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
+                       AnEmptyListedWorkspaceKeepsItsPartitionOnClear) {
+  ASSERT_TRUE(service_->AddTestWorkspace("ws-empty"));
+  ASSERT_TRUE(aerie_workspaces::WorkspaceList(profile_->GetPrefs())
+                  .Contains(Id("ws-empty")));
+  // No tab and no folder names it.
+  for (const auto& [record_id, tab] : model()->tabs()) {
+    ASSERT_NE("ws-empty", tab.workspace_id);
+  }
+  for (const auto& [record_id, folder] : model()->folders()) {
+    ASSERT_NE("ws-empty", folder.workspace_id);
+  }
+  const base::FilePath dir = Dir("ws-empty");
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::CreateDirectory(dir.AppendASCII("Cache")));
+  }
+
+  ClearBrowsingData();
+  base::ThreadPoolInstance::Get()->FlushForTesting();
+  base::RunLoop().RunUntilIdle();
+
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  EXPECT_TRUE(base::DirectoryExists(dir));
+}
+
+// Erase takes the Workspace out of the list.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
+                       ErasingAWorkspaceUnlistsIt) {
+  ASSERT_TRUE(aerie_workspaces::WorkspaceList(profile_->GetPrefs())
+                  .Contains(Id("ws-a")));
+  Erase("ws-a");
+  EXPECT_FALSE(aerie_workspaces::WorkspaceList(profile_->GetPrefs())
+                   .Contains(Id("ws-a")));
+  EXPECT_FALSE(service_->WorkspaceExists("ws-a"));
+  EXPECT_TRUE(aerie_workspaces::WorkspaceList(profile_->GetPrefs())
+                  .Contains(Id("ws-b")));
+}
+
+// Chromium keeps the HTTP cache and the code cache of a non-default partition
+// outside the profile's partition directory: on Linux, under the cache
+// directory (~/.cache/<app>/...) when the profile is under ~/.config, and under
+// the disk cache directory when one is configured. The test profile is in a
+// temporary directory, so this fixture configures a disk cache directory to
+// put them out of the profile.
+class AerieWorkspaceCacheDirBrowserTest
+    : public AerieWorkspaceEraseBrowserTest {
+ protected:
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    AerieWorkspaceEraseBrowserTest::SetUpCommandLine(command_line);
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(cache_root_.CreateUniqueTempDir());
+    command_line->AppendSwitchPath("disk-cache-dir", cache_root_.GetPath());
+  }
+
+  // The directory that holds the HTTP cache of the partition of `workspace`
+  // (profile_network_context_service.cc: <disk cache dir>/<partition hash>).
+  base::FilePath HttpCacheDirOf(const std::string& workspace) {
+    return cache_root_.GetPath().Append(Dir(workspace).BaseName());
+  }
+
+  // And its code cache (chrome_content_browser_client.cc: the profile's cache
+  // directory name, then the partition's relative path).
+  base::FilePath CodeCacheDirOf(const std::string& workspace) {
+    base::FilePath profile_cache;
+    chrome::GetUserCacheDirectory(profile_->GetPath(), &profile_cache);
+    return AerieWorkspacePartition::RootDirectory(
+               cache_root_.GetPath().Append(profile_cache.BaseName()))
+        .Append(Dir(workspace).BaseName());
+  }
+
+  void MakeCaches(const std::string& workspace) {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    for (const base::FilePath& dir :
+         {HttpCacheDirOf(workspace).AppendASCII("Cache"),
+          CodeCacheDirOf(workspace).AppendASCII("Code Cache")}) {
+      ASSERT_TRUE(base::CreateDirectory(dir));
+      ASSERT_TRUE(base::WriteFile(dir.AppendASCII("f"), "x"));
+    }
+  }
+
+  base::ScopedTempDir cache_root_;
+};
+
+// Erasing a Workspace leaves nothing on disk (security acceptance criteria):
+// the HTTP cache and the code cache that live outside the profile go too, and
+// another Workspace's stay.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceCacheDirBrowserTest,
+                       ErasingAWorkspaceRemovesItsCachesOutsideTheProfile) {
+  MakeCaches("ws-a");
+  MakeCaches("ws-b");
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::DirectoryExists(HttpCacheDirOf("ws-a")));
+    ASSERT_TRUE(base::DirectoryExists(CodeCacheDirOf("ws-a")));
+  }
+
+  Erase("ws-a");
+
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  EXPECT_FALSE(base::PathExists(HttpCacheDirOf("ws-a")));
+  EXPECT_FALSE(base::PathExists(CodeCacheDirOf("ws-a")));
+  EXPECT_TRUE(base::DirectoryExists(HttpCacheDirOf("ws-b")));
+  EXPECT_TRUE(base::DirectoryExists(CodeCacheDirOf("ws-b")));
+}
+
+// The orphans of a clear of everything lose their caches outside the profile
+// as well.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceCacheDirBrowserTest,
+                       AnOrphanLosesItsCachesOutsideTheProfileToo) {
+  // "ws-gone" is listed by no one: its directory is an orphan.
+  MakeCaches("ws-gone");
+  const base::FilePath partition_dir = Dir("ws-gone");
+  {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    ASSERT_TRUE(base::CreateDirectory(partition_dir));
+  }
+
+  ClearBrowsingData();
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    base::ScopedAllowBlockingForTesting allow_blocking;
+    return !base::PathExists(partition_dir) &&
+           !base::PathExists(HttpCacheDirOf("ws-gone")) &&
+           !base::PathExists(CodeCacheDirOf("ws-gone"));
+  }));
 }
 
 // The same call serves the in-memory partition of a Private Workspace.
@@ -686,7 +862,8 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
             content::EvalJs(again, "localStorage.getItem('who') === null"));
 }
 
-// An id that is not a Workspace id cannot be built, so it cannot reach an erase.
+// An id that is not a Workspace id cannot be built, so it cannot reach an
+// erase.
 // An id of a Workspace that has no data leaves the others alone.
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
                        ErasingAnUnknownWorkspaceLeavesTheOthersAlone) {

@@ -123,16 +123,31 @@ class GrantSplitTest(unittest.TestCase):
         patch = self.patch("0017-split-permission-grants-by-workspace.patch")
         self.assertIn("WorkspacePermissionKey::ForProcess(rph)", patch)
         self.assertIn("worker_key.Fold(", patch)
+        # Fail closed: a worker that cannot be placed is denied, never read at the plain origin.
+        self.assertIn("if (worker_key.is_denied()) {", patch)
+        self.assertIn("if (!render_process_host) {", patch)
+
+    def test_the_embargo_counts_are_kept_per_workspace(self):
+        patch = self.patch("0017-split-permission-grants-by-workspace.patch")
+        self.assertIn("+            embargo_origin, request->GetContentSettingsType(),", patch)
+        self.assertIn("autoblocker->RemoveEmbargoAndResetCounts(embargo_origin,", patch)
+        self.assertIn(".Fold(requesting_origin),\n+                content_settings_type_);", patch)
         # The old answer, "a worker of a Workspace always asks", is gone.
         self.assertNotIn("a worker of a Workspace never reads it, and asks", patch)
 
     def test_clear_browsing_data_also_removes_orphan_partition_directories(self):
         patch = self.patch("0018-clear-browsing-data-in-every-workspace-partition.patch")
-        self.assertIn("aerie_tab_model::RemoveOrphanWorkspaceDirectories(profile_)", patch)
+        self.assertIn("aerie_tab_model::RemoveOrphanWorkspaceDirectories(", patch)
+        # Only a clear of all time, for every site, may delete a whole directory.
+        self.assertIn("!filter_builder->MatchesAllOriginsAndDomains()", patch)
+        self.assertIn("delete_begin, delete_end", patch)
         host = (TAB_MODEL / "workspace_erase_host.cc").read_text()
         # Only a real directory with the name of a partition hash, and not a link, is deleted.
         self.assertIn("IsPartitionDirectoryName(name)", host)
         self.assertIn("!base::IsLink(dir)", host)
+        # Which directories are orphans is decided from the Workspace list, on the UI thread.
+        self.assertIn("service_->UsedWorkspaceIds()", host)
+        self.assertNotIn("known", host)
 
     def test_the_folded_host_is_one_no_page_can_load(self):
         key = (OVERLAY / "content/public/browser/aerie_workspace_permission_key.h").read_text()

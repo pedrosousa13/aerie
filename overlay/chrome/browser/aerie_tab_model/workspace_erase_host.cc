@@ -7,10 +7,13 @@
 #include <algorithm>
 #include <optional>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "base/barrier_closure.h"
+#include "base/memory/ref_counted.h"
+#include "base/synchronization/lock.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -20,14 +23,19 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/chrome_paths_internal.h"
+#include "chrome/common/pref_names.h"
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/aerie_tab_model/tab_model_prefs.h"
 #include "components/aerie_workspaces/workspace_id.h"
+#include "components/aerie_workspaces/workspace_list.h"
+#include "components/aerie_workspaces/workspace_orphans.h"
 #include "components/aerie_workspaces/workspace_partition.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/browser/website_settings_info.h"
@@ -58,6 +66,8 @@ constexpr uint64_t kWipeOrigins =
     content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
     content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB;
 
+constexpr char kTrashSuffix[] = ".aerie-trash";
+
 // Waits for one removal of the BrowsingDataRemover, runs `done` when it ends,
 // and deletes itself. The remover does not own its observers, so whoever
 // creates one hands it over.
@@ -83,10 +93,12 @@ class SelfDeletingRemovalObserver
   base::OnceClosure done_;
 };
 
-// Deletes a directory and everything in it, on the thread pool. An empty path
-// never reaches the delete.
-void DeleteDirectory(const base::FilePath& path, base::OnceClosure done) {
-  if (path.empty()) {
+// Deletes directories and everything in them, on the thread pool. An empty
+// path never reaches the delete.
+void DeleteDirectories(std::vector<base::FilePath> paths,
+                       base::OnceClosure done) {
+  std::erase_if(paths, [](const base::FilePath& path) { return path.empty(); });
+  if (paths.empty()) {
     std::move(done).Run();
     return;
   }
@@ -95,27 +107,170 @@ void DeleteDirectory(const base::FilePath& path, base::OnceClosure done) {
       {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
        base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
       base::BindOnce(
-          [](const base::FilePath& dir) { base::DeletePathRecursively(dir); },
-          path),
+          [](const std::vector<base::FilePath>& dirs) {
+            for (const base::FilePath& dir : dirs) {
+              base::DeletePathRecursively(dir);
+            }
+          },
+          std::move(paths)),
       std::move(done));
 }
 
-// Deletes the partition directories under `root` whose names are not in
-// `known`. Only a real directory with the name of a partition hash is touched:
-// a link, a file or any other name stays.
-void DeleteOrphanDirectories(const base::FilePath& root,
-                             const std::set<std::string>& known) {
+// The directory name that a partition directory has, for `id`.
+std::string DirectoryNameOf(const base::FilePath& profile_path,
+                            const WorkspaceId& id) {
+  return AerieWorkspacePartition::DirectoryFor(profile_path, id)
+      .BaseName()
+      .AsUTF8Unsafe();
+}
+
+// Same as chrome_browser_net::GetDiskCacheDir: the cache directory that policy
+// or the command line chose, or empty.
+base::FilePath ConfiguredDiskCacheDir() {
+  PrefService* local_state =
+      g_browser_process ? g_browser_process->local_state() : nullptr;
+  if (!local_state) {
+    return base::FilePath();
+  }
+  const PrefService::Preference* pref =
+      local_state->FindPreference(prefs::kDiskCacheDir);
+  if (!pref || pref->IsUserControlled()) {
+    return base::FilePath();
+  }
+  const base::FilePath dir = local_state->GetFilePath(prefs::kDiskCacheDir);
+  if (dir.empty() || !dir.IsAbsolute() || dir.ReferencesParent()) {
+    return base::FilePath();
+  }
+  return dir.StripTrailingSeparators();
+}
+
+// Every directory that holds data of the partition whose directory is named
+// `name`: the partition directory in the profile, and the places where
+// Chromium keeps the HTTP cache and the code cache of a non-default partition
+// outside the profile. On Linux, when the profile is under ~/.config, that is
+// the same path under ~/.cache (chrome::GetUserCacheDirectory); with a
+// configured disk cache directory it is <dir>/<name> for the HTTP cache and
+// <dir>/<profile name>/Storage/ext/aerieworkspace/<name> for the code cache
+// (profile_network_context_service.cc, chrome_content_browser_client.cc). Any
+// of them can exist while the partition directory is gone, so erase deletes
+// them all.
+std::vector<base::FilePath> DataDirectoriesOf(
+    const base::FilePath& profile_path,
+    const std::string& name) {
+  const base::FilePath partition_dir =
+      AerieWorkspacePartition::RootDirectory(profile_path).AppendASCII(name);
+  std::vector<base::FilePath> dirs = {partition_dir};
+  base::FilePath cache_of_partition;
+  chrome::GetUserCacheDirectory(partition_dir, &cache_of_partition);
+  if (cache_of_partition != partition_dir) {
+    dirs.push_back(cache_of_partition);
+  }
+  const base::FilePath disk_cache_dir = ConfiguredDiskCacheDir();
+  if (!disk_cache_dir.empty()) {
+    base::FilePath cache_of_profile;
+    chrome::GetUserCacheDirectory(profile_path, &cache_of_profile);
+    dirs.push_back(disk_cache_dir.AppendASCII(name));
+    dirs.push_back(
+        AerieWorkspacePartition::RootDirectory(
+            disk_cache_dir.Append(cache_of_profile.BaseName()))
+            .AppendASCII(name));
+  }
+  return dirs;
+}
+
+// The names of the real directories under `root` that can be partition
+// directories. A link or a file is left out.
+std::vector<std::string> ListPartitionDirectories(
+    const base::FilePath& root) {
+  std::vector<std::string> names;
   base::FileEnumerator entries(root, /*recursive=*/false,
                                base::FileEnumerator::DIRECTORIES);
   for (base::FilePath dir = entries.Next(); !dir.empty();
        dir = entries.Next()) {
     const std::string name = dir.BaseName().AsUTF8Unsafe();
     if (AerieWorkspacePartition::IsPartitionDirectoryName(name) &&
-        !known.contains(name) && !base::IsLink(dir)) {
-      base::DeletePathRecursively(dir);
+        !base::IsLink(dir)) {
+      names.push_back(name);
+    }
+  }
+  return names;
+}
+
+}  // namespace
+
+// The orphan directories of one "Clear browsing data" that were claimed for
+// deletion. A Workspace that is created after the claim is made cancels its
+// directory's name; the thread pool checks the cancellation, under the lock,
+// at the moment it moves a directory out of the way. After that move the
+// directory is gone from its name, so a Workspace that is created later makes
+// a fresh one, and the delete of the moved directory cannot touch it.
+class OrphanClaims : public base::RefCountedThreadSafe<OrphanClaims> {
+ public:
+  // The UI thread: a Workspace whose directory is `name` was created.
+  void Cancel(const std::string& name) {
+    base::AutoLock lock(lock_);
+    cancelled_.insert(name);
+  }
+
+  // The pool: moves each of `dirs` to a name that is no partition's, unless
+  // `name` was cancelled. Returns the moved directories.
+  std::vector<base::FilePath> Claim(const std::string& name,
+                                    const std::vector<base::FilePath>& dirs) {
+    std::vector<base::FilePath> moved;
+    base::AutoLock lock(lock_);
+    if (cancelled_.contains(name)) {
+      return moved;
+    }
+    for (const base::FilePath& dir : dirs) {
+      if (!base::PathExists(dir) || base::IsLink(dir)) {
+        continue;
+      }
+      const base::FilePath trash =
+          dir.DirName().Append(dir.BaseName().value() + kTrashSuffix);
+      base::DeletePathRecursively(trash);
+      if (base::Move(dir, trash)) {
+        moved.push_back(trash);
+      }
+    }
+    return moved;
+  }
+
+ private:
+  friend class base::RefCountedThreadSafe<OrphanClaims>;
+  ~OrphanClaims() = default;
+
+  base::Lock lock_;
+  std::set<std::string> cancelled_;
+};
+
+// An orphan to delete: the name of its partition directory and every
+// directory that holds its data.
+struct OrphanTarget {
+  std::string name;
+  std::vector<base::FilePath> dirs;
+};
+
+// The pool: first removes what an earlier run left half-deleted, then claims
+// and deletes each orphan.
+void ClaimAndDeleteOrphans(const base::FilePath& root,
+                           std::vector<OrphanTarget> targets,
+                           scoped_refptr<OrphanClaims> claims) {
+  base::FileEnumerator leftovers(root, /*recursive=*/false,
+                                 base::FileEnumerator::DIRECTORIES,
+                                 FILE_PATH_LITERAL("*.aerie-trash"));
+  for (base::FilePath dir = leftovers.Next(); !dir.empty();
+       dir = leftovers.Next()) {
+    base::DeletePathRecursively(dir);
+  }
+  for (const OrphanTarget& target : targets) {
+    for (const base::FilePath& trash :
+         claims->Claim(target.name, target.dirs)) {
+      base::DeletePathRecursively(trash);
     }
   }
 }
+
+namespace {
 
 // The Workspace of a tab: the one whose partition the tab was made in.
 std::optional<WorkspaceId> PartitionWorkspace(content::WebContents* contents) {
@@ -165,6 +320,9 @@ void WorkspaceEraseHost::CloseTabs(const WorkspaceId& workspace_id) {
 
 void WorkspaceEraseHost::DropRecords(const WorkspaceId& workspace_id) {
   service_->model()->RemoveWorkspace(workspace_id.value());
+  // The Workspace is gone from the list too, so nothing enumerates it again
+  // (ADR 0006 constraint 7).
+  service_->UnlistWorkspace(workspace_id);
 }
 
 void WorkspaceEraseHost::QueuePending(const WorkspaceId& workspace_id) {
@@ -205,10 +363,12 @@ void WorkspaceEraseHost::ErasePartition(const WorkspaceId& workspace_id,
     QueuePending(workspace_id);
     after_wipes = std::move(done);
   } else {
+    // Not loaded: nothing holds the files open. The partition directory and
+    // the HTTP and code cache outside the profile go together.
     after_wipes = base::BindOnce(
-        &DeleteDirectory,
-        AerieWorkspacePartition::DirectoryFor(profile_->GetPath(),
-                                              workspace_id),
+        &DeleteDirectories,
+        DataDirectoriesOf(profile_->GetPath(),
+                          DirectoryNameOf(profile_->GetPath(), workspace_id)),
         std::move(done));
   }
 
@@ -269,8 +429,9 @@ void WorkspaceEraseHost::RemovePendingDirectories() {
   }
   prefs->SetList(kPendingWorkspaceErase, base::ListValue());
   for (const WorkspaceId& id : ids) {
-    DeleteDirectory(
-        AerieWorkspacePartition::DirectoryFor(profile_->GetPath(), id),
+    DeleteDirectories(
+        DataDirectoriesOf(profile_->GetPath(),
+                          DirectoryNameOf(profile_->GetPath(), id)),
         base::DoNothing());
   }
 }
@@ -282,48 +443,80 @@ void WorkspaceEraseHost::ForgetPending(const WorkspaceId& workspace_id) {
   });
 }
 
-void WorkspaceEraseHost::RemoveOrphanDirectories() {
-  // A directory is named by a hash, which cannot be turned back into an id, so
-  // the known Workspaces are hashed instead: any directory that matches the
-  // hash of no Workspace of the Tab Model is an orphan (a Workspace removed
-  // without an erase, a crash leftover). This is the same idea as Chromium's
-  // own garbage collection of partitions.
-  std::set<std::string> known;
-  auto keep = [&](const WorkspaceId& id) {
-    known.insert(
-        AerieWorkspacePartition::DirectoryFor(profile_->GetPath(), id)
-            .BaseName()
-            .AsUTF8Unsafe());
-  };
-  for (const WorkspaceId& id : service_->UsedWorkspaceIds()) {
-    keep(id);
+void WorkspaceEraseHost::CancelOrphanDeletion(
+    const WorkspaceId& workspace_id) {
+  if (claims_) {
+    claims_->Cancel(DirectoryNameOf(profile_->GetPath(), workspace_id));
   }
-  // A loaded partition of an unknown Workspace has its files open: queue it
+}
+
+void WorkspaceEraseHost::RemoveOrphanDirectories(base::Time delete_begin,
+                                                 base::Time delete_end,
+                                                 bool filtered) {
+  // "Last hour" and a clear of some sites leave the directories alone.
+  if (!aerie_workspaces::OrphanDeletionAllowed(delete_begin, delete_end,
+                                               filtered)) {
+    return;
+  }
+  // The Workspace list of a profile from before the list existed is filled
+  // from the Tab Model when it has loaded; until then it can be incomplete,
+  // and a Workspace missing from it would look like an orphan.
+  if (!service_->loaded()) {
+    return;
+  }
+  // The directories are listed on the pool; which of them are orphans is
+  // decided on the UI thread afterwards, against the list as it is then, so a
+  // Workspace that was created in between is never taken for an orphan.
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+      base::BindOnce(&ListPartitionDirectories,
+                     AerieWorkspacePartition::RootDirectory(
+                         profile_->GetPath())),
+      base::BindOnce(&WorkspaceEraseHost::DeleteOrphans,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void WorkspaceEraseHost::DeleteOrphans(
+    std::vector<std::string> directory_names) {
+  const std::vector<WorkspaceId> used = service_->UsedWorkspaceIds();
+  const std::set<WorkspaceId> listed(used.begin(), used.end());
+  const std::vector<std::string> orphans =
+      aerie_workspaces::FindOrphanDirectoryNames(
+          profile_->GetPath(), directory_names, listed);
+  std::set<std::string> remaining(orphans.begin(), orphans.end());
+  // A loaded partition of an unlisted Workspace has its files open: queue it
   // for the next start, like an erase of a loaded partition.
   profile_->ForEachLoadedStoragePartition(
       [&](content::StoragePartition* partition) {
         const content::StoragePartitionConfig& config = partition->GetConfig();
         std::optional<WorkspaceId> id =
             AerieWorkspacePartition::WorkspaceOf(config);
-        if (id && !config.in_memory()) {
-          const std::string name =
-              AerieWorkspacePartition::DirectoryFor(profile_->GetPath(), *id)
-                  .BaseName()
-                  .AsUTF8Unsafe();
-          if (!known.contains(name)) {
-            QueuePending(*id);
-            known.insert(name);
-          }
+        if (!id || config.in_memory()) {
+          return;
+        }
+        const std::string name = DirectoryNameOf(profile_->GetPath(), *id);
+        if (remaining.erase(name) > 0) {
+          QueuePending(*id);
         }
       });
+  std::vector<OrphanTarget> targets;
+  for (const std::string& name : remaining) {
+    targets.push_back({name, DataDirectoriesOf(profile_->GetPath(), name)});
+  }
+  if (targets.empty()) {
+    return;
+  }
+  claims_ = base::MakeRefCounted<OrphanClaims>();
   base::ThreadPool::PostTask(
       FROM_HERE,
       {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
        base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
-      base::BindOnce(&DeleteOrphanDirectories,
+      base::BindOnce(&ClaimAndDeleteOrphans,
                      AerieWorkspacePartition::RootDirectory(
                          profile_->GetPath()),
-                     std::move(known)));
+                     std::move(targets), claims_));
 }
 
 }  // namespace aerie_tab_model

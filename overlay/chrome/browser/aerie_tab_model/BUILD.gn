@@ -54,7 +54,7 @@ source_set("workspace_hook") {
 }
 
 # The one call that "Clear browsing data" makes to learn which Workspace
-# partitions to visit (issue #344, patches/workspaces/0011). A header with no
+# partitions to visit (issue #344, patches/workspaces/0018). A header with no
 # dependencies of its own, for the same reason as pinned_close_hook; its
 # definition is in workspace_partitions_hook.cc.
 source_set("workspace_partitions_hook") {

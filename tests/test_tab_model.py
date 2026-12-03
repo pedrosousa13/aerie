@@ -217,7 +217,7 @@ class StartupTest(unittest.TestCase):
         text = code(SERVICE / "tab_model_service.cc")
         for call in ("ReadFile", "PathExists", "CreateDirectory", "JSONReader", "WriteJson", "ImportantFileWriter"):
             self.assertNotIn(call, text)
-        self.assertIn("persistence_.Load();", text)
+        self.assertIn("persistence_.Load(", text)
 
     def test_the_read_and_the_parse_run_on_the_io_runner(self):
         text = code(COMPONENT / "tab_model_persistence.cc")

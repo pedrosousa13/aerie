@@ -7,6 +7,7 @@
 
 #include <vector>
 
+#include "base/time/time.h"
 #include "content/public/browser/storage_partition_config.h"
 
 class Profile;
@@ -14,7 +15,7 @@ class Profile;
 namespace aerie_tab_model {
 
 // The one call that "Clear browsing data" makes to learn which Workspace
-// partitions to visit (patches/workspaces/0011, issue #344, ADR 0006 gap G3).
+// partitions to visit (patches/workspaces/0018, issue #344, ADR 0006 gap G3).
 // The partitions of the Workspaces the Tab Model knows, and every Workspace
 // partition that is loaded in this run (in memory ones too, the Private
 // Workspace's among them). The partition directories on disk cannot be turned
@@ -29,10 +30,16 @@ std::vector<content::StoragePartitionConfig> UsedWorkspacePartitions(
     Profile* profile);
 
 // Also made by "Clear browsing data": removes the partition directories on
-// disk that match no Workspace of the Tab Model (a Workspace removed without
-// an erase, a crash leftover). A directory whose partition is loaded waits for
-// the next start. Does nothing for an off-the-record profile.
-void RemoveOrphanWorkspaceDirectories(Profile* profile);
+// disk that match no Workspace of the Workspace list (a Workspace removed
+// without an erase, a crash leftover). A directory whose partition is loaded
+// waits for the next start. `filtered` is true when the clear is narrowed to
+// some sites. Only a clear of all time (`delete_begin` null, `delete_end` max)
+// that is not filtered removes anything. Does nothing for an off-the-record
+// profile.
+void RemoveOrphanWorkspaceDirectories(Profile* profile,
+                                      base::Time delete_begin,
+                                      base::Time delete_end,
+                                      bool filtered);
 
 }  // namespace aerie_tab_model
 

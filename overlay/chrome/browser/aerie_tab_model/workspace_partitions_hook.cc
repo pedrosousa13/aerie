@@ -43,13 +43,17 @@ std::vector<content::StoragePartitionConfig> UsedWorkspacePartitions(
                                                       partitions.end());
 }
 
-void RemoveOrphanWorkspaceDirectories(Profile* profile) {
+void RemoveOrphanWorkspaceDirectories(Profile* profile,
+                                      base::Time delete_begin,
+                                      base::Time delete_end,
+                                      bool filtered) {
   if (!profile || profile->IsOffTheRecord()) {
     return;
   }
   if (TabModelService* service =
           TabModelServiceFactory::GetForProfile(profile)) {
-    service->RemoveOrphanWorkspaceDirectories();
+    service->RemoveOrphanWorkspaceDirectories(delete_begin, delete_end,
+                                              filtered);
   }
 }
 

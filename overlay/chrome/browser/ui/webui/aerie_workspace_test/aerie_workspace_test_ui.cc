@@ -346,7 +346,7 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
 
   // A grant is made for one Workspace: it is written under that Workspace's
   // key, the way a prompt answered in a tab of the Workspace writes it (issue
-  // #344, patches/workspaces/0010). History is per profile until its own issue
+  // #344, patches/workspaces/0017). History is per profile until its own issue
   // splits it by Workspace.
   void HandleSetPermission(const base::ListValue& args) {
     BrowserWindowInterface* browser = GetBrowser();

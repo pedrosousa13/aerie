@@ -10,7 +10,9 @@ chrome/browser/aerie_tab_model/workspace_partitions_hook.h). The calls keep the 
 the data types that live on a StoragePartition. Grants are in the profile map, which the call above clears. The
 header has no dependencies of its own, so the new dep cannot make a cycle; the definition is in
 workspace_partitions_hook.cc. The same call removes the partition directories that match no Workspace of the Tab
-Model (aerie_tab_model::RemoveOrphanWorkspaceDirectories), which the loop above cannot see.
+Workspace list (aerie_tab_model::RemoveOrphanWorkspaceDirectories), which the loop above cannot see. That one only
+deletes when the clear is for all time and not narrowed to some sites; "last hour" and a clear of chosen sites leave the
+directories.
 
 --- a/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
 +++ b/chrome/browser/browsing_data/chrome_browsing_data_remover_delegate.cc
@@ -22,7 +24,7 @@ Model (aerie_tab_model::RemoveOrphanWorkspaceDirectories), which the loop above 
  #include "chrome/browser/autocomplete/zero_suggest_cache_service_factory.h"
  #include "chrome/browser/autofill/autofill_entity_data_manager_factory.h"
  #include "chrome/browser/autofill/entity_suppression_manager_factory.h"
-@@ -1520,6 +1521,30 @@
+@@ -1520,6 +1521,34 @@
  #endif  // !BUILDFLAG(IS_ANDROID)
  
    //////////////////////////////////////////////////////////////////////////////
@@ -45,7 +47,11 @@ Model (aerie_tab_model::RemoveOrphanWorkspaceDirectories), which the loop above 
 +            delete_begin, delete_end, workspace_remove_mask, origin_type_mask,
 +            std::move(workspace_filter_builder));
 +      }
-+      aerie_tab_model::RemoveOrphanWorkspaceDirectories(profile_);
++      // Whole orphan directories go only when everything is cleared, for all
++      // time and for every site: a narrower clear leaves them.
++      aerie_tab_model::RemoveOrphanWorkspaceDirectories(
++          profile_, delete_begin, delete_end,
++          !filter_builder->MatchesAllOriginsAndDomains());
 +    }
 +  }
 +
