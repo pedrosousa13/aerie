@@ -964,15 +964,18 @@ see `tools/aerie_bench/workspace_driver.py` for the JavaScript calls M5's page h
 A test reads the ADR and fails if a row that says "split" has no probe, if any row is waived (`WAIVED_ROWS` must be empty), if any probe is expected to fail, or if `preload` does not cover row 18.
 
 **Known gaps.** None. Every split row of the ADR has a probe, `WAIVED_ROWS` and `EXPECTED_TO_FAIL` are empty.
-Two probes read state that the page cannot reach through a public API, so the network context has test calls for
-them (patch `workspaces/0036`): `GetHostCacheHostsForTesting` (the names in that Workspace's own host cache) and
+Two probes read state that the page cannot reach through a public API, so the network context has two test calls for
+them (patch `workspaces/0036`): `GetHostCacheIdForTesting` (a number that names the host cache the context uses) and
 `HasClientCertChoiceForTesting` (does that Workspace's session remember a client certificate choice for a server).
-`dns` makes a real lookup of a `*.localhost` name in Workspace X (the Bench's resolver refuses every other name but
-loopback) and requires the name in X's host cache and not in Y's. `client_cert` makes a real TLS handshake: the fixture
-server has a second https listener that asks for a client certificate (`FixtureServer.client_cert_port`), the profile
-has none, the browser goes on without one and remembers that for the server in the session of the Workspace that
-asked, and the probe asks both Workspaces. The calls and the `RememberClientCertChoiceForTesting` call of the same
-patch are **not in a release build**: they are marked `[EnableIf=aerie_test_workspaces]` in the mojom, and the C++ under the
+`client_cert` makes a real TLS handshake: the fixture server has a second https listener that asks for a client
+certificate (`FixtureServer.client_cert_port`), the profile has none, the browser goes on without one and remembers
+that for the server in the session of the Workspace that asked, and the probe asks both Workspaces. `dns` cannot look
+for a name in the cache: the Bench's resolver rules answer every name but loopback with "not found", and a loopback
+name (`*.localhost`) is served without the host cache, so no lookup the Bench can make leaves an entry (the first
+version of this probe did a real lookup and its control failed for that reason). So each Workspace makes a real
+lookup, then the page names the host cache of each Workspace: the same Workspace must name one cache twice (control)
+and the other Workspace must name another. That proves the caches are two objects, which is what ADR 0006 row 7
+claims; it does not prove what a lookup writes. The two calls are **not in a release build**: they are marked `[EnableIf=aerie_test_workspaces]` in the mojom, and the C++ under the
 buildflag `AERIE_NETWORK_TEST_HOOKS`, both driven by the GN arg `aerie_test_workspaces`.
 A release build (`./aerie build --release`, `aerie_test_workspaces = false`) has none of them: not in the interface, not in `NetworkContext`, not
 in the test double. A development build has them, behind no switch, and the test page is their only caller. The

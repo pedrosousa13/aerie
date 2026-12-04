@@ -1,4 +1,4 @@
-Aerie-Purpose: Test calls on NetworkContext, in builds with the Workspace test page only, that let the Workspace Bench read the host cache of one network context and look up (and, where a real handshake cannot, set) a client certificate choice in its session, so it can prove two Workspaces do not share either.
+Aerie-Purpose: Test calls on NetworkContext, in builds with the Workspace test page only, that let the Workspace Bench tell which host cache a network context uses and look up a client certificate choice in its session, so it can prove two Workspaces do not share either.
 Aerie-Upstream-Area: services/network (public/mojom/network_context.mojom, public/mojom/BUILD.gn, public/cpp/BUILD.gn, network_context.h, network_context.cc, test/test_network_context.h)
 Aerie-Kind: hook
 
@@ -6,20 +6,26 @@ Issue #348 (ADR 0006 rows 7 and 10). Every Workspace has its own NetworkContext,
 HttpNetworkSession (so its own client certificate cache). Nothing in the public mojom reads either, so the isolation
 probes for `dns` and `client_cert` could not run.
 
-The calls are GetHostCacheHostsForTesting, HasClientCertChoiceForTesting and RememberClientCertChoiceForTesting.
+The calls are GetHostCacheIdForTesting and HasClientCertChoiceForTesting.
 They are marked [EnableIf=aerie_test_workspaces], and the GN arg aerie_test_workspaces
 (chrome/browser/aerie_tab_model/aerie_test_workspaces.gni, false by default, off in `./aerie build --release`) turns
 that mojom feature on, and the C++ buildflag AERIE_NETWORK_TEST_HOOKS in services/network/public/cpp. In a release
-build the three methods are not in the generated interface, not in NetworkContext, and not in the test double: there
+build the two methods are not in the generated interface, not in NetworkContext, and not in the test double: there
 is nothing to call. They only touch the context they are called on. The only caller is the test page
 chrome://workspace-test, which exists under the same GN arg.
 
-TestNetworkContext (the test double, used by many tests that derive from it) gets the three empty overrides under the
+GetHostCacheIdForTesting answers the address of the context's HostCache as a number, not the names in it: the Bench's
+resolver rules map every name but loopback to NOTFOUND, and loopback names are served without the host cache, so no
+real lookup of the Bench can put an entry in a host cache. Two Workspaces that share a cache answer one number.
+HasClientCertChoiceForTesting asks the session's client certificate cache after a real handshake.
+The choice itself is made by a real TLS handshake with a server that asks for a client certificate, so no call sets it.
+
+TestNetworkContext (the test double, used by many tests that derive from it) gets the two empty overrides under the
 same flag, or every such test stops compiling in a build that has the hooks.
 
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -3891,6 +3891,59 @@
+@@ -3891,6 +3891,39 @@
    }
  }
  
@@ -34,24 +40,13 @@ same flag, or every such test stops compiling in a build that has the hooks.
 +}
 +}  // namespace
 +
-+void NetworkContext::GetHostCacheHostsForTesting(
-+    GetHostCacheHostsForTestingCallback callback) {
-+  std::vector<std::string> hosts;
++void NetworkContext::GetHostCacheIdForTesting(
++    GetHostCacheIdForTestingCallback callback) {
++  // The address of this context's host cache, as a number: two contexts that
++  // share a cache give the same number, two that do not give two.
 +  net::HostCache* host_cache =
 +      url_request_context_->host_resolver()->GetHostCache();
-+  if (host_cache) {
-+    base::ListValue entries;
-+    host_cache->GetList(entries, /*include_staleness=*/false,
-+                        net::HostCache::SerializationType::kDebug);
-+    for (const base::Value& entry : entries) {
-+      const base::DictValue* dict = entry.GetIfDict();
-+      const std::string* name = dict ? dict->FindString("hostname") : nullptr;
-+      if (name) {
-+        hosts.push_back(*name);
-+      }
-+    }
-+  }
-+  std::move(callback).Run(std::move(hosts));
++  std::move(callback).Run(reinterpret_cast<uintptr_t>(host_cache));
 +}
 +
 +void NetworkContext::HasClientCertChoiceForTesting(
@@ -65,15 +60,6 @@ same flag, or every such test stops compiling in a build that has the hooks.
 +  }
 +  std::move(callback).Run(found);
 +}
-+
-+void NetworkContext::RememberClientCertChoiceForTesting(
-+    const net::HostPortPair& server,
-+    RememberClientCertChoiceForTestingCallback callback) {
-+  if (net::SSLClientContext* ssl = SslClientContextOf(url_request_context_.get())) {
-+    ssl->SetClientCertificate(server, nullptr, nullptr);
-+  }
-+  std::move(callback).Run();
-+}
 +#endif  // BUILDFLAG(AERIE_NETWORK_TEST_HOOKS)
 +
  void NetworkContext::RestrictNetworkForIds(
@@ -81,26 +67,23 @@ same flag, or every such test stops compiling in a build that has the hooks.
      RestrictNetworkForIdsCallback callback) {
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
-@@ -625,6 +625,16 @@
+@@ -625,6 +625,13 @@
    void FlushMatchingCachedClientCert(
        const scoped_refptr<net::X509Certificate>& certificate) override;
    void FlushClientCertCache() override;
 +#if BUILDFLAG(AERIE_NETWORK_TEST_HOOKS)
-+  void GetHostCacheHostsForTesting(
-+      GetHostCacheHostsForTestingCallback callback) override;
++  void GetHostCacheIdForTesting(
++      GetHostCacheIdForTestingCallback callback) override;
 +  void HasClientCertChoiceForTesting(
 +      const net::HostPortPair& server,
 +      HasClientCertChoiceForTestingCallback callback) override;
-+  void RememberClientCertChoiceForTesting(
-+      const net::HostPortPair& server,
-+      RememberClientCertChoiceForTestingCallback callback) override;
 +#endif
    void RestrictNetworkForIds(
        std::vector<mojom::IdAndAllowlistedPatternsPtr> ids_to_patterns,
        RestrictNetworkForIdsCallback callback) override;
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
-@@ -1940,6 +1940,16 @@
+@@ -1940,6 +1940,14 @@
    // selection policy changes (e.g., AutoSelectCertificateForUrls).
    FlushClientCertCache();
  
@@ -108,11 +91,9 @@ same flag, or every such test stops compiling in a build that has the hooks.
 +  // place that holds each of two states in this context, so the Bench can prove that two Workspaces do not
 +  // share it. They exist only when the GN arg aerie_test_workspaces is true: a release build has none of them.
 +  [EnableIf=aerie_test_workspaces]
-+  GetHostCacheHostsForTesting() => (array<string> hosts);
++  GetHostCacheIdForTesting() => (uint64 id);
 +  [EnableIf=aerie_test_workspaces]
 +  HasClientCertChoiceForTesting(HostPortPair server) => (bool found);
-+  [EnableIf=aerie_test_workspaces]
-+  RememberClientCertChoiceForTesting(HostPortPair server) => ();
 +
    // Clients should restrict network access for IDs using
    // `StoragePartitionImpl::RestrictNetworkForIdsInNetworkContext` instead of
@@ -160,19 +141,16 @@ same flag, or every such test stops compiling in a build that has the hooks.
      "IS_DIRECTORY_TRANSFER_REQUIRED=$_is_directory_transfer_required",
 --- a/services/network/test/test_network_context.h
 +++ b/services/network/test/test_network_context.h
-@@ -414,6 +414,16 @@
+@@ -414,6 +414,13 @@
    void FlushMatchingCachedClientCert(
        const scoped_refptr<net::X509Certificate>& certificate) override {}
    void FlushClientCertCache() override {}
 +#if BUILDFLAG(AERIE_NETWORK_TEST_HOOKS)
-+  void GetHostCacheHostsForTesting(
-+      GetHostCacheHostsForTestingCallback callback) override {}
++  void GetHostCacheIdForTesting(
++      GetHostCacheIdForTestingCallback callback) override {}
 +  void HasClientCertChoiceForTesting(
 +      const net::HostPortPair& server,
 +      HasClientCertChoiceForTestingCallback callback) override {}
-+  void RememberClientCertChoiceForTesting(
-+      const net::HostPortPair& server,
-+      RememberClientCertChoiceForTestingCallback callback) override {}
 +#endif
    void RestrictNetworkForIds(
        std::vector<mojom::IdAndAllowlistedPatternsPtr> ids_to_patternss,

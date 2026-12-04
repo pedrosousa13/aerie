@@ -35,8 +35,7 @@ class TestPageGateTest(unittest.TestCase):
         self.assertIn(name, (ROOT / "patches/series").read_text().splitlines())
         patch = (ROOT / "patches" / name).read_text()
         page = (PAGE / "aerie_workspace_test_ui.cc").read_text()
-        for hook in ("GetHostCacheHostsForTesting", "HasClientCertChoiceForTesting",
-                     "RememberClientCertChoiceForTesting"):
+        for hook in ("GetHostCacheIdForTesting", "HasClientCertChoiceForTesting"):
             self.assertIn(hook, patch)
             self.assertIn(hook, page, hook)
             # Chromium's own suffix, no Aerie prefix.
@@ -44,6 +43,7 @@ class TestPageGateTest(unittest.TestCase):
             # Each method is in the mojom under the GN-driven feature.
             self.assertRegex(patch, r"\+  \[EnableIf=aerie_test_workspaces\]\n\+  " + hook)
         self.assertNotIn("SeedHostCache", patch + page)
+        self.assertNotIn("RememberClientCertChoice", patch + page)
         self.assertNotIn("HandleNotYet", page)
 
     def test_the_c_plus_plus_of_the_network_test_calls_is_under_the_buildflag_the_gn_arg_drives(self):
@@ -65,7 +65,7 @@ class TestPageGateTest(unittest.TestCase):
         self.assertIn("prefetch::IsSomePreloadingEnabled", text)
         self.assertIn("predictors::IsPreconnectAllowed", text)
         self.assertIn("preconnect_allowed", text)
-        self.assertNotIn("loading_predictor", text)
+        self.assertNotIn('"loading_predictor"', text)
 
     def test_the_page_sources_are_built_only_in_test_builds(self):
         gn = (PAGE / "BUILD.gn").read_text()

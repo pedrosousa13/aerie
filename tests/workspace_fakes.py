@@ -280,8 +280,8 @@ class FakeBrowser:
     def resolve(self, ws, host):
         self.dns.add(("" if "dns" in self.leaks else ws, host))
 
-    def dns_cache(self, ws):
-        return [h for p, h in self.dns if p == ("" if "dns" in self.leaks else ws)]
+    def host_cache_id(self, ws):
+        return "shared" if "dns" in self.leaks else f"cache-{ws}"
 
     def client_cert_choice(self, ws, host, port):
         return ("" if "clientCert" in self.leaks else ws, host) in self.certs

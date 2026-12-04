@@ -66,7 +66,7 @@ class Driver(Protocol):
     def history(self, workspace: str) -> list[str]: ...      # URLs in that Workspace's history
     def omnibox(self, workspace: str, text: str) -> list[str]: ...  # URLs the omnibox suggests there
     def resolve(self, workspace: str, host: str) -> None: ...       # resolve a name through that Workspace's resolver
-    def dns_cache(self, workspace: str) -> list[str]: ...    # host names in that Workspace's host cache
+    def host_cache_id(self, workspace: str) -> str: ...      # text that names the host cache that Workspace uses
     def client_cert_choice(self, workspace: str, host: str, port: int) -> bool: ...  # does that session remember a choice?
     def preload_state(self) -> dict: ...                      # {"preloading": bool, "preconnect_allowed": bool}
 
@@ -515,17 +515,24 @@ def _external_link(world: World) -> ProbeResult:
 
 
 def _dns(world: World) -> ProbeResult:
-    """Row 7: a name resolved in X is in X's host cache and not in Y's. The test page really resolves the name
-    through the Workspace's own resolver (a ``*.localhost`` name: the Bench's resolver rules refuse every other
-    name but loopback) and reads that Workspace's host cache."""
+    """Row 7: two Workspaces do not share a host cache. Each Workspace resolves a name through its own resolver
+    (a real lookup), and the test page then says which host cache that Workspace's network context uses. The
+    same Workspace must name the same cache twice (control: the answer is stable, so a difference is two caches
+    and not noise) and the other Workspace must name another. The probe cannot look for the name in the cache: the
+    Bench's resolver rules answer every name but loopback with "not found", and a loopback name is served without
+    the host cache, so no lookup the Bench can make leaves an entry."""
+    seen = {}
     for x, y in DIRECTIONS:
         host = f"{world.token(f'dns-{x}')}.localhost"
         world.driver.resolve(x, host)
-        if host not in world.driver.dns_cache(x):
-            return _control_failed(f"the host cache of {x} does not list {host} after {x} resolved it")
-        if host in world.driver.dns_cache(y):
-            return _fail(f"{host} resolved in {x} is in the host cache of {y}")
-    return _ok("a name resolved in one Workspace is not in the other's host cache, both ways")
+        first, again = world.driver.host_cache_id(x), world.driver.host_cache_id(x)
+        if not first or first != again:
+            return _control_failed(f"the host cache of {x} was named {first!r} and then {again!r}")
+        other = world.driver.host_cache_id(y)
+        seen[x], seen[y] = first, other
+        if not other or other == first:
+            return _fail(f"{x} and {y} use the same host cache ({first})" if other else f"{y} has no host cache", **seen)
+    return _ok("each Workspace uses its own host cache, both ways", **seen)
 
 
 def _wait(read: Callable[[], Any], seconds: float = 5.0):

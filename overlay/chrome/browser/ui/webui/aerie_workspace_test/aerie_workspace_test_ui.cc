@@ -15,6 +15,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/timer/timer.h"
 #include "base/task/single_thread_task_runner.h"
@@ -119,9 +120,7 @@ window.workspaceTest = {
   history: (ws) => call('history', ws),
   omnibox: (ws, text) => call('omnibox', ws, text),
   resolve: (ws, host) => call('resolve', ws, host),
-  dnsCache: (ws) => call('dnsCache', ws),
-  setClientCertChoice: (ws, host, port) =>
-      call('setClientCertChoice', ws, host, port),
+  hostCacheId: (ws) => call('hostCacheId', ws),
   clientCertChoice: (ws, host, port) =>
       call('clientCertChoice', ws, host, port),
   preloadState: () => call('preloadState'),
@@ -291,9 +290,8 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     Register("workspaceTest.history", &WorkspaceTestHandler::HandleHistory);
     Register("workspaceTest.resolve", &WorkspaceTestHandler::HandleResolve);
     Register("workspaceTest.omnibox", &WorkspaceTestHandler::HandleOmnibox);
-    Register("workspaceTest.dnsCache", &WorkspaceTestHandler::HandleDnsCache);
-    Register("workspaceTest.setClientCertChoice",
-             &WorkspaceTestHandler::HandleSetClientCertChoice);
+    Register("workspaceTest.hostCacheId",
+             &WorkspaceTestHandler::HandleHostCacheId);
     Register("workspaceTest.clientCertChoice",
              &WorkspaceTestHandler::HandleClientCertChoice);
     Register("workspaceTest.preloadState",
@@ -639,8 +637,9 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
   }
 
   // Resolves a name through the Workspace's own resolver, as a page's request
-  // would: a real lookup, so the answer is cached (or not) by that Workspace's
-  // own host cache. Nothing is put in the cache by hand.
+  // would. The Bench's resolver rules answer every name but loopback with "not
+  // found", and loopback names bypass the host cache, so this puts nothing in
+  // a cache; it makes the context start its resolver, which is all it is for.
   void HandleResolve(const base::ListValue& args) {
     network::mojom::NetworkContext* context = NetworkContextOf(args, 1);
     if (!context || args.size() != 3 || !args[2].is_string()) {
@@ -671,23 +670,21 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     ResolveJavascriptCallback(callback_id, base::Value(base::DictValue()));
   }
 
-  void HandleDnsCache(const base::ListValue& args) {
+  // A number that names the host cache of the Workspace's network context.
+  void HandleHostCacheId(const base::ListValue& args) {
     network::mojom::NetworkContext* context = NetworkContextOf(args, 1);
     if (!context || args.size() != 2) {
-      return Fail(args, "bad dnsCache");
+      return Fail(args, "bad hostCacheId");
     }
-    context->GetHostCacheHostsForTesting(
-        base::BindOnce(&WorkspaceTestHandler::OnHosts,
+    context->GetHostCacheIdForTesting(
+        base::BindOnce(&WorkspaceTestHandler::OnHostCacheId,
                        weak_factory_.GetWeakPtr(), args[0].Clone()));
   }
 
-  void OnHosts(base::Value callback_id, const std::vector<std::string>& hosts) {
-    base::ListValue list;
-    for (const std::string& host : hosts) {
-      list.Append(host);
-    }
+  void OnHostCacheId(base::Value callback_id, uint64_t id) {
     AllowJavascript();
-    ResolveJavascriptCallback(callback_id, base::Value(std::move(list)));
+    // As text: a pointer does not fit a double.
+    ResolveJavascriptCallback(callback_id, base::Value(base::NumberToString(id)));
   }
 
   // The context of the Workspace in args[1] and the server "host:port" of
@@ -704,19 +701,6 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     *server = net::HostPortPair(args[2].GetString(),
                                 static_cast<uint16_t>(args[3].GetInt()));
     return context;
-  }
-
-  // The direct set: "continue without a client certificate" for the server, in
-  // the Workspace's session. Used only where a real handshake cannot be made.
-  void HandleSetClientCertChoice(const base::ListValue& args) {
-    net::HostPortPair server;
-    network::mojom::NetworkContext* context = ClientCertArgs(args, &server);
-    if (!context) {
-      return Fail(args, "bad setClientCertChoice");
-    }
-    context->RememberClientCertChoiceForTesting(
-        server, base::BindOnce(&WorkspaceTestHandler::Done,
-                               weak_factory_.GetWeakPtr(), args[0].Clone()));
   }
 
   void HandleClientCertChoice(const base::ListValue& args) {

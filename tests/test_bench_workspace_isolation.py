@@ -247,11 +247,32 @@ class ClientCertProbeTest(unittest.TestCase):
 
 
 class DnsProbeTest(unittest.TestCase):
-    def test_the_name_is_a_localhost_name_resolved_for_real_and_not_put_in_a_cache_by_hand(self):
+    def test_each_workspace_resolves_a_localhost_name_for_real_and_the_caches_are_told_apart(self):
         browser = FakeBrowser()
-        run(browser)
+        _, _, res = run(browser)
+        self.assertEqual(res.data["probes"]["dns"]["raw"], "pass", res.data["probes"]["dns"]["detail"])
         hosts = {h for _, h in browser.dns}
         self.assertTrue(hosts and all(h.endswith(".localhost") for h in hosts), hosts)
+        self.assertEqual(len(res.data["probes"]["dns"]["observed"]), 2)
+
+    def test_a_shared_host_cache_fails(self):
+        _, _, res = run(FakeBrowser(leaks=("dns",)))
+        self.assertEqual(res.data["probes"]["dns"]["raw"], "fail")
+        self.assertIn("same host cache", res.data["probes"]["dns"]["detail"])
+
+    def test_a_cache_name_that_changes_between_two_asks_fails_the_control(self):
+        browser = FakeBrowser()
+        counter = iter(range(100))
+        browser.host_cache_id = lambda ws: str(next(counter))
+        _, _, res = run(browser)
+        self.assertIn("negative control failed", res.data["probes"]["dns"]["detail"])
+
+    def test_a_workspace_with_no_cache_fails(self):
+        browser = FakeBrowser()
+        original = browser.host_cache_id
+        browser.host_cache_id = lambda ws: "" if ws == wi.WS_B else original(ws)
+        _, _, res = run(browser)
+        self.assertEqual(res.data["probes"]["dns"]["raw"], "fail")
 
 
 class ExpectedToFailTest(unittest.TestCase):

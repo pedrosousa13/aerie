@@ -43,9 +43,8 @@ class WorkspaceTestUIConfig
 //   openExternal [url]                     -> {}   (what a link from another app does)
 //   setPermission [origin, name, value, workspaceId] -> {}
 //   history [workspaceId]                  -> [url]
-//   resolve [workspaceId, host]            -> {}   (a real lookup)
-//   dnsCache [workspaceId]                 -> [host]
-//   setClientCertChoice [workspaceId, host, port] -> {}
+//   resolve [workspaceId, host]            -> {}   
+//   hostCacheId [workspaceId]              -> text (names the Workspace's host cache)
 //   clientCertChoice [workspaceId, host, port] -> bool
 //   preloadState []                        -> {preloading, preconnect_allowed}
 // A Workspace id the page has not seen is created as a test Workspace first.
