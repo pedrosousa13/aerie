@@ -5,6 +5,9 @@
 #ifndef COMPONENTS_AERIE_WORKSPACES_WORKSPACE_HISTORY_H_
 #define COMPONENTS_AERIE_WORKSPACES_WORKSPACE_HISTORY_H_
 
+#include <memory>
+
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "components/aerie_workspaces/workspace_eraser.h"
 #include "components/aerie_workspaces/workspace_id.h"
@@ -19,6 +22,19 @@ class HistoryService;
 }
 
 namespace aerie_workspaces {
+
+// What the embedder keeps for one Workspace next to its HistoryService (issue
+// #346): the omnibox index, the shortcuts, the favicons and Top Sites of that
+// Workspace. The component only holds them and ends them in the right order;
+// it does not know their types.
+class WorkspaceHistoryConsumers {
+ public:
+  virtual ~WorkspaceHistoryConsumers() = default;
+  // Called before the history service of the Workspace is shut down (when the
+  // Workspace is erased, and when the profile shuts down), so that nothing of
+  // the consumers uses the service after it. The destructor follows.
+  virtual void Shutdown() = 0;
+};
 
 // One HistoryService for each Workspace (issue #345, ADR 0006 gap G8, decision
 // D1). The service is made on the first call for a Workspace, never at start,
@@ -43,6 +59,26 @@ class WorkspaceHistoryServiceFactory {
 
   // The same, but makes nothing: null when the Workspace has no service yet.
   static history::HistoryService* GetForWorkspaceIfExists(
+      content::BrowserContext* context,
+      const WorkspaceId& workspace_id);
+
+  // Makes the consumers of a Workspace. Called with the service of the
+  // Workspace, which the consumers use and which outlives them.
+  using ConsumersMaker =
+      base::RepeatingCallback<std::unique_ptr<WorkspaceHistoryConsumers>(
+          content::BrowserContext* context,
+          const WorkspaceId& workspace_id,
+          history::HistoryService* history)>;
+
+  // The embedder sets this once, at start. Without it no Workspace has
+  // consumers.
+  static void SetConsumersMaker(ConsumersMaker maker);
+
+  // The consumers of `workspace_id`, made on the first call after the
+  // Workspace has a history service. Null when the Workspace has none: the
+  // question never makes a history service, and the consumers are never made
+  // without one. Null for an off-the-record `context`, and without a maker.
+  static WorkspaceHistoryConsumers* GetConsumersIfHistoryExists(
       content::BrowserContext* context,
       const WorkspaceId& workspace_id);
 
