@@ -194,8 +194,9 @@ class Services : public base::SupportsUserData::Data {
     for (auto& [id, service] : services_) {
       service->Shutdown();
     }
-    services_.clear();
+    // The delegates are owned by the services: forget them before freeing.
     delegates_.clear();
+    services_.clear();
   }
 
  private:
