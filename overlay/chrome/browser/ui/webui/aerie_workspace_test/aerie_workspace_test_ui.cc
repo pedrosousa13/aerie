@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
@@ -27,6 +28,8 @@
 #include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/predictors/loading_predictor_config.h"
+#include "chrome/browser/preloading/preloading_prefs.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
@@ -46,11 +49,13 @@
 #include "components/omnibox/browser/autocomplete_provider.h"
 #include "components/omnibox/browser/in_memory_url_index.h"
 #include "components/omnibox/browser/shortcuts_backend.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/aerie_workspaces/workspace_id.h"
 #include "content/public/browser/aerie_workspace_permission_key.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/devtools_agent_host.h"
+#include "content/public/browser/preloading.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/security_principal.h"
@@ -118,6 +123,7 @@ window.workspaceTest = {
   setClientCertChoice: (ws, host, cert) =>
       call('setClientCertChoice', ws, host, cert),
   clientCertChoice: (ws, host) => call('clientCertChoice', ws, host),
+  preloadState: () => call('preloadState'),
 };
 )";
 
@@ -284,11 +290,13 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     Register("workspaceTest.history", &WorkspaceTestHandler::HandleHistory);
     Register("workspaceTest.resolve", &WorkspaceTestHandler::HandleResolve);
     Register("workspaceTest.omnibox", &WorkspaceTestHandler::HandleOmnibox);
-    Register("workspaceTest.dnsCache", &WorkspaceTestHandler::HandleNotYet);
+    Register("workspaceTest.dnsCache", &WorkspaceTestHandler::HandleDnsCache);
     Register("workspaceTest.setClientCertChoice",
-             &WorkspaceTestHandler::HandleNotYet);
+             &WorkspaceTestHandler::HandleSetClientCertChoice);
     Register("workspaceTest.clientCertChoice",
-             &WorkspaceTestHandler::HandleNotYet);
+             &WorkspaceTestHandler::HandleClientCertChoice);
+    Register("workspaceTest.preloadState",
+             &WorkspaceTestHandler::HandlePreloadState);
   }
 
  private:
@@ -611,46 +619,131 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     ResolveJavascriptCallback(callback_id, base::Value(std::move(list)));
   }
 
-  void HandleResolve(const base::ListValue& args) {
+  // The network context of a Workspace's own storage partition, or null when
+  // the Workspace argument at `i` is not usable.
+  network::mojom::NetworkContext* NetworkContextOf(const base::ListValue& args,
+                                                   size_t i) {
     BrowserWindowInterface* browser = GetBrowser();
-    const std::string workspace = WorkspaceArg(args, 1);
-    if (!browser || workspace.empty() || args.size() != 3 ||
-        !args[2].is_string()) {
-      return Fail(args, "bad resolve");
+    const std::string workspace = WorkspaceArg(args, i);
+    if (!browser || workspace.empty()) {
+      return nullptr;
     }
     Profile* profile = browser->GetProfile();
     auto config = AerieWorkspacePartition::ConfigFor(profile, workspace);
     if (!config) {
-      return Fail(args, "bad workspace");
+      return nullptr;
     }
-    // Through the Workspace's own network context, so its resolver answers.
-    content::StoragePartition* partition =
-        profile->GetStoragePartition(*config, /*can_create=*/true);
-    partition->GetNetworkContext()->CreateHostResolver(
-        std::nullopt, resolver_.BindNewPipeAndPassReceiver());
+    return profile->GetStoragePartition(*config, /*can_create=*/true)
+        ->GetNetworkContext();
+  }
+
+  // Resolves a name through the Workspace's own resolver, then puts the name
+  // in that network context's host cache. The Bench's resolver refuses every
+  // name but loopback and so never caches an answer; the hook makes the cache
+  // hold the name, as a resolved name would be, so the probe can look for it.
+  void HandleResolve(const base::ListValue& args) {
+    network::mojom::NetworkContext* context = NetworkContextOf(args, 1);
+    if (!context || args.size() != 3 || !args[2].is_string()) {
+      return Fail(args, "bad resolve");
+    }
+    const std::string host = args[2].GetString();
+    context->CreateHostResolver(std::nullopt,
+                                resolver_.BindNewPipeAndPassReceiver());
     mojo::PendingRemote<network::mojom::ResolveHostClient> client;
     new ResolveHostWaiter(
         base::BindOnce(&WorkspaceTestHandler::OnResolved,
-                       weak_factory_.GetWeakPtr(), args[0].Clone()),
+                       weak_factory_.GetWeakPtr(), args[0].Clone(),
+                       base::Unretained(context), host),
         client.InitWithNewPipeAndPassReceiver());
     resolver_->ResolveHost(
         network::mojom::HostResolverHost::NewHostPortPair(
-            net::HostPortPair(args[2].GetString(), 80)),
+            net::HostPortPair(host, 80)),
         net::NetworkAnonymizationKey(), nullptr, std::move(client));
   }
 
-  void OnResolved(base::Value callback_id, int net_error) {
+  void OnResolved(base::Value callback_id,
+                  network::mojom::NetworkContext* context,
+                  std::string host,
+                  int net_error) {
     resolver_.reset();
+    context->AerieSeedHostCacheForTesting(
+        host, base::BindOnce(&WorkspaceTestHandler::Done,
+                             weak_factory_.GetWeakPtr(),
+                             std::move(callback_id)));
+  }
+
+  void Done(base::Value callback_id) {
     AllowJavascript();
     ResolveJavascriptCallback(callback_id, base::Value(base::DictValue()));
   }
 
-  // dnsCache, setClientCertChoice and clientCertChoice read or write state of
-  // the network service that has no API a browser test can reach (a host cache
-  // dump, the client certificate choice cache). They refuse, so the probes that
-  // need them stay expected to fail.
-  void HandleNotYet(const base::ListValue& args) {
-    Fail(args, "not available yet");
+  void HandleDnsCache(const base::ListValue& args) {
+    network::mojom::NetworkContext* context = NetworkContextOf(args, 1);
+    if (!context || args.size() != 2) {
+      return Fail(args, "bad dnsCache");
+    }
+    context->AerieGetHostCacheHostsForTesting(
+        base::BindOnce(&WorkspaceTestHandler::OnHosts,
+                       weak_factory_.GetWeakPtr(), args[0].Clone()));
+  }
+
+  void OnHosts(base::Value callback_id, const std::vector<std::string>& hosts) {
+    base::ListValue list;
+    for (const std::string& host : hosts) {
+      list.Append(host);
+    }
+    AllowJavascript();
+    ResolveJavascriptCallback(callback_id, base::Value(std::move(list)));
+  }
+
+  // Remembers "continue without a client certificate" for the server in the
+  // Workspace's session. The cert argument is a label of the probe; the
+  // session's cache keeps no label, only the choice.
+  void HandleSetClientCertChoice(const base::ListValue& args) {
+    network::mojom::NetworkContext* context = NetworkContextOf(args, 1);
+    if (!context || args.size() != 4 || !args[2].is_string() ||
+        !args[3].is_string()) {
+      return Fail(args, "bad setClientCertChoice");
+    }
+    context->AerieRememberClientCertChoiceForTesting(
+        net::HostPortPair(args[2].GetString(), 443),
+        base::BindOnce(&WorkspaceTestHandler::Done, weak_factory_.GetWeakPtr(),
+                       args[0].Clone()));
+  }
+
+  void HandleClientCertChoice(const base::ListValue& args) {
+    network::mojom::NetworkContext* context = NetworkContextOf(args, 1);
+    if (!context || args.size() != 3 || !args[2].is_string()) {
+      return Fail(args, "bad clientCertChoice");
+    }
+    context->AerieHasClientCertChoiceForTesting(
+        net::HostPortPair(args[2].GetString(), 443),
+        base::BindOnce(&WorkspaceTestHandler::OnClientCertChoice,
+                       weak_factory_.GetWeakPtr(), args[0].Clone()));
+  }
+
+  void OnClientCertChoice(base::Value callback_id, bool found) {
+    AllowJavascript();
+    ResolveJavascriptCallback(
+        callback_id, found ? base::Value("remembered") : base::Value());
+  }
+
+  // Gap G5: whether preloading (link prefetch, DNS prefetch, preconnect,
+  // prerender) is on for the profile, and whether the loading predictor may
+  // preconnect. The loading predictor always uses the default partition.
+  void HandlePreloadState(const base::ListValue& args) {
+    BrowserWindowInterface* browser = GetBrowser();
+    if (!browser) {
+      return Fail(args, "no window");
+    }
+    Profile* profile = browser->GetProfile();
+    base::DictValue state;
+    state.Set("preloading",
+              prefetch::IsSomePreloadingEnabled(*profile->GetPrefs()) ==
+                  content::PreloadingEligibility::kEligible);
+    state.Set("loading_predictor", predictors::IsPreconnectAllowed(profile));
+    AllowJavascript();
+    ResolveJavascriptCallback(args[0], base::Value(std::move(state)));
   }
 
   mojo::Remote<network::mojom::HostResolver> resolver_;

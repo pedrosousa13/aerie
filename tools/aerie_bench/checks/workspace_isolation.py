@@ -556,7 +556,7 @@ PRELOAD_WAIT_S = 1.5   # a hint that was followed shows within moments; the NetL
 
 def _preload(world: World) -> ProbeResult:
     """Gap G5 (row 18): preloading and DNS prefetch are off, so nothing speculative runs, and the loading
-    predictor, which always uses the default partition, does not exist. Two parts. Now: the driver reports the
+    predictor, which always uses the default partition, is not allowed to preconnect. Two parts. Now: the driver reports the
     browser's own state, and a page in each Workspace carries a prefetch, which must not reach the server.
     After the browser exits (``judge_preload``): the NetLog has no lookup of the name that a DNS prefetch and a
     preconnect named, while it does have the lookup of a name the page really asked for (the control)."""
@@ -566,7 +566,7 @@ def _preload(world: World) -> ProbeResult:
     if state["preloading"]:
         return _fail("preloading is on: a link prefetch, a DNS prefetch and a preconnect would be followed")
     if state["loading_predictor"]:
-        return _fail("the loading predictor exists: it preconnects with the default partition, outside every Workspace")
+        return _fail("the loading predictor may preconnect: it does so with the default partition, outside every Workspace")
     ident = world.token("preload")
     hint, control = f"{ident}.workspace-probe.test", f"control-{ident}.workspace-probe.test"
     ids = {ws: f"{ident}-{ws}" for ws in (WS_A, WS_B)}

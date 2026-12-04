@@ -30,6 +30,21 @@ class TestPageGateTest(unittest.TestCase):
         self.assertIn("#if BUILDFLAG(AERIE_TEST_WORKSPACES)", patch)
         self.assertIn("if (aerie_test_workspaces)", patch)
 
+    def test_the_host_cache_and_client_certificate_hooks_are_in_the_series_and_used_by_the_page(self):
+        name = "workspaces/0036-add-test-hooks-for-the-host-cache-and-client-certificate-choice.patch"
+        self.assertIn(name, (ROOT / "patches/series").read_text().splitlines())
+        patch = (ROOT / "patches" / name).read_text()
+        for hook in ("AerieSeedHostCacheForTesting", "AerieGetHostCacheHostsForTesting",
+                     "AerieRememberClientCertChoiceForTesting", "AerieHasClientCertChoiceForTesting"):
+            self.assertIn(hook, patch)
+            self.assertIn(hook, (PAGE / "aerie_workspace_test_ui.cc").read_text(), hook)
+        self.assertNotIn("HandleNotYet", (PAGE / "aerie_workspace_test_ui.cc").read_text())
+
+    def test_the_preload_state_asks_the_profile_not_a_constant(self):
+        text = (PAGE / "aerie_workspace_test_ui.cc").read_text()
+        self.assertIn("prefetch::IsSomePreloadingEnabled", text)
+        self.assertIn("predictors::IsPreconnectAllowed", text)
+
     def test_the_page_sources_are_built_only_in_test_builds(self):
         gn = (PAGE / "BUILD.gn").read_text()
         self.assertIn("aerie_test_workspaces", gn)

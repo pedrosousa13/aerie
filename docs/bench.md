@@ -955,7 +955,7 @@ see `tools/aerie_bench/workspace_driver.py` for the JavaScript calls M5's page h
 | `fingerprint` | Issue #121: one site shows equal canvas and audio values twice in Workspace X (control), and different canvas and audio values in Y, both ways. Core count may match, because it has only three noised values. It needs protection on; with protection off every Workspace shows the real values and the probe fails. | none |
 | `history` | A page that a page of X navigates to is in X's history (waited for, the visit is written a moment later), is absent from Y's, and a link to it is `:visited` on that page in X and not styled `:visited` in Y; the Bench reads the link colour from a screenshot (decision D1, gap G8, issue #345). The visit is made by `location.href` from the page, because the browser keys a visited link by the page it came from. | 12 |
 | `omnibox` | A page visited in X is suggested by X's omnibox and not by Y's (decision D1, gap G8, issue #346). The test page runs the history, shortcuts and most visited providers of a real autocomplete query, with the Workspace's newest tab as the visible one. | 12 |
-| `preload` | Gap G5: preloading and DNS prefetch stay off, and the loading predictor, which uses the default partition, does not exist. The test page reports the profile's state (`preloadState`: the network prediction option and whether the profile has a loading predictor). A page in each Workspace (`/ws/preload.html`) carries a link prefetch, a DNS prefetch and a preconnect; the prefetch must not reach the fixture server. The Bench's resolver refuses every name but loopback, so the host cache cannot show a DNS prefetch; the NetLog does: after the browser exits the log must hold no lookup of the hinted name and must hold the lookup of a name the page asked for with `fetch` (the control). Judged in `finalize`, like `sockets`. | 18 |
+| `preload` | Gap G5: preloading and DNS prefetch stay off, and the loading predictor, which uses the default partition, is not allowed to preconnect. The test page reports the profile's state (`preloadState`: the network prediction option and whether the loading predictor may preconnect). A page in each Workspace (`/ws/preload.html`) carries a link prefetch, a DNS prefetch and a preconnect; the prefetch must not reach the fixture server. The Bench's resolver refuses every name but loopback, so the host cache cannot show a DNS prefetch; the NetLog does: after the browser exits the log must hold no lookup of the hinted name and must hold the lookup of a name the page asked for with `fetch` (the control). Judged in `finalize`, like `sockets`. | 18 |
 | `renderer_process` | The two Workspaces have different renderer process ids. | 17 |
 | `tab_move` | Story 95: a tab moved to the other Workspace uses that Workspace's login after reload, with no `window.opener` and no sessionStorage. | none |
 | `external_link` | Story 94 (decision D4): a link handed over by another app opens a tab in the active Workspace. | 22 |
@@ -968,8 +968,11 @@ The state that the page cannot reach through a public API is reached through tes
 context (patch `workspaces/0036`): `dns` seeds the host cache of a Workspace's own network context and reads its
 entries back, because the Bench's resolver refuses every name but loopback and so never caches an answer;
 `client_cert` stores a client certificate choice (with no certificate, "continue without") in the session's
-client certificate cache of that network context and asks whether the entry exists. The calls answer only a browser
-that was started with `--aerie-test-workspaces` and are used only by the test page, which is not in a release build.
+client certificate cache of that network context and asks whether the entry exists. The calls are methods of the network
+context's interface, which only the browser process holds; the test page is their only caller, and it is not in a
+release build. The `preload` probe reads the profile's state through `preloadState`: whether preloading is on
+(`IsSomePreloadingEnabled`) and whether the loading predictor may preconnect (`IsPreconnectAllowed`; the predictor
+always uses the default partition, so it must not be allowed).
 
 The `sockets` probe reads the NetLog's source dependencies (URL request, stream job, socket). The parser is tested
 on synthetic logs and was checked by hand against one real NetLog from a Bench run (that log is not kept in the repo); it has not seen a log with two

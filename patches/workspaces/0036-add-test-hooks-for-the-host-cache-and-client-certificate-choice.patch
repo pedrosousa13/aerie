@@ -1,0 +1,132 @@
+Aerie-Purpose: Test hooks on NetworkContext that let the Workspace Bench seed and read the host cache of one network context and remember and look up a client certificate choice in its session, so it can prove two Workspaces do not share either.
+Aerie-Upstream-Area: services/network (public/mojom/network_context.mojom, network_context.h, network_context.cc)
+Aerie-Kind: hook
+
+Issue #348 (ADR 0006 rows 7 and 10). Every Workspace has its own NetworkContext, with its own HostCache and its own
+HttpNetworkSession (so its own client certificate cache). Nothing in the public mojom reads either, so the isolation
+probes for `dns` and `client_cert` could not run. Four calls are added to the end of the client certificate calls of
+NetworkContext: seed the host cache with a name, list its names, remember "continue without a certificate" for a
+server, and ask whether a choice is remembered. They only touch the cache of the context they are called on. The
+mojom interface is held by the browser process alone and is never given to a renderer. The only caller is the test
+page chrome://workspace-test, which exists only when the GN arg aerie_test_workspaces is true.
+
+Limits: the calls are in every build, because a mojom method cannot be built out by a GN arg here. A release binary
+has the four methods and no caller. They answer to nothing but the browser process, and the browser process can
+already clear and fill these caches (ClearHostCache, FlushClientCertCache).
+
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -3891,6 +3891,72 @@
+   }
+ }
+ 
++// Aerie (issue #348): test hooks for the Workspace Bench. See network_context.mojom.
++void NetworkContext::AerieSeedHostCacheForTesting(
++    const std::string& host,
++    AerieSeedHostCacheForTestingCallback callback) {
++  net::HostCache* host_cache =
++      url_request_context_->host_resolver()->GetHostCache();
++  if (host_cache) {
++    host_cache->Set(
++        net::HostCache::Key(host, net::DnsQueryType::UNSPECIFIED, 0,
++                            net::HostResolverSource::ANY,
++                            net::NetworkAnonymizationKey(),
++                            net::handles::kInvalidNetworkHandle),
++        net::HostCache::Entry(net::OK, /*ip_endpoints=*/{}, /*aliases=*/{},
++                              net::HostCache::Entry::SOURCE_UNKNOWN),
++        base::TimeTicks::Now(), base::Hours(1));
++  }
++  std::move(callback).Run();
++}
++
++void NetworkContext::AerieGetHostCacheHostsForTesting(
++    AerieGetHostCacheHostsForTestingCallback callback) {
++  std::vector<std::string> hosts;
++  net::HostCache* host_cache =
++      url_request_context_->host_resolver()->GetHostCache();
++  if (host_cache) {
++    base::ListValue entries;
++    host_cache->GetList(entries, /*include_staleness=*/false,
++                        net::HostCache::SerializationType::kDebug);
++    for (const base::Value& entry : entries) {
++      const base::DictValue* dict = entry.GetIfDict();
++      const std::string* name = dict ? dict->FindString("hostname") : nullptr;
++      if (name) {
++        hosts.push_back(*name);
++      }
++    }
++  }
++  std::move(callback).Run(std::move(hosts));
++}
++
++void NetworkContext::AerieRememberClientCertChoiceForTesting(
++    const net::HostPortPair& server,
++    AerieRememberClientCertChoiceForTestingCallback callback) {
++  net::HttpNetworkSession* http_session =
++      url_request_context_->http_transaction_factory()->GetSession();
++  if (http_session && http_session->ssl_client_context()) {
++    http_session->ssl_client_context()->SetClientCertificate(server, nullptr,
++                                                             nullptr);
++  }
++  std::move(callback).Run();
++}
++
++void NetworkContext::AerieHasClientCertChoiceForTesting(
++    const net::HostPortPair& server,
++    AerieHasClientCertChoiceForTestingCallback callback) {
++  net::HttpNetworkSession* http_session =
++      url_request_context_->http_transaction_factory()->GetSession();
++  bool found = false;
++  if (http_session && http_session->ssl_client_context()) {
++    scoped_refptr<net::X509Certificate> certificate;
++    scoped_refptr<net::SSLPrivateKey> key;
++    found = http_session->ssl_client_context()->GetClientCertificate(
++        server, &certificate, &key);
++  }
++  std::move(callback).Run(found);
++}
++
+ void NetworkContext::RestrictNetworkForIds(
+     std::vector<mojom::IdAndAllowlistedPatternsPtr> ids_to_patterns,
+     RestrictNetworkForIdsCallback callback) {
+--- a/services/network/network_context.h
++++ b/services/network/network_context.h
+@@ -625,6 +625,17 @@
+   void FlushMatchingCachedClientCert(
+       const scoped_refptr<net::X509Certificate>& certificate) override;
+   void FlushClientCertCache() override;
++  void AerieSeedHostCacheForTesting(
++      const std::string& host,
++      AerieSeedHostCacheForTestingCallback callback) override;
++  void AerieGetHostCacheHostsForTesting(
++      AerieGetHostCacheHostsForTestingCallback callback) override;
++  void AerieRememberClientCertChoiceForTesting(
++      const net::HostPortPair& server,
++      AerieRememberClientCertChoiceForTestingCallback callback) override;
++  void AerieHasClientCertChoiceForTesting(
++      const net::HostPortPair& server,
++      AerieHasClientCertChoiceForTestingCallback callback) override;
+   void RestrictNetworkForIds(
+       std::vector<mojom::IdAndAllowlistedPatternsPtr> ids_to_patterns,
+       RestrictNetworkForIdsCallback callback) override;
+--- a/services/network/public/mojom/network_context.mojom
++++ b/services/network/public/mojom/network_context.mojom
+@@ -1940,6 +1940,18 @@
+   // selection policy changes (e.g., AutoSelectCertificateForUrls).
+   FlushClientCertCache();
+ 
++  // Aerie (issue #348): calls for the Workspace Bench (chrome://workspace-test) to read and write the one place
++  // that holds each of two states in this context, so the Bench can prove that two Workspaces do not share it.
++  // Only the browser process holds this interface. They are test hooks: see patches/workspaces/0036.
++  // Puts `host` in this context's host cache, the way a resolved name is.
++  AerieSeedHostCacheForTesting(string host) => ();
++  // The host names in this context's host cache.
++  AerieGetHostCacheHostsForTesting() => (array<string> hosts);
++  // Remembers "continue without a client certificate" for `server` in this context's client certificate cache.
++  AerieRememberClientCertChoiceForTesting(HostPortPair server) => ();
++  // Whether this context's client certificate cache has a choice for `server`.
++  AerieHasClientCertChoiceForTesting(HostPortPair server) => (bool found);
++
+   // Clients should restrict network access for IDs using
+   // `StoragePartitionImpl::RestrictNetworkForIdsInNetworkContext` instead of
+   // this function. This is because `RestrictNetworkForIdsInNetworkContext`

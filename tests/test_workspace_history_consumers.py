@@ -34,7 +34,7 @@ def patch(name):
 class ConsumerPatchesTest(unittest.TestCase):
     def test_the_patches_are_in_the_series_in_order(self):
         series = (ROOT / "patches/series").read_text().splitlines()
-        entries = [line for line in series if line.startswith("workspaces/00") and line[11:15] >= "0025"]
+        entries = [line for line in series if line.startswith("workspaces/00") and "0025" <= line[11:15] <= "0035"]
         self.assertEqual(entries, ["workspaces/" + n for n in NAMES])
 
     def test_every_patch_has_the_aerie_header(self):
