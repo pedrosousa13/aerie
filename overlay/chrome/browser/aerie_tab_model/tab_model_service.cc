@@ -18,6 +18,7 @@
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
 #include "chrome/browser/aerie_tab_model/workspace_erase_host.h"
+#include "chrome/browser/aerie_tab_model/workspace_history_consumers.h"
 #include "chrome/browser/history/history_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_restore.h"
@@ -67,6 +68,9 @@ TabModelService::TabModelService(Profile* profile)
   // Chrome's rule, and erasing a Workspace removes its history files.
   aerie_workspaces::WorkspaceHistoryServiceFactory::SetCanAddUrlCallback(
       base::BindRepeating(&CanAddURLToHistory));
+  // The omnibox index, shortcuts, favicons and Top Sites of a Workspace are
+  // made next to its history service (issue #346).
+  ChromeWorkspaceHistoryConsumers::Register();
   history_eraser_registration_ =
       aerie_workspaces::WorkspaceHistoryServiceFactory::RegisterEraser(
           profile_, &eraser_registry_);

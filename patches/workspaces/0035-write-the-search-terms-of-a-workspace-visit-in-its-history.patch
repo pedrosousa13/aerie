@@ -1,0 +1,90 @@
+Aerie-Purpose: Let the search terms and the keyword visits that a visit of a Workspace causes go to the history of that Workspace, not the profile's.
+Aerie-Upstream-Area: chrome/browser/search_engines (chrome_template_url_service_client.cc, chrome_template_url_service_client.h)
+Aerie-Kind: hook
+
+Issue #346 (ADR 0006, gap G8, decision D1). The search engines are the profile's, and so is the client that the
+engine service uses to write into history: it watches the profile's history service for visits to a search page,
+and writes the search term of the visit, and a keyword-generated visit, into that same service. A visit of a
+Workspace goes to the history service of the Workspace, which this client does not see: the Workspace got no search
+term, and its omnibox suggested none of its own searches. aerie_tab_model::WorkspaceSearchTerms now hands the visits
+of each Workspace to the engine service, inside a ChromeTemplateURLServiceClient::ScopedHistoryTarget naming the
+history service of that Workspace: while it lives, the writes of the client (the search term, the keyword visit) go
+to that service. The engine service calls the client in the same call, on the UI thread, so the scope covers them.
+Nothing about a Workspace is written into the profile's history. Deleting all the terms of an engine (when the
+engine is removed) still acts on the profile's history only.
+
+--- a/chrome/browser/search_engines/chrome_template_url_service_client.h
++++ b/chrome/browser/search_engines/chrome_template_url_service_client.h
+@@ -39,7 +39,24 @@
+   void OnURLVisited(history::HistoryService* history_service,
+                     const history::VisitedURLInfo& visited_url_info) override;
+ 
++  // Aerie (issue #346): while one lives, the search terms and keyword visits
++  // that this client writes go to `target` (the history service of a
++  // Workspace) and not to the profile's. UI thread only.
++  class ScopedHistoryTarget {
++   public:
++    explicit ScopedHistoryTarget(history::HistoryService* target);
++    ~ScopedHistoryTarget();
++    ScopedHistoryTarget(const ScopedHistoryTarget&) = delete;
++    ScopedHistoryTarget& operator=(const ScopedHistoryTarget&) = delete;
++
++   private:
++    raw_ptr<history::HistoryService> previous_;
++  };
++
+  private:
++  // The history service to write into: the scoped target, else the profile's.
++  history::HistoryService* WriteTarget() const;
++
+   raw_ptr<TemplateURLService> owner_;
+   base::ScopedObservation<history::HistoryService,
+                           history::HistoryServiceObserver>
+--- a/chrome/browser/search_engines/chrome_template_url_service_client.cc
++++ b/chrome/browser/search_engines/chrome_template_url_service_client.cc
+@@ -10,6 +10,27 @@
+ #include "components/search_engines/template_url_service.h"
+ #include "ui/base/page_transition_types.h"
+ 
++namespace {
++
++// Aerie (issue #346): see ChromeTemplateURLServiceClient::ScopedHistoryTarget.
++history::HistoryService* g_history_target = nullptr;
++
++}  // namespace
++
++ChromeTemplateURLServiceClient::ScopedHistoryTarget::ScopedHistoryTarget(
++    history::HistoryService* target) {
++  previous_ = g_history_target;
++  g_history_target = target;
++}
++
++ChromeTemplateURLServiceClient::ScopedHistoryTarget::~ScopedHistoryTarget() {
++  g_history_target = previous_;
++}
++
++history::HistoryService* ChromeTemplateURLServiceClient::WriteTarget() const {
++  return g_history_target ? g_history_target : history_service_.get();
++}
++
+ ChromeTemplateURLServiceClient::ChromeTemplateURLServiceClient(
+     history::HistoryService* history_service)
+     : owner_(nullptr), history_service_(history_service) {
+@@ -49,13 +70,13 @@
+     const GURL& url,
+     TemplateURLID id,
+     const std::u16string& term) {
+-  if (history_service_)
+-    history_service_->SetKeywordSearchTermsForURL(url, id, term);
++  if (history::HistoryService* history_service = WriteTarget())
++    history_service->SetKeywordSearchTermsForURL(url, id, term);
+ }
+ 
+ void ChromeTemplateURLServiceClient::AddKeywordGeneratedVisit(const GURL& url) {
+-  if (history_service_)
+-    history_service_->AddPage(
++  if (history::HistoryService* history_service = WriteTarget())
++    history_service->AddPage(
+         url, base::Time::Now(), /*context_id=*/0, /*nav_entry_id=*/0,
+         /*referrer=*/GURL(), history::RedirectList(),
+         ui::PAGE_TRANSITION_KEYWORD_GENERATED, history::SOURCE_BROWSED,

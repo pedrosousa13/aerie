@@ -27,6 +27,7 @@ source_set("aerie_workspace_test") {
     "//content/public/common",
   ]
   deps = [
+    "//chrome/browser/autocomplete",
     "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/history:history",
     "//chrome/browser/profiles:profile",
@@ -37,10 +38,12 @@ source_set("aerie_workspace_test") {
     "//components/content_settings/core/browser",
     "//components/content_settings/core/common",
     "//components/history/core/browser",
+    "//components/omnibox/browser",
     "//components/tabs:public",
     "//mojo/public/cpp/bindings",
     "//net",
     "//services/network/public/mojom",
+    "//third_party/metrics_proto",
     "//url",
   ]
 }

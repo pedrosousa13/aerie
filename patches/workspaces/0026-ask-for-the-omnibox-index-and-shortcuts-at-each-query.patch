@@ -1,0 +1,204 @@
+Aerie-Purpose: Make the history-quick and shortcuts providers take the omnibox index and shortcuts of the current tab at each query, not those of the tab that was visible when they were made, and make a delete act on the history that offered the match.
+Aerie-Upstream-Area: components/omnibox/browser (history_quick_provider.cc, history_url_provider.cc, history_provider.cc, history_provider.h, shortcuts_provider.cc, shortcuts_provider.h)
+Aerie-Kind: hook
+
+Issue #346 (ADR 0006, gap G8, decision D1). The omnibox makes its providers once, and the history-quick provider
+kept the InMemoryURLIndex, and the shortcuts provider the ShortcutsBackend, that the client named at that time.
+With one index for the profile that was right. With one for each Workspace it would serve the Workspace of the
+first tab to every other Workspace: the omnibox of Y would offer a page visited in X. Both providers now ask the
+client again at the start of each query (the client names the index of the visible tab's Workspace, patch
+workspaces/0025); the shortcuts provider moves its observer to the new backend. Without a Workspace the client
+names the same index and backend every time, and nothing changes.
+
+A delete runs later than the query, and the user may have changed tab between the two. The shortcuts provider and
+the history providers (HistoryProvider::DeleteMatch) now keep the history service that their last query used, and
+delete the URL from that one; the shortcuts provider deletes from the backend of that query too (it no longer asks
+the client again at the delete). A delete never reaches the Workspace of the tab that is visible now, and never
+fails for a Workspace that has no history service yet.
+
+--- a/components/omnibox/browser/history_quick_provider.cc
++++ b/components/omnibox/browser/history_quick_provider.cc
+@@ -63,6 +63,10 @@
+                                  bool minimal_changes) {
+   TRACE_EVENT0("omnibox", "HistoryQuickProvider::Start");
+   matches_.clear();
++  // Aerie (issue #346): the index of the visible tab's Workspace, now, and the
++  // history that a delete of one of its matches goes to.
++  in_memory_url_index_ = client()->GetInMemoryURLIndex();
++  RememberHistoryService();
+ 
+   if (!client()->GetPrefs()->GetBoolean(omnibox::kAutocompleteHistoryEnabled)) {
+     return;
+--- a/components/omnibox/browser/history_url_provider.cc
++++ b/components/omnibox/browser/history_url_provider.cc
+@@ -424,6 +424,8 @@
+ 
+   // Cancel any in-progress query.
+   Stop(AutocompleteStopReason::kClobbered);
++  // Aerie (issue #346): the history that a delete of one of its matches goes to.
++  RememberHistoryService();
+   if (input.IsZeroSuggest() ||
+       (input.type() == metrics::OmniboxInputType::EMPTY)) {
+     return;
+--- a/components/omnibox/browser/history_provider.h
++++ b/components/omnibox/browser/history_provider.h
+@@ -9,12 +9,17 @@
+ 
+ #include "base/compiler_specific.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "components/omnibox/browser/autocomplete_provider.h"
+ #include "components/omnibox/browser/autocomplete_provider_client.h"
+ #include "components/omnibox/browser/in_memory_url_index_types.h"
+ 
+ struct AutocompleteMatch;
+ 
++namespace history {
++class HistoryService;
++}
++
+ // This class is a base class for the history autocomplete providers and
+ // provides functions useful to all derived classes.
+ class HistoryProvider : public AutocompleteProvider {
+@@ -44,7 +49,16 @@
+ 
+   AutocompleteProviderClient* client() const { return client_; }
+ 
++  // Aerie (issue #346): a provider calls this at the start of a query, to keep
++  // the history service that the query uses. A delete of one of its matches
++  // goes to that one, not to the one of the tab that is visible when the user
++  // deletes (which can be another Workspace's, or none).
++  void RememberHistoryService();
++
+  private:
++  bool history_remembered_ = false;
++  base::WeakPtr<history::HistoryService> history_;
++
+   // TODO(https://issues.ch40m1um.qjz9zk/issues/41485238#comment6) investigate why
+   // this pointer is kept dangling, for longer than the duration of the task.
+   raw_ptr<AutocompleteProviderClient,
+--- a/components/omnibox/browser/history_provider.cc
++++ b/components/omnibox/browser/history_provider.cc
+@@ -19,14 +19,17 @@
+   DCHECK(client_);
+   DCHECK(match.deletable);
+ 
+-  history::HistoryService* const history_service = client_->GetHistoryService();
++  // Aerie (issue #346): the history of the query that offered the match.
++  history::HistoryService* const history_service =
++      history_remembered_ ? history_.get() : client_->GetHistoryService();
+ 
+   // Delete the underlying URL along with all its visits from the history DB.
+   // The resulting HISTORY_URLS_DELETED notification will also cause all caches
+   // and indices to drop any data they might have stored pertaining to the URL.
+-  DCHECK(history_service);
+   DCHECK(match.destination_url.is_valid());
+-  history_service->DeleteURLs({match.destination_url});
++  if (history_service) {
++    history_service->DeleteURLs({match.destination_url});
++  }
+ 
+   DeleteMatchFromMatches(match);
+ }
+@@ -49,6 +52,13 @@
+ 
+ HistoryProvider::~HistoryProvider() = default;
+ 
++void HistoryProvider::RememberHistoryService() {
++  history::HistoryService* history_service = client_->GetHistoryService();
++  history_ = history_service ? history_service->AsWeakPtr()
++                             : base::WeakPtr<history::HistoryService>();
++  history_remembered_ = true;
++}
++
+ void HistoryProvider::DeleteMatchFromMatches(const AutocompleteMatch& match) {
+   bool found = false;
+   bookmarks::BookmarkModel* bookmark_model = client_->GetBookmarkModel();
+--- a/components/omnibox/browser/shortcuts_provider.h
++++ b/components/omnibox/browser/shortcuts_provider.h
+@@ -8,12 +8,17 @@
+ #include <string>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "components/omnibox/browser/autocomplete_provider.h"
+ #include "components/omnibox/browser/shortcuts_backend.h"
+ 
+ class AutocompleteProviderClient;
+ class ShortcutsProviderTest;
+ 
++namespace history {
++class HistoryService;
++}
++
+ // Provider of recently autocompleted links. Provides autocomplete suggestions
+ // from previously selected suggestions. The more often a user selects a
+ // suggestion for a given search term the higher will be that suggestion's
+@@ -113,7 +118,14 @@
+   static const int kShortcutsProviderDefaultMaxRelevance;
+ 
+   raw_ptr<AutocompleteProviderClient> client_ = nullptr;
++  // Moves to the backend that the client names now (issue #346: the shortcuts
++  // of the visible tab's Workspace), and watches that one.
++  void RefreshBackend();
++
+   scoped_refptr<ShortcutsBackend> backend_;
++  // The history service that the last query used: a delete goes to it, and to
++  // `backend_`, not to those of the tab that is visible when the user deletes.
++  base::WeakPtr<history::HistoryService> history_service_;
+   bool initialized_{};
+ };
+ 
+--- a/components/omnibox/browser/shortcuts_provider.cc
++++ b/components/omnibox/browser/shortcuts_provider.cc
+@@ -217,6 +217,13 @@
+                               bool minimal_changes) {
+   TRACE_EVENT0("omnibox", "ShortcutsProvider::Start");
+   matches_.clear();
++  RefreshBackend();
++  {
++    history::HistoryService* history_service = client_->GetHistoryService();
++    history_service_ = history_service
++                           ? history_service->AsWeakPtr()
++                           : base::WeakPtr<history::HistoryService>();
++  }
+ 
+   if (!client_->GetPrefs()->GetBoolean(omnibox::kAutocompleteHistoryEnabled)) {
+     return;
+@@ -247,9 +254,10 @@
+ 
+   // Delete the match from the history DB. This will eventually result in a
+   // second call to DeleteShortcutsWithURL(), which is harmless.
+-  history::HistoryService* const history_service = client_->GetHistoryService();
+-  DCHECK(history_service);
+-  history_service->DeleteURLs({url});
++  // Aerie (issue #346): the history of the query that offered the match.
++  if (history_service_) {
++    history_service_->DeleteURLs({url});
++  }
+ }
+ 
+ ShortcutsProvider::~ShortcutsProvider() {
+@@ -262,6 +270,22 @@
+   initialized_ = true;
+ }
+ 
++void ShortcutsProvider::RefreshBackend() {
++  scoped_refptr<ShortcutsBackend> current = client_->GetShortcutsBackend();
++  if (current == backend_) {
++    return;
++  }
++  if (backend_) {
++    backend_->RemoveObserver(this);
++  }
++  backend_ = std::move(current);
++  initialized_ = false;
++  if (backend_) {
++    backend_->AddObserver(this);
++    initialized_ = backend_->initialized();
++  }
++}
++
+ void ShortcutsProvider::DoAutocomplete(const AutocompleteInput& input,
+                                        bool populate_scoring_signals) {
+   if (!backend_) {

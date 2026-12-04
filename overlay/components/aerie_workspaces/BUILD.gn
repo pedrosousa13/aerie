@@ -101,6 +101,7 @@ source_set("unit_tests") {
   sources = [
     "extension_policy_unittest.cc",
     "workspace_eraser_unittest.cc",
+    "workspace_history_consumers_unittest.cc",
     "workspace_history_target_unittest.cc",
     "workspace_history_unittest.cc",
     "workspace_id_unittest.cc",

@@ -261,3 +261,16 @@ workspaces/0021-take-the-visited-link-salt-from-the-history-of-the-tab-workspace
 workspaces/0022-let-a-history-visit-delegate-serve-one-workspace.patch
 workspaces/0023-send-a-visited-link-table-only-to-its-own-workspace-partition.patch
 workspaces/0024-delete-the-visited-link-file-after-its-last-write-on-erase.patch
+
+# The consumers of history per Workspace (#346, ADR 0006 gap G8, decision D1): the omnibox, the history page, the favicons and chrome.history read the history of the tab's Workspace, never the profile's.
+workspaces/0025-read-the-omnibox-history-of-the-tab-workspace.patch
+workspaces/0026-ask-for-the-omnibox-index-and-shortcuts-at-each-query.patch
+workspaces/0027-record-omnibox-shortcuts-in-the-tab-workspace.patch
+workspaces/0028-list-the-history-of-the-tab-workspace-on-the-history-page.patch
+workspaces/0029-answer-chrome-history-with-the-history-of-the-calling-tab-workspace.patch
+workspaces/0030-save-the-favicons-of-a-workspace-tab-in-its-workspace.patch
+workspaces/0031-serve-favicon-requests-from-the-workspace-of-the-asking-page.patch
+workspaces/0032-tell-the-top-sites-of-the-tab-workspace-about-its-commits.patch
+workspaces/0033-make-the-new-tab-page-tiles-of-a-workspace-tab-from-its-top-sites.patch
+workspaces/0034-answer-chrome-topsites-with-the-top-sites-of-the-calling-tab-workspace.patch
+workspaces/0035-write-the-search-terms-of-a-workspace-visit-in-its-history.patch

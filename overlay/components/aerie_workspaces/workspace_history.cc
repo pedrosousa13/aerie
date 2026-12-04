@@ -39,10 +39,16 @@ namespace {
 // The files of a history service that live in the Workspace's directory. Each
 // one can have SQLite side files next to it.
 constexpr const char* kHistoryFiles[] = {"History", "Favicons", "Top Sites",
-                                         "Visited Links"};
+                                         "Visited Links", "Shortcuts"};
 constexpr const char* kSideFileSuffixes[] = {"", "-journal", "-wal", "-shm"};
 
 const int kUserDataKey = 0;
+
+WorkspaceHistoryServiceFactory::ConsumersMaker& ConsumersMakerRef() {
+  static base::NoDestructor<WorkspaceHistoryServiceFactory::ConsumersMaker>
+      maker;
+  return *maker;
+}
 
 history::CanAddURLCallback& CanAddUrlCallback() {
   static base::NoDestructor<history::CanAddURLCallback> callback;
@@ -124,6 +130,25 @@ class Services : public base::SupportsUserData::Data {
     return it == services_.end() ? nullptr : it->second.get();
   }
 
+  // The consumers of `id`, made now if the Workspace has a service and no
+  // consumers yet.
+  WorkspaceHistoryConsumers* ConsumersFor(const WorkspaceId& id) {
+    history::HistoryService* history = Find(id);
+    if (!history || !ConsumersMakerRef()) {
+      return nullptr;
+    }
+    auto it = consumers_.find(id);
+    if (it == consumers_.end()) {
+      std::unique_ptr<WorkspaceHistoryConsumers> made =
+          ConsumersMakerRef().Run(context_, id, history);
+      if (!made) {
+        return nullptr;
+      }
+      it = consumers_.emplace(id, std::move(made)).first;
+    }
+    return it->second.get();
+  }
+
   history::HistoryService* GetOrCreate(const WorkspaceId& id) {
     if (history::HistoryService* existing = Find(id)) {
       return existing;
@@ -162,6 +187,8 @@ class Services : public base::SupportsUserData::Data {
                        std::move(done));
     const base::FilePath directory =
         AerieWorkspacePartition::DirectoryFor(context_->GetPath(), id);
+    // The consumers use the service: they end first.
+    EndConsumers(id);
     auto it = services_.find(id);
     if (it == services_.end()) {
       delegates_.erase(id);
@@ -191,6 +218,10 @@ class Services : public base::SupportsUserData::Data {
 
   void ShutdownAll() {
     shut_down_ = true;
+    // Every consumer ends before any service does.
+    while (!consumers_.empty()) {
+      EndConsumers(consumers_.begin()->first);
+    }
     for (auto& [id, service] : services_) {
       service->Shutdown();
     }
@@ -200,6 +231,16 @@ class Services : public base::SupportsUserData::Data {
   }
 
  private:
+  void EndConsumers(const WorkspaceId& id) {
+    auto it = consumers_.find(id);
+    if (it == consumers_.end()) {
+      return;
+    }
+    std::unique_ptr<WorkspaceHistoryConsumers> consumers = std::move(it->second);
+    consumers_.erase(it);
+    consumers->Shutdown();
+  }
+
   void OnErased(const WorkspaceId& id, base::OnceClosure done) {
     erasing_.erase(id);
     std::move(done).Run();
@@ -207,6 +248,8 @@ class Services : public base::SupportsUserData::Data {
 
   const raw_ptr<content::BrowserContext> context_;
   std::map<WorkspaceId, std::unique_ptr<history::HistoryService>> services_;
+  // The consumers of each service, made on the first ask (issue #346).
+  std::map<WorkspaceId, std::unique_ptr<WorkspaceHistoryConsumers>> consumers_;
   // The visit delegate of each service, which the service owns.
   std::map<WorkspaceId, raw_ptr<history::ContentVisitDelegate>> delegates_;
   // Workspaces whose files are being removed: no service is made for them
@@ -246,6 +289,23 @@ WorkspaceHistoryServiceFactory::GetForWorkspaceIfExists(
     const WorkspaceId& workspace_id) {
   Services* services = context ? ServicesOf(context, /*create=*/false) : nullptr;
   return services ? services->Find(workspace_id) : nullptr;
+}
+
+// static
+void WorkspaceHistoryServiceFactory::SetConsumersMaker(ConsumersMaker maker) {
+  ConsumersMakerRef() = std::move(maker);
+}
+
+// static
+WorkspaceHistoryConsumers*
+WorkspaceHistoryServiceFactory::GetConsumersIfHistoryExists(
+    content::BrowserContext* context,
+    const WorkspaceId& workspace_id) {
+  if (!context || context->IsOffTheRecord()) {
+    return nullptr;
+  }
+  Services* services = ServicesOf(context, /*create=*/false);
+  return services ? services->ConsumersFor(workspace_id) : nullptr;
 }
 
 // static

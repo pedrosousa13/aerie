@@ -11,7 +11,11 @@
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted_memory.h"
+#include "base/memory/weak_ptr.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/timer/timer.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -19,6 +23,9 @@
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
+#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
+#include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
+#include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -32,6 +39,13 @@
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_types.h"
+#include "components/omnibox/browser/autocomplete_controller.h"
+#include "components/omnibox/browser/autocomplete_controller_config.h"
+#include "components/omnibox/browser/autocomplete_input.h"
+#include "components/omnibox/browser/autocomplete_match.h"
+#include "components/omnibox/browser/autocomplete_provider.h"
+#include "components/omnibox/browser/in_memory_url_index.h"
+#include "components/omnibox/browser/shortcuts_backend.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/aerie_workspaces/workspace_id.h"
 #include "content/public/browser/aerie_workspace_permission_key.h"
@@ -39,6 +53,8 @@
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/security_principal.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
@@ -49,6 +65,7 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/host_port_pair.h"
 #include "net/base/network_anonymization_key.h"
+#include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "services/network/public/mojom/host_resolver.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "url/gurl.h"
@@ -136,6 +153,117 @@ class ResolveHostWaiter : public network::mojom::ResolveHostClient {
   mojo::Receiver<network::mojom::ResolveHostClient> receiver_;
 };
 
+// One omnibox query as the omnibox of a window shows its history, shortcuts and
+// most visited sites while `tab` is the visible tab (issue #346). It waits until
+// the Workspace's index and shortcuts have loaded (they load in the
+// background, a moment after the Workspace's first visit), asks once, and
+// deletes itself after it has answered with the URLs of the suggestions.
+class OmniboxQuery : public AutocompleteController::Observer {
+ public:
+  using Done = base::OnceCallback<void(std::vector<std::string> urls)>;
+
+  OmniboxQuery(Profile* profile,
+               content::WebContents* tab,
+               std::string text,
+               Done done)
+      : profile_(profile),
+        tab_(tab->GetWeakPtr()),
+        text_(std::move(text)),
+        done_(std::move(done)) {
+    poll_.Start(FROM_HERE, base::Milliseconds(50), this,
+                &OmniboxQuery::Poll);
+    give_up_.Start(FROM_HERE, base::Seconds(10), this, &OmniboxQuery::Start);
+  }
+
+  ~OmniboxQuery() override {
+    if (controller_) {
+      controller_->RemoveObserver(this);
+    }
+  }
+
+  void OnResultChanged(AutocompleteController* controller,
+                       bool default_match_changed) override {
+    if (controller->done()) {
+      Finish();
+    }
+  }
+
+ private:
+  void Poll() {
+    if (!tab_) {
+      return Finish();
+    }
+    InMemoryURLIndex* index =
+        aerie_tab_model::GetInMemoryURLIndexForWebContents(tab_.get());
+    ShortcutsBackend* shortcuts =
+        aerie_tab_model::GetShortcutsBackendForWebContents(tab_.get());
+    if ((index && !index->restored()) ||
+        (shortcuts && !shortcuts->initialized())) {
+      return;
+    }
+    Start();
+  }
+
+  void Start() {
+    poll_.Stop();
+    give_up_.Stop();
+    if (started_ || !tab_) {
+      return Finish();
+    }
+    started_ = true;
+    controller_ = std::make_unique<AutocompleteController>(
+        std::make_unique<ChromeAutocompleteProviderClient>(
+            profile_,
+            base::BindRepeating(
+                [](base::WeakPtr<content::WebContents> tab) {
+                  return tab.get();
+                },
+                tab_)),
+        AutocompleteControllerConfig{
+            .provider_types =
+                static_cast<int>(AutocompleteProvider::Type::kHistoryQuick) |
+                static_cast<int>(AutocompleteProvider::Type::kHistoryUrl) |
+                static_cast<int>(AutocompleteProvider::Type::kShortcuts)});
+    controller_->AddObserver(this);
+    ChromeAutocompleteSchemeClassifier classifier(profile_);
+    AutocompleteInput input(base::UTF8ToUTF16(text_),
+                            metrics::OmniboxEventProto::OTHER, classifier);
+    controller_->Start(input);
+    if (controller_->done()) {
+      Finish();
+    }
+  }
+
+  void Finish() {
+    if (finished_) {
+      return;
+    }
+    finished_ = true;
+    poll_.Stop();
+    give_up_.Stop();
+    std::vector<std::string> urls;
+    if (controller_) {
+      for (const AutocompleteMatch& match : controller_->result()) {
+        urls.push_back(match.destination_url.spec());
+      }
+    }
+    std::move(done_).Run(std::move(urls));
+    // The controller may be in the middle of telling this object: end it after.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
+                                                                  this);
+  }
+
+  raw_ptr<Profile> profile_;
+  base::WeakPtr<content::WebContents> tab_;
+  std::string text_;
+  Done done_;
+  std::unique_ptr<AutocompleteController> controller_;
+  base::RepeatingTimer poll_;
+  base::OneShotTimer give_up_;
+  bool started_ = false;
+  bool finished_ = false;
+};
+
 class WorkspaceTestHandler : public content::WebUIMessageHandler {
  public:
   WorkspaceTestHandler() = default;
@@ -155,7 +283,7 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
              &WorkspaceTestHandler::HandleSetPermission);
     Register("workspaceTest.history", &WorkspaceTestHandler::HandleHistory);
     Register("workspaceTest.resolve", &WorkspaceTestHandler::HandleResolve);
-    Register("workspaceTest.omnibox", &WorkspaceTestHandler::HandleNotYet);
+    Register("workspaceTest.omnibox", &WorkspaceTestHandler::HandleOmnibox);
     Register("workspaceTest.dnsCache", &WorkspaceTestHandler::HandleNotYet);
     Register("workspaceTest.setClientCertChoice",
              &WorkspaceTestHandler::HandleNotYet);
@@ -442,6 +570,47 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     ResolveJavascriptCallback(callback_id, base::Value(std::move(urls)));
   }
 
+  void HandleOmnibox(const base::ListValue& args) {
+    // What the omnibox of a window suggests for `text` while the newest tab of
+    // that Workspace is the visible one (issue #346). A Workspace with no tab
+    // has no omnibox to ask.
+    BrowserWindowInterface* browser = GetBrowser();
+    const std::string workspace = WorkspaceArg(args, 1);
+    if (!browser || workspace.empty() || args.size() != 3 ||
+        !args[2].is_string()) {
+      return Fail(args, "bad omnibox");
+    }
+    content::WebContents* tab = nullptr;
+    TabStripModel* strip = browser->GetTabStripModel();
+    for (int i = strip->count() - 1; i >= 0 && !tab; --i) {
+      content::WebContents* contents = strip->GetWebContentsAt(i);
+      std::optional<std::string> id = AerieWorkspacePartition::WorkspaceIdOf(
+          contents->GetSiteInstance()
+              ->GetSecurityPrincipal()
+              .GetStoragePartitionConfig());
+      if (id && *id == workspace) {
+        tab = contents;
+      }
+    }
+    if (!tab) {
+      return Reply(args, base::Value(base::ListValue()));
+    }
+    // Deletes itself after it has answered.
+    new OmniboxQuery(browser->GetProfile(), tab, args[2].GetString(),
+                     base::BindOnce(&WorkspaceTestHandler::OnOmnibox,
+                                    weak_factory_.GetWeakPtr(),
+                                    args[0].Clone()));
+  }
+
+  void OnOmnibox(base::Value callback_id, std::vector<std::string> urls) {
+    base::ListValue list;
+    for (const std::string& url : urls) {
+      list.Append(url);
+    }
+    AllowJavascript();
+    ResolveJavascriptCallback(callback_id, base::Value(std::move(list)));
+  }
+
   void HandleResolve(const base::ListValue& args) {
     BrowserWindowInterface* browser = GetBrowser();
     const std::string workspace = WorkspaceArg(args, 1);
@@ -478,9 +647,8 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
 
   // dnsCache, setClientCertChoice and clientCertChoice read or write state of
   // the network service that has no API a browser test can reach (a host cache
-  // dump, the client certificate choice cache). omnibox would only show the
-  // profile's index until the omnibox is split by Workspace (the consumers issue). They refuse, so the
-  // probes that need them stay expected to fail.
+  // dump, the client certificate choice cache). They refuse, so the probes that
+  // need them stay expected to fail.
   void HandleNotYet(const base::ListValue& args) {
     Fail(args, "not available yet");
   }

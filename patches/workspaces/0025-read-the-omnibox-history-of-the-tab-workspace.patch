@@ -1,0 +1,83 @@
+Aerie-Purpose: Make the omnibox read the history, index, shortcuts and Top Sites of the visible tab's Workspace, never the profile's, for a Workspace tab.
+Aerie-Upstream-Area: chrome/browser/autocomplete (chrome_autocomplete_provider_client.cc, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #346 (ADR 0006, gap G8, decision D1). ChromeAutocompleteProviderClient is what every omnibox provider asks
+for the HistoryService, the InMemoryURLIndex, the ShortcutsBackend and Top Sites. Each of the five accessors that
+reach one of them now asks the overlay (aerie_tab_model/workspace_history_hook.h) with the visible tab, which the
+client already has as web_contents_getter_. A tab of a Workspace gets that Workspace's own, or none while the
+Workspace has no history yet (the providers handle a null service and a null index); it is never handed the
+profile's, which is the history of the tabs with no Workspace. A client with no tab (the omnibox-internals page, the
+autocomplete classifier) keeps the profile's. Nothing here makes a service.
+
+--- a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
++++ b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
+@@ -17,6 +17,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/build_config.h"
+ #include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
+ #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
+ #include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
+ #include "chrome/browser/autocomplete/autocomplete_scoring_model_service_factory.h"
+@@ -304,6 +305,11 @@
+ }
+ 
+ history::HistoryService* ChromeAutocompleteProviderClient::GetHistoryService() {
++  // Aerie (issue #346): the history of the visible tab's Workspace.
++  if (content::WebContents* tab = GetWebContents(web_contents_getter_)) {
++    return aerie_tab_model::GetExistingHistoryForWebContents(
++        tab, ServiceAccessType::EXPLICIT_ACCESS);
++  }
+   return HistoryServiceFactory::GetForProfile(
+       profile_, ServiceAccessType::EXPLICIT_ACCESS);
+ }
+@@ -320,6 +326,9 @@
+ 
+ scoped_refptr<history::TopSites>
+ ChromeAutocompleteProviderClient::GetTopSites() {
++  if (content::WebContents* tab = GetWebContents(web_contents_getter_)) {
++    return aerie_tab_model::GetTopSitesForWebContents(tab);
++  }
+   return TopSitesFactory::GetForProfile(profile_);
+ }
+ 
+@@ -336,6 +345,9 @@
+ }
+ 
+ InMemoryURLIndex* ChromeAutocompleteProviderClient::GetInMemoryURLIndex() {
++  if (content::WebContents* tab = GetWebContents(web_contents_getter_)) {
++    return aerie_tab_model::GetInMemoryURLIndexForWebContents(tab);
++  }
+   return InMemoryURLIndexFactory::GetForProfile(profile_);
+ }
+ 
+@@ -391,11 +403,18 @@
+ 
+ scoped_refptr<ShortcutsBackend>
+ ChromeAutocompleteProviderClient::GetShortcutsBackend() {
++  if (content::WebContents* tab = GetWebContents(web_contents_getter_)) {
++    return aerie_tab_model::GetShortcutsBackendForWebContents(tab);
++  }
+   return ShortcutsBackendFactory::GetForProfile(profile_);
+ }
+ 
+ scoped_refptr<ShortcutsBackend>
+ ChromeAutocompleteProviderClient::GetShortcutsBackendIfExists() {
++  // A Workspace's backend is made with its history and never by this question.
++  if (content::WebContents* tab = GetWebContents(web_contents_getter_)) {
++    return aerie_tab_model::GetShortcutsBackendForWebContents(tab);
++  }
+   return ShortcutsBackendFactory::GetForProfileIfExists(profile_);
+ }
+ 
+--- a/chrome/browser/autocomplete/BUILD.gn
++++ b/chrome/browser/autocomplete/BUILD.gn
+@@ -72,6 +72,7 @@
+     ":aim_eligibility_service",
+     ":autocomplete",
+     "//chrome/app:command_ids",
++    "//chrome/browser/aerie_tab_model:workspace_history_hook",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:browser_process_platform_part",
+     "//chrome/browser:global_features",

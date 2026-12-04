@@ -1,0 +1,56 @@
+Aerie-Purpose: Make the tab's Top Sites observer tell the Top Sites of the tab's Workspace about each commit, never the profile's for a Workspace tab.
+Aerie-Upstream-Area: chrome/browser/ui/tabs (tab_features.cc, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #346 (ADR 0006, gap G8, decision D1). Each tab made a WebContentsTopSitesObserver with the profile's TopSites
+for its whole life, so every commit of a Workspace tab told the profile's Top Sites that a page was visited. A
+Workspace has Top Sites of its own, made at its first visit, after its tabs. Both places that make the observer (a tab
+made by the tab strip, and a tab adopted from a WebContents) now call aerie_tab_model::MakeTopSitesObserver
+(workspace_history_hook.h), whose observer asks for the Top Sites of the tab's Workspace when it tells: the
+Workspace's own, none for a Workspace with no history yet, and the profile's for a tab with no Workspace (and for
+Incognito), as before.
+
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -15,6 +15,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/default_tick_clock.h"
+ #include "chrome/browser/actor/actor_keyed_service.h"
++#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
+ #include "chrome/browser/actor/actor_surface_tab_helper.h"
+ #include "chrome/browser/actor/actor_tab_data.h"
+ #include "chrome/browser/actor/ui/actor_ui_tab_controller.h"
+@@ -1277,9 +1278,9 @@
+           tab.GetContents(), download::NavigationMonitorFactory::GetForKey(
+                                  profile->GetProfileKey()));
+ 
++  // Aerie (issue #346): the Top Sites of the tab's Workspace, not the profile's.
+   web_contents_top_sites_observer_ =
+-      std::make_unique<history::WebContentsTopSitesObserver>(
+-          tab.GetContents(), TopSitesFactory::GetForProfile(profile).get());
++      aerie_tab_model::MakeTopSitesObserver(tab.GetContents());
+ 
+   client_hints_web_contents_observer_ =
+       std::make_unique<client_hints::ClientHintsWebContentsObserver>(
+@@ -1981,9 +1982,9 @@
+           new_contents, download::NavigationMonitorFactory::GetForKey(
+                             profile->GetProfileKey()));
+ 
++  // Aerie (issue #346): the Top Sites of the tab's Workspace, not the profile's.
+   web_contents_top_sites_observer_ =
+-      std::make_unique<history::WebContentsTopSitesObserver>(
+-          new_contents, TopSitesFactory::GetForProfile(profile).get());
++      aerie_tab_model::MakeTopSitesObserver(new_contents);
+ 
+   client_hints_web_contents_observer_ =
+       std::make_unique<client_hints::ClientHintsWebContentsObserver>(
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -595,6 +595,7 @@
+       "//chrome/browser/glic",
+       "//chrome/browser/glic/browser_ui",
+       "//chrome/browser/glic/suggestions",
++      "//chrome/browser/aerie_tab_model:workspace_history_hook",
+       "//chrome/browser/history",
+       "//chrome/browser/history_clusters",
+       "//chrome/browser/history_embeddings",

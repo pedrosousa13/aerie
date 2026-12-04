@@ -28,7 +28,7 @@ class HistoryPatchesTest(unittest.TestCase):
 
     def test_the_patches_are_in_the_series_in_order(self):
         series = (ROOT / "patches/series").read_text().splitlines()
-        entries = [line for line in series if line.startswith("workspaces/002")]
+        entries = [line for line in series if line.startswith(("workspaces/0020", "workspaces/0021", "workspaces/0022", "workspaces/0023", "workspaces/0024"))]
         self.assertEqual(entries, ["workspaces/" + name for name in PATCH_NAMES])
 
     def test_the_recorder_and_the_salt_use_the_history_of_the_tab(self):
@@ -81,8 +81,9 @@ class HistorySourceTest(unittest.TestCase):
         self.assertIn("WorkspaceExists(", hook)
         # The only service a Workspace tab gets is the one named by its own partition.
         self.assertEqual(hook.count("GetForWorkspace("), 1)
-        self.assertEqual(hook.count("GetForWorkspaceIfExists("), 1)
-        self.assertIn("*target.workspace", hook)
+        # (and the read-only lookup, in a tab's path and in a call with no tab, which reads the home Workspace)
+        self.assertEqual(hook.count("GetForWorkspaceIfExists("), 2)
+        self.assertIn("*resolved.workspace", hook)
 
     def test_each_service_is_made_in_the_directory_of_its_partition(self):
         text = (COMPONENT / "workspace_history.cc").read_text()

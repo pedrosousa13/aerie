@@ -5,7 +5,10 @@
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "extensions/browser/aerie_workspace_extensions.h"
 
 namespace aerie_tab_model {
@@ -46,6 +49,11 @@ TabModelServiceFactory::TabModelServiceFactory()
           ProfileSelections::Builder()
               .WithRegular(ProfileSelection::kOwnInstance)
               .Build()) {
+  // The consumers of a Workspace's history (issue #346) use these, so they
+  // are shut down before them.
+  DependsOn(BookmarkModelFactory::GetInstance());
+  DependsOn(HistoryServiceFactory::GetInstance());
+  DependsOn(TemplateURLServiceFactory::GetInstance());
   extensions::aerie_workspaces_access::SetHomeWorkspaceProvider(
       &HomeWorkspaceOf);
 }

@@ -955,7 +955,7 @@ see `tools/aerie_bench/workspace_driver.py` for the JavaScript calls M5's page h
 | `permissions` | A notification grant made in X reads `default` or `prompt` in Y (decision D2, gap G2). | 11 |
 | `fingerprint` | Issue #121: one site shows equal canvas and audio values twice in Workspace X (control), and different canvas and audio values in Y, both ways. Core count may match, because it has only three noised values. It needs protection on; with protection off every Workspace shows the real values and the probe fails. | none |
 | `history` | A page that a page of X navigates to is in X's history (waited for, the visit is written a moment later), is absent from Y's, and a link to it is `:visited` on that page in X and not styled `:visited` in Y; the Bench reads the link colour from a screenshot (decision D1, gap G8, issue #345). The visit is made by `location.href` from the page, because the browser keys a visited link by the page it came from. | 12 |
-| `omnibox` | A page visited in X is not suggested by Y's omnibox (decision D1, gap G8). Expected to fail until the consumers issue. | 12 |
+| `omnibox` | A page visited in X is suggested by X's omnibox and not by Y's (decision D1, gap G8, issue #346). The test page runs the history, shortcuts and most visited providers of a real autocomplete query, with the Workspace's newest tab as the visible one. | 12 |
 | `renderer_process` | The two Workspaces have different renderer process ids. | 17 |
 | `tab_move` | Story 95: a tab moved to the other Workspace uses that Workspace's login after reload, with no `window.opener` and no sessionStorage. | none |
 | `external_link` | Story 94 (decision D4): a link handed over by another app opens a tab in the active Workspace. | 22 |
@@ -973,8 +973,9 @@ So are `cache_storage`, `http_cache`, `code_cache`, `service_workers`, `hsts`, `
 The page cannot yet read the host cache or the client certificate choice of a partition, so `dnsCache`,
 `setClientCertChoice` and `clientCertChoice` reject with "not available yet" and `dns` and `client_cert` stay
 expected to fail. `history` left the set with issue #345: each Workspace has its own history service and visited-link
-table, and the test page's `history` call reads that Workspace's service. `omnibox` still reads the profile, so it
-stays expected to fail until the consumers issue.
+table, and the test page's `history` call reads that Workspace's service. `omnibox` left it with issue #346: the omnibox
+reads the index, shortcuts and history of the visible tab's Workspace, and the test page's `omnibox` call asks it as a
+window does.
 
 The `sockets` probe reads the NetLog's source dependencies (URL request, stream job, socket). The parser is tested
 on synthetic logs and was checked by hand against one real NetLog from a Bench run (that log is not kept in the repo); it has not seen a log with two

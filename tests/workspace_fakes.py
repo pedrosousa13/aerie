@@ -254,7 +254,7 @@ class FakeBrowser:
         return [u for p, u in self.hist if p == ("" if "history" in self.leaks else ws) or "history" in self.leaks]
 
     def omnibox(self, ws, text):
-        # The omnibox reads its own index: only an "omnibox" leak shows another Workspace's pages (issue #345 left it).
+        # Each Workspace has its own omnibox since issue #346: only an "omnibox" leak shows another Workspace's pages.
         return [u for p, u in self.omni if text in u and (p == ws or "omnibox" in self.leaks)]
 
     def resolve(self, ws, host):

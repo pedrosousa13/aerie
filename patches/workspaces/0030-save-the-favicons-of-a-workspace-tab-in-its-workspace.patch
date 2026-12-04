@@ -1,0 +1,49 @@
+Aerie-Purpose: Make a favicon driver of a Workspace tab read and save favicons in the Favicons database of that Workspace.
+Aerie-Upstream-Area: chrome/browser/favicon (favicon_utils.cc, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #346 (ADR 0006, gap G8, decision D1). Every tab's favicon driver was made with the profile's FaviconService,
+so the icon of a page that a Workspace tab showed was saved in the profile's Favicons database, keyed by the page's
+URL, and served to the tabs with no Workspace. The driver of a tab that is in a Workspace partition is now made with
+a favicon service that belongs to the tab (overlay, aerie_tab_model/workspace_history_hook.h): it asks for the
+favicon service of the tab's Workspace on each call, so a tab that opens before its Workspace has a history uses it
+from the first visit on. A tab in no Workspace partition, and an off-the-record tab, keep the profile's service
+exactly as before.
+
+--- a/chrome/browser/favicon/favicon_utils.cc
++++ b/chrome/browser/favicon/favicon_utils.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/hash/sha1.h"
+ #include "build/build_config.h"
++#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
+ #include "chrome/browser/favicon/favicon_service_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/common/url_constants.h"
+@@ -72,10 +73,14 @@
+   Profile* original_profile =
+       Profile::FromBrowserContext(web_contents->GetBrowserContext())
+           ->GetOriginalProfile();
++  // Aerie (issue #346): the favicons of a Workspace tab are its Workspace's.
++  favicon::CoreFaviconService* tab_service =
++      aerie_tab_model::GetFaviconServiceForTab(web_contents);
+   return ContentFaviconDriver::CreateForWebContents(
+       web_contents,
+-      FaviconServiceFactory::GetForProfile(original_profile,
+-                                           ServiceAccessType::IMPLICIT_ACCESS));
++      tab_service ? tab_service
++                  : FaviconServiceFactory::GetForProfile(
++                        original_profile, ServiceAccessType::IMPLICIT_ACCESS));
+ }
+ 
+ SkBitmap GenerateMonogramFavicon(GURL url, int icon_size, int circle_size) {
+--- a/chrome/browser/favicon/BUILD.gn
++++ b/chrome/browser/favicon/BUILD.gn
+@@ -34,6 +34,7 @@
+   deps = [
+     "//chrome/app/resources:platform_locale_settings",
+     "//chrome/browser:browser_features",
++    "//chrome/browser/aerie_tab_model:workspace_history_hook",
+     "//chrome/browser/history",
+     "//chrome/browser/image_fetcher",
+     "//chrome/browser/sync",
