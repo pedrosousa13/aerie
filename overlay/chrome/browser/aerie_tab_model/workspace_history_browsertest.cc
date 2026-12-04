@@ -20,6 +20,7 @@
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/threading/thread_restrictions.h"
 #include "chrome/browser/aerie_tab_model/browser_workspace_tabs.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
@@ -133,7 +134,7 @@ class AerieWorkspaceHistoryBrowserTest : public InProcessBrowserTest {
     return tab->GetContents();
   }
 
-  // The URLs of the history of `workspace`, once `expected` is in it.
+  // The URLs in the history of `workspace`; none when it has no service.
   std::vector<std::string> HistoryOf(const std::string& workspace) {
     history::HistoryService* history = ServiceIfExists(workspace);
     if (!history) {
@@ -365,6 +366,59 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryBrowserTest,
   }
   EXPECT_FALSE(ServiceIfExists("ghost"));
   EXPECT_FALSE(ServiceIfExists("ws-x"));
+}
+
+// A navigation that starts is not a visit: the throttle that takes the salt
+// asks for the history of a fresh Workspace and gets none, and makes no
+// service, directory or file. Only a commit that the recorder sees does.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryBrowserTest,
+                       ANavigationThatStartsMakesNoServiceAndNoFiles) {
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  scoped_refptr<content::SiteInstance> instance =
+      content::SiteInstance::CreateForFixedStoragePartition(
+          profile_, url,
+          *AerieWorkspacePartition::ConfigFor(profile_, "ws-x"));
+  std::unique_ptr<content::WebContents> contents = content::WebContents::Create(
+      content::WebContents::CreateParams(profile_, std::move(instance)));
+  EXPECT_FALSE(GetHistoryForNavigation(
+      contents.get(), ServiceAccessType::IMPLICIT_ACCESS, url));
+  EXPECT_FALSE(ServiceIfExists("ws-x"));
+  EXPECT_FALSE(FileExists("ws-x", "History"));
+  EXPECT_FALSE(FileExists("ws-x", "Favicons"));
+  // The first visit makes it, and from then on the throttle finds it.
+  ASSERT_TRUE(OpenIn("ws-x", "/title1.html"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return ServiceIfExists("ws-x"); }));
+  EXPECT_EQ(ServiceIfExists("ws-x"),
+            GetHistoryForNavigation(contents.get(),
+                                    ServiceAccessType::IMPLICIT_ACCESS, url));
+}
+
+// A visit right before the erase leaves nothing behind: not the databases, and
+// not the visited-link table file, which its writer may still be writing when
+// the history backend is gone.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryBrowserTest,
+                       AVisitRightBeforeTheEraseLeavesNoFiles) {
+  for (int i = 0; i < 3; ++i) {
+    // An erase takes the Workspace with it: each round uses a new one.
+    const std::string workspace = base::StringPrintf("ws-r%d", i);
+    ASSERT_TRUE(service_->AddTestWorkspace(workspace));
+    content::WebContents* x = OpenIn(workspace, "/title1.html");
+    ASSERT_TRUE(x);
+    ASSERT_TRUE(content::NavigateToURLFromRenderer(
+        x, embedded_test_server()->GetURL(
+               base::StringPrintf("/title1.html?r%d", i))));
+    // No wait for the history to show it: the write is still pending.
+    Erase(workspace);
+    EXPECT_FALSE(ServiceIfExists(workspace));
+    for (const char* file : {"History", "Favicons", "Top Sites", "Visited Links"}) {
+      EXPECT_FALSE(FileExists(workspace, file)) << file;
+    }
+    // Let anything late on the thread pool finish, then look again.
+    base::ThreadPoolInstance::Get()->FlushForTesting();
+    for (const char* file : {"History", "Favicons", "Top Sites", "Visited Links"}) {
+      EXPECT_FALSE(FileExists(workspace, file)) << file;
+    }
+  }
 }
 
 }  // namespace aerie_tab_model
