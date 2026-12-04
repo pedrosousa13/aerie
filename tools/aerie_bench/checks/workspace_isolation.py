@@ -551,6 +551,7 @@ def _noopener(world: World) -> ProbeResult:
     return _ok("a noopener window opened from a Workspace tab stays in that Workspace")
 
 
+PRELOAD_SUFFIX = ".workspace-probe.test"
 PRELOAD_WAIT_S = 1.5   # a hint that was followed shows within moments; the NetLog is read after the browser exits
 
 
@@ -568,7 +569,8 @@ def _preload(world: World) -> ProbeResult:
     if state["loading_predictor"]:
         return _fail("the loading predictor may preconnect: it does so with the default partition, outside every Workspace")
     ident = world.token("preload")
-    hint, control = f"{ident}.workspace-probe.test", f"control-{ident}.workspace-probe.test"
+    # The page adds the suffix: its own address is in the NetLog and must not spell either name in full.
+    hint, control = f"hint-{ident}", f"control-{ident}"
     ids = {ws: f"{ident}-{ws}" for ws in (WS_A, WS_B)}
     for ws, one in ids.items():
         world.open(f"/ws/preload.html?id={one}&hint={hint}&control={control}", ws)
@@ -576,21 +578,22 @@ def _preload(world: World) -> ProbeResult:
     prefetched = {ws: world.hits(f"/ws/preload-target?id={one}") for ws, one in ids.items()}
     if any(prefetched.values()):
         return _fail(f"a link prefetch from a Workspace page reached the server: {prefetched}")
-    return _ok("pending: judged from the NetLog after the browser exits", hint_host=hint, control_host=control)
+    return _ok("pending: judged from the NetLog after the browser exits",
+               hint_host=hint + PRELOAD_SUFFIX, control_host=control + PRELOAD_SUFFIX)
 
 
-def judge_preload(lookups: list[dict], complete: bool, observed: dict) -> ProbeResult:
-    """No lookup of the hint name, and a lookup of the control name, or "nothing was looked up" holds for
-    a NetLog that never records a lookup."""
+def judge_preload(netlog_text: str, complete: bool, observed: dict) -> ProbeResult:
+    """No NetLog event names the hinted host, and some event names the control host, or "nothing named it"
+    would hold for a log that records nothing. A DNS prefetch, a preconnect and a lookup of a name all put the
+    name in the log (a refused name too: the Bench's resolver answers net::ERR_NAME_NOT_RESOLVED)."""
     if not complete:
         return _fail("the NetLog is incomplete, so a DNS prefetch cannot be ruled out")
-    hosts = {l.get("host") for l in lookups}
-    if observed["control_host"] not in hosts:
-        return _control_failed("the NetLog has no lookup of the name the page asked for, so it cannot show a DNS prefetch")
-    if observed["hint_host"] in hosts:
-        return _fail(f"{observed['hint_host']} was resolved: a DNS prefetch or a preconnect was followed")
-    return _ok("a DNS prefetch and a preconnect named a host and the browser never looked it up; the name the page "
-               "asked for was looked up (the control)", **observed)
+    if observed["control_host"] not in netlog_text:
+        return _control_failed("the NetLog has no event for the name the page asked for, so it cannot show a DNS prefetch")
+    if observed["hint_host"] in netlog_text:
+        return _fail(f"{observed['hint_host']} is in the NetLog: a DNS prefetch or a preconnect was followed")
+    return _ok("a DNS prefetch and a preconnect named a host and the NetLog never mentions it; it does mention the "
+               "name the page asked for (the control)", **observed)
 
 
 # The sockets probe only creates traffic here; ``finalize`` judges it from the NetLog.
@@ -674,6 +677,18 @@ def judge_sockets(records: list[dict], complete: bool) -> ProbeResult:
         return _fail(f"socket(s) {shared} carried requests of both {WS_A} and {WS_B}", shared=shared)
     return _ok(f"{WS_A} used {len(used[WS_A])} socket(s) and {WS_B} {len(used[WS_B])}, none in common; "
                "sockets were reused inside each Workspace")
+
+
+def _netlog_text(session: Session) -> str:
+    """The NetLog file as text, for a probe that looks for one name anywhere in it."""
+    text = getattr(session, "netlog_text", None)
+    if text is not None:
+        return text
+    path = getattr(session, "netlog_path", None)
+    try:
+        return Path(path).read_text(errors="replace") if path else ""
+    except OSError:
+        return ""
 
 
 # ---------------------------------------------------------------- the check
@@ -791,8 +806,7 @@ class WorkspaceIsolation:
             if ident == "sockets":
                 res = judge_sockets(session.netlog, session.netlog_complete)
             else:
-                res = judge_preload(getattr(session, "netlog_lookups", []), session.netlog_complete,
-                                    self._probes[ident]["observed"])
+                res = judge_preload(_netlog_text(session), session.netlog_complete, self._probes[ident]["observed"])
             self._probes[ident].update(raw="pass" if res.ok else "fail", pending=False, detail=res.detail,
                                        observed=res.observed)
         return self._result(result.data.get("driver_problem"))

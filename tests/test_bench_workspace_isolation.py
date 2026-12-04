@@ -315,32 +315,57 @@ class PreloadProbeTest(unittest.TestCase):
         self.assertEqual(probe["raw"], "fail")
         self.assertIn("prefetch", probe["detail"])
 
-    def lookups(self, *hosts):
-        return [{"host": h, "source_type": "HOST_RESOLVER_MANAGER_REQUEST", "event": "x", "time": 1} for h in hosts]
+    def test_the_two_names_are_not_substrings_of_each_other(self):
+        _, _, res = run(FakeBrowser())
+        obs = res.data["probes"]["preload"]["observed"]
+        self.assertNotIn(obs["hint_host"], obs["control_host"])
+        self.assertNotIn(obs["control_host"], obs["hint_host"])
 
-    def test_the_netlog_judges_a_name_nobody_looked_up_as_a_pass(self):
-        res = wi.judge_preload(self.lookups("c.test"), True, {"hint_host": "h.test", "control_host": "c.test"})
+    def test_the_page_address_never_spells_a_name_in_full(self):
+        # The NetLog holds the page's address, so a name in its query would always be "in the NetLog".
+        browser = FakeBrowser()
+        _, _, res = run(browser)
+        obs = res.data["probes"]["preload"]["observed"]
+        for tab_url in (u for u in [t.url for t in browser.tabs] + ["/ws/preload.html"]):
+            self.assertNotIn(obs["hint_host"], tab_url)
+        opened = [r for r in browser.opened if "preload.html" in r]
+        self.assertTrue(opened)
+        for url in opened:
+            self.assertNotIn(obs["hint_host"], url)
+            self.assertNotIn(obs["control_host"], url)
+
+    def test_the_netlog_judges_a_name_nobody_mentioned_as_a_pass(self):
+        res = wi.judge_preload("GET http://c.test/", True, {"hint_host": "h.test", "control_host": "c.test"})
         self.assertTrue(res.ok, res.detail)
 
     def test_a_dns_prefetch_in_the_netlog_fails(self):
-        res = wi.judge_preload(self.lookups("c.test", "h.test"), True, {"hint_host": "h.test", "control_host": "c.test"})
+        res = wi.judge_preload("c.test then h.test", True, {"hint_host": "h.test", "control_host": "c.test"})
         self.assertFalse(res.ok)
         self.assertIn("h.test", res.detail)
 
-    def test_a_netlog_that_never_saw_the_control_lookup_cannot_say_nothing_was_prefetched(self):
-        res = wi.judge_preload(self.lookups(), True, {"hint_host": "h.test", "control_host": "c.test"})
+    def test_a_netlog_that_never_saw_the_control_name_cannot_say_nothing_was_prefetched(self):
+        res = wi.judge_preload("", True, {"hint_host": "h.test", "control_host": "c.test"})
         self.assertFalse(res.ok)
         self.assertIn("negative control failed", res.detail)
 
     def test_an_incomplete_netlog_fails(self):
-        res = wi.judge_preload(self.lookups("c.test"), False, {"hint_host": "h.test", "control_host": "c.test"})
+        res = wi.judge_preload("c.test", False, {"hint_host": "h.test", "control_host": "c.test"})
         self.assertFalse(res.ok)
+
+    def test_the_netlog_is_read_from_the_file_when_the_session_has_no_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "netlog.json"
+            path.write_text("control-x.test")
+            self.assertEqual(wi._netlog_text(SimpleNamespace(netlog_path=path)), "control-x.test")
+            self.assertEqual(wi._netlog_text(SimpleNamespace(netlog_path=Path(tmp) / "none")), "")
+            self.assertEqual(wi._netlog_text(SimpleNamespace()), "")
 
     def test_finalize_judges_both_pending_probes(self):
         with tempfile.TemporaryDirectory() as tmp:
             check, session, res = run(FakeBrowser(), enforce=True, profile=tmp)
         session.netlog = SocketsTest.A + SocketsTest.B
-        session.netlog_lookups = self.lookups(res.data["probes"]["preload"]["observed"]["control_host"])
+        session._browser.netlog_words.clear()
+        session._browser.netlog_words.append(res.data["probes"]["preload"]["observed"]["control_host"])
         done = check.finalize(session, res)
         self.assertEqual(done.data["probes"]["preload"]["raw"], "pass", done.data["probes"]["preload"]["detail"])
         self.assertEqual(done.data["probes"]["sockets"]["raw"], "pass")
@@ -350,7 +375,7 @@ class PreloadProbeTest(unittest.TestCase):
         check, session, res = run(FakeBrowser(), enforce=True)
         obs = res.data["probes"]["preload"]["observed"]
         session.netlog = SocketsTest.A + SocketsTest.B
-        session.netlog_lookups = self.lookups(obs["control_host"], obs["hint_host"])
+        session._browser.netlog_words[:] = [obs["control_host"], obs["hint_host"]]
         done = check.finalize(session, res)
         self.assertEqual(done.data["probes"]["preload"]["raw"], "fail")
         self.assertEqual(done.status, "fail")

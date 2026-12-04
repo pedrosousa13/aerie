@@ -32,12 +32,8 @@ class FakeSession:
         self.timeout = 1.0
 
     @property
-    def netlog_lookups(self):
-        return self._browser.lookups
-
-    @netlog_lookups.setter
-    def netlog_lookups(self, value):
-        self._browser.lookups = value
+    def netlog_text(self):
+        return " ".join(self._browser.netlog_words)
 
 
 class FakeTab:
@@ -200,7 +196,8 @@ class FakeBrowser:
         self.shared_session = {}
         self.lock_owner = {}
         self.dns, self.certs = set(), {}
-        self.lookups, self.predictor, self.prefetches = [], False, False
+        self.netlog_words, self.predictor, self.prefetches = [], False, False
+        self.opened = []
         self.active = ""
         self.code_cache_hook = lambda ws: None
 
@@ -228,13 +225,11 @@ class FakeBrowser:
             self.visited.add((part("visited"), url))
         if parts.path == "/ws/preload.html":
             q = parse_qs(parts.query)
-            self.lookups.append({"host": q["control"][0], "source_type": "HOST_RESOLVER_MANAGER_REQUEST",
-                                 "event": "x", "time": 1})
+            self.netlog_words.append(q["control"][0] + ".workspace-probe.test")
             if "preload" in self.leaks or self.prefetches:
                 self.requests.append({"path": "/ws/preload-target?id=" + q["id"][0]})
             if "preload" in self.leaks:
-                self.lookups.append({"host": q["hint"][0], "source_type": "HOST_RESOLVER_MANAGER_REQUEST",
-                                     "event": "x", "time": 1})
+                self.netlog_words.append(q["hint"][0] + ".workspace-probe.test")
         if host.startswith("hsts-") and parts.scheme == "http":
             if (part("hsts"), host) in self.hsts:
                 return {"error": "net::ERR_SSL_PROTOCOL_ERROR"}
@@ -242,6 +237,7 @@ class FakeBrowser:
         return {"error": None}
 
     def open(self, url, ws):
+        self.opened.append(url)
         tab = FakeTab(self, self.site_url(url), ws)
         self.tabs.append(tab)
         return tab

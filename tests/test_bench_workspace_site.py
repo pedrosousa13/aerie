@@ -107,7 +107,7 @@ class SiteRoutesTest(unittest.TestCase):
 
     def test_the_preload_page_names_the_hints_a_browser_that_preloads_would_follow(self):
         text = get(self.server, "/ws/preload.html")[2].decode()
-        for needle in ("dns-prefetch", "preconnect", "prefetch", "preload-target", "control"):
+        for needle in ("dns-prefetch", "preconnect", "prefetch", "preload-target", "control", ".workspace-probe.test"):
             self.assertIn(needle, text)
 
 
