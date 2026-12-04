@@ -418,7 +418,7 @@ def _history(world: World) -> ProbeResult:
 
 
 def _omnibox(world: World) -> ProbeResult:
-    """ADR decision D1, gap G8: omnibox suggestions are per Workspace. Waits for the consumers issue."""
+    """ADR decision D1, gap G8: omnibox suggestions are per Workspace (issue #346)."""
     for x, y in DIRECTIONS:
         tag = world.token(f"omni{x}")
         world.open(world.site.url(f"/ws/page.html?v={tag}"), x)
@@ -595,12 +595,12 @@ WAIVED_ROWS: dict[str, str] = {}
 # Probes that still fail in the test build, and why. Issue #343 made one storage partition per Workspace, so
 # every probe of what a partition holds is off this set: logins, DOM storage, cache storage, the HTTP and code
 # caches, service workers, HSTS, sockets, HTTP auth, fingerprint seeds, renderer process, tab move, external
-# link and noopener. Issue #344 split the permission grants by Workspace. What is left waits for a
-# Workspace-aware network service (dns, client_cert) and for the omnibox, which still reads one index for the
-# whole profile (the consumers issue). Issue #345 split history and the visited links. M5 is done when the set is empty.
+# link and noopener. Issue #344 split the permission grants by Workspace. Issue #345 split history and the
+# visited links, and issue #346 made the omnibox read the history of the tab's Workspace. What is left waits for a
+# Workspace-aware network service (dns, client_cert). M5 is done when the set is empty.
 _FIXED_BY_PARTITION = ("two_logins", "cookies", "dom_storage", "cache_storage", "http_cache", "code_cache",
                        "service_workers", "hsts", "sockets", "http_auth", "fingerprint", "renderer_process",
-                       "tab_move", "external_link", "noopener", "permissions", "history")
+                       "tab_move", "external_link", "noopener", "permissions", "history", "omnibox")
 EXPECTED_TO_FAIL: frozenset[str] = frozenset(PROBE_IDS) - frozenset(_FIXED_BY_PARTITION)
 
 

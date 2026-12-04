@@ -12,15 +12,17 @@ needs this contract:
     workspaceTest.openExternal(url)                    what a link from another app does
     workspaceTest.setPermission(origin, name, value, workspaceId)
     workspaceTest.history(workspaceId)                 [url, ...] from that Workspace's history
-    workspaceTest.omnibox(workspaceId, text)           [url, ...] its omnibox would suggest
+    workspaceTest.omnibox(workspaceId, text)           [url, ...] its omnibox suggests, with its newest tab visible
     workspaceTest.resolve(workspaceId, host)           resolve a name through that Workspace's resolver
     workspaceTest.dnsCache(workspaceId)                [host, ...] in that Workspace's host cache
     workspaceTest.setClientCertChoice(workspaceId, host, cert)
     workspaceTest.clientCertChoice(workspaceId, host)  the remembered choice, or null
 
-``omnibox``, ``dnsCache``, ``setClientCertChoice`` and ``clientCertChoice`` reject with "not available yet": the
-page has no way to read those from a partition (issue #345). While the page is absent, ``available()``
-says so and every probe fails.
+``dnsCache``, ``setClientCertChoice`` and ``clientCertChoice`` reject with "not available yet": the page has no way
+to read those from a partition (issue #345). ``omnibox`` runs a real autocomplete query (history, shortcuts and most
+visited providers) as the omnibox of a window does while the Workspace's newest tab is visible (issue #346); a
+Workspace with no tab has none and answers with an empty list. While the page is absent, ``available()`` says so and
+every probe fails.
 """
 
 from __future__ import annotations

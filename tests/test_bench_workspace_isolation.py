@@ -218,11 +218,11 @@ class HistoryTimingTest(unittest.TestCase):
 class ExpectedToFailTest(unittest.TestCase):
     def test_the_probes_the_partition_fixes_are_no_longer_expected_to_fail(self):
         fixed = {"two_logins", "cookies", "dom_storage", "noopener", "renderer_process", "tab_move", "external_link",
-                 "permissions", "history"}
+                 "permissions", "history", "omnibox"}
         self.assertFalse(wi.EXPECTED_TO_FAIL & fixed)
-        # What a partition cannot fix yet: the host cache, the client certificate choice and the omnibox. The
-        # permission grants are split by Workspace since issue #344.
-        self.assertEqual(wi.EXPECTED_TO_FAIL, {"dns", "client_cert", "omnibox"})
+        # What a partition cannot fix yet: the host cache and the client certificate choice. The permission grants
+        # are split by Workspace since issue #344, history since #345 and the omnibox since #346.
+        self.assertEqual(wi.EXPECTED_TO_FAIL, {"dns", "client_cert"})
 
     def test_no_driver_fails_the_probes_that_are_no_longer_expected_to_fail(self):
         _, _, res = run(FakeBrowser(available="chrome://workspace-test is not served"), enforce=False)
@@ -230,7 +230,8 @@ class ExpectedToFailTest(unittest.TestCase):
         self.assertFalse(res.ok)
         self.assertIn("failed and not expected to", res.detail)
         self.assertEqual(res.data["probes"]["cookies"]["status"], "fail")
-        self.assertEqual(res.data["probes"]["omnibox"]["status"], "xfail")
+        self.assertEqual(res.data["probes"]["omnibox"]["status"], "fail")
+        self.assertEqual(res.data["probes"]["dns"]["status"], "xfail")
         self.assertIn("not served", res.data["probes"]["cookies"]["detail"])
 
     def test_no_driver_fails_for_real_when_enforced(self):
@@ -240,16 +241,16 @@ class ExpectedToFailTest(unittest.TestCase):
 
     def test_a_probe_that_passes_while_marked_is_an_unexpected_pass(self):
         # Only the probes still expected to fail leak: the run is green, whatever sockets says (judged later).
-        _, _, res = run(FakeBrowser(leaks=("dns", "clientCert", "omnibox")),
+        _, _, res = run(FakeBrowser(leaks=("dns", "clientCert")),
                         enforce=False)
         self.assertNotIn("xpass", res.detail)
-        for ident in ("dns", "client_cert", "omnibox"):
+        for ident in ("dns", "client_cert"):
             self.assertEqual(res.data["probes"][ident]["status"], "xfail", ident)
         _, _, res = run(FakeBrowser(leaks=("cookie",)), enforce=False)
         self.assertEqual(res.status, "fail")
         self.assertFalse(res.ok)
         self.assertIn("xpass", res.detail)
-        self.assertEqual(res.data["probes"]["omnibox"]["status"], "xpass")
+        self.assertEqual(res.data["probes"]["dns"]["status"], "xpass")
 
     def test_a_failure_in_an_unmarked_probe_fails_the_run(self):
         original = wi.EXPECTED_TO_FAIL
