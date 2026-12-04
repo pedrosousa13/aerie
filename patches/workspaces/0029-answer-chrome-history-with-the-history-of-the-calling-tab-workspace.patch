@@ -10,8 +10,14 @@ in a tab; ExtensionFunction::GetSenderWebContents) it is the history of that tab
 (aerie_tab_model/workspace_history_hook.h), and none for a Workspace that has no history yet: a search and a visit
 list are empty, a delete does nothing, addUrl fails. A call that comes from no tab (a background page, a service
 worker, a popup) keeps the profile's history; which history that call should get is for the maintainer to decide
-(the home Workspace has a partition and a history of its own). The onVisited and onVisitRemoved events still come
-from the profile's service only.
+(the home Workspace has a partition and a history of its own), and it is named in one place
+(aerie_tab_model::GetHistoryForCallWithoutTab). A call from a tab reads that tab's Workspace only when the extension
+may run there (issue #347: all in the home Workspace, the ones the user allowed in all Workspaces elsewhere, none
+when the Workspace cannot be told): otherwise it gets what a Workspace with no history gets. An extension page can
+sit in any tab, and ExtensionFunction::GetSenderWebContents names that tab, so the check is made on the call, not
+only where the extension is loaded. The onVisited and onVisitRemoved events of a Workspace are sent by
+aerie_tab_model::WorkspaceHistoryEventRouter, to the extensions that may run in it; the profile's router is not
+changed.
 
 --- a/chrome/browser/extensions/api/history/history_api.h
 +++ b/chrome/browser/extensions/api/history/history_api.h
@@ -36,24 +42,40 @@ from the profile's service only.
  #include "chrome/browser/extensions/activity_log/activity_log.h"
  #include "chrome/browser/history/history_service_factory.h"
  #include "chrome/browser/history/web_history_service_factory.h"
-@@ -268,6 +269,16 @@
+@@ -32,6 +33,7 @@
+ #include "components/history/core/browser/history_types.h"
+ #include "components/history/core/common/pref_names.h"
+ #include "components/prefs/pref_service.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/browser/event_router.h"
+ #include "extensions/browser/extension_system_provider.h"
+ #include "extensions/browser/extensions_browser_client.h"
+@@ -268,6 +270,24 @@
    return Profile::FromBrowserContext(browser_context());
  }
  
 +history::HistoryService* HistoryFunction::GetHistoryService() {
 +  if (content::WebContents* tab = GetSenderWebContents()) {
++    // An extension that may not run in the Workspace of the tab reads nothing
++    // of it (issue #347).
++    if (!aerie_workspaces_access::ExtensionMayRunInWorkspace(
++            extension_id(), browser_context(),
++            aerie_workspaces_access::WorkspaceOfWebContents(tab))) {
++      return nullptr;
++    }
 +    return aerie_tab_model::GetExistingHistoryForWebContents(
 +        tab, ServiceAccessType::EXPLICIT_ACCESS);
 +  }
-+  // No tab: the profile's history, as before Workspaces.
-+  return HistoryServiceFactory::GetForProfile(
++  // No tab: the history that the maintainer's decision names (the profile's
++  // until then).
++  return aerie_tab_model::GetHistoryForCallWithoutTab(
 +      GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
 +}
 +
  HistoryFunctionWithCallback::HistoryFunctionWithCallback() = default;
  
  HistoryFunctionWithCallback::~HistoryFunctionWithCallback() = default;
-@@ -282,8 +293,10 @@
+@@ -282,8 +302,10 @@
      return RespondNow(Error(std::move(error)));
    }
  
@@ -66,7 +88,7 @@ from the profile's service only.
    // Retrieve full history of a URL.
    hs->QueryURLAndVisits(url, history::VisitQuery404sPolicy::kExclude404s,
                          base::BindOnce(&HistoryGetVisitsFunction::QueryComplete,
-@@ -331,8 +344,10 @@
+@@ -331,8 +353,10 @@
      options.max_count = *params->query.max_results;
    }
  
@@ -79,7 +101,7 @@ from the profile's service only.
    hs->QueryHistory(search_text, options,
                     base::BindOnce(&HistorySearchFunction::SearchComplete,
                                    base::Unretained(this)),
-@@ -363,8 +378,10 @@
+@@ -363,8 +387,10 @@
      return RespondNow(Error(std::move(error)));
    }
  
@@ -92,7 +114,7 @@ from the profile's service only.
    hs->AddPage(url, base::Time::Now(), history::SOURCE_EXTENSION);
  
    return RespondNow(NoArguments());
-@@ -384,8 +401,10 @@
+@@ -384,8 +410,10 @@
      return RespondNow(Error(std::move(error)));
    }
  
@@ -105,7 +127,7 @@ from the profile's service only.
    history::WebHistoryService* web_history =
        WebHistoryServiceFactory::GetForProfile(GetProfile());
    hs->DeleteLocalAndRemoteUrl(web_history, url);
-@@ -416,8 +435,10 @@
+@@ -416,8 +444,10 @@
    base::Time start_time = GetTime(params->range.start_time);
    base::Time end_time = GetTime(params->range.end_time);
  
@@ -118,7 +140,7 @@ from the profile's service only.
    history::WebHistoryService* web_history =
        WebHistoryServiceFactory::GetForProfile(GetProfile());
    hs->DeleteLocalAndRemoteHistoryBetween(
-@@ -450,8 +471,10 @@
+@@ -450,8 +480,10 @@
    }
  
    std::set<GURL> restrict_urls;
