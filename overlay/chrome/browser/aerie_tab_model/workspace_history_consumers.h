@@ -29,6 +29,9 @@ class ShortcutsBackend;
 
 namespace aerie_tab_model {
 
+class WorkspaceHistoryEventRouter;
+class WorkspaceSearchTerms;
+
 // The omnibox index, the shortcuts, the favicons and Top Sites of one Workspace
 // (issue #346, ADR 0006 gap G8): the instances that the profile's keyed
 // services make for the profile's history, made here for the history service of
@@ -67,6 +70,10 @@ class ChromeWorkspaceHistoryConsumers
   std::unique_ptr<InMemoryURLIndex> url_index_;
   scoped_refptr<ShortcutsBackend> shortcuts_;
   scoped_refptr<history::TopSites> top_sites_;
+  // Watch the history service of the Workspace: the extension events of its
+  // visits, and the search terms of its visits (see the .cc).
+  std::unique_ptr<WorkspaceHistoryEventRouter> events_;
+  std::unique_ptr<WorkspaceSearchTerms> search_terms_;
 };
 
 }  // namespace aerie_tab_model

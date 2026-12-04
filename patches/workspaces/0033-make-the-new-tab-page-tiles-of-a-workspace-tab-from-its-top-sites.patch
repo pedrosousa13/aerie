@@ -1,0 +1,126 @@
+Aerie-Purpose: Make the New Tab Page most visited tiles of a Workspace tab come from the Top Sites of that Workspace.
+Aerie-Upstream-Area: chrome/browser/ntp_tiles (chrome_most_visited_sites_factory.cc, chrome_most_visited_sites_factory.h, BUILD.gn), chrome/browser/ui/webui/cr_components/most_visited (most_visited_handler.cc, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #346 (ADR 0006, gap G8, decision D1). The New Tab Page makes one MostVisitedSites for the page (the handler of
+the most visited component), with the profile's TopSites: the tiles of a Workspace tab were the pages that tabs with
+no Workspace had visited. ChromeMostVisitedSitesFactory has a new NewForWebContents, which makes the same object
+with the Top Sites of the tab's Workspace (aerie_tab_model::GetTopSitesForWebContents): none for a Workspace that has
+no history yet, so it has no tile of history, and never the profile's. The handler uses it for its own page. A tab
+with no Workspace, and Incognito, get the profile's Top Sites as before. The other callers of NewForProfile have no
+tab (the instant service of the profile, chrome://ntp-tiles-internals, the auxiliary search bridge) and stay on the
+profile's. The favicons of the tiles are saved through the profile's large icon service, which holds no page of a
+Workspace except the ones that a tile of that Workspace asked for; the blocklist of tiles is a profile preference.
+
+--- a/chrome/browser/ntp_tiles/chrome_most_visited_sites_factory.h
++++ b/chrome/browser/ntp_tiles/chrome_most_visited_sites_factory.h
+@@ -7,8 +7,18 @@
+ 
+ #include <memory>
+ 
++#include "base/memory/scoped_refptr.h"
++
+ class Profile;
+ 
++namespace content {
++class WebContents;
++}  // namespace content
++
++namespace history {
++class TopSites;
++}  // namespace history
++
+ namespace ntp_tiles {
+ class MostVisitedSites;
+ }  // namespace ntp_tiles
+@@ -18,6 +28,19 @@
+   static std::unique_ptr<ntp_tiles::MostVisitedSites> NewForProfile(
+       Profile* profile);
+ 
++  // Aerie (issue #346): the same, with the Top Sites of the Workspace of `tab`
++  // (none when that Workspace has no history yet) instead of the profile's.
++  static std::unique_ptr<ntp_tiles::MostVisitedSites> NewForWebContents(
++      Profile* profile,
++      content::WebContents* tab);
++
++ private:
++  static std::unique_ptr<ntp_tiles::MostVisitedSites> NewWithTopSites(
++      Profile* profile,
++      scoped_refptr<history::TopSites> top_sites);
++
++ public:
++
+   ChromeMostVisitedSitesFactory() = delete;
+ };
+ 
+--- a/chrome/browser/ntp_tiles/chrome_most_visited_sites_factory.cc
++++ b/chrome/browser/ntp_tiles/chrome_most_visited_sites_factory.cc
+@@ -7,6 +7,7 @@
+ #include <utility>
+ 
+ #include "build/build_config.h"
++#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
+ #include "chrome/browser/favicon/favicon_service_factory.h"
+ #include "chrome/browser/favicon/large_icon_service_factory.h"
+ #include "chrome/browser/history/top_sites_factory.h"
+@@ -61,6 +62,29 @@
+ // static
+ std::unique_ptr<ntp_tiles::MostVisitedSites>
+ ChromeMostVisitedSitesFactory::NewForProfile(Profile* profile) {
++  if (profile->IsOffTheRecord()) {
++    return nullptr;
++  }
++  return NewWithTopSites(profile, TopSitesFactory::GetForProfile(profile));
++}
++
++// static
++std::unique_ptr<ntp_tiles::MostVisitedSites>
++ChromeMostVisitedSitesFactory::NewForWebContents(Profile* profile,
++                                                 content::WebContents* tab) {
++  if (profile->IsOffTheRecord()) {
++    return nullptr;
++  }
++  return NewWithTopSites(
++      profile, scoped_refptr<history::TopSites>(
++                   aerie_tab_model::GetTopSitesForWebContents(tab)));
++}
++
++// static
++std::unique_ptr<ntp_tiles::MostVisitedSites>
++ChromeMostVisitedSitesFactory::NewWithTopSites(
++    Profile* profile,
++    scoped_refptr<history::TopSites> top_sites) {
+   // MostVisitedSites doesn't exist in incognito profiles.
+   if (profile->IsOffTheRecord()) {
+     return nullptr;
+@@ -85,7 +109,7 @@
+       supervised_user::SupervisedUserServiceFactory::GetForProfile(profile),
+       supervised_user::SupervisedUserUrlFilteringServiceFactory::GetForProfile(
+           profile),
+-      TopSitesFactory::GetForProfile(profile),
++      std::move(top_sites),
+       ShouldCreatePopularSites(profile)
+           ? ChromePopularSitesFactory::NewForProfile(profile)
+           : nullptr,
+--- a/chrome/browser/ntp_tiles/BUILD.gn
++++ b/chrome/browser/ntp_tiles/BUILD.gn
+@@ -22,6 +22,7 @@
+   deps = [
+     "//base",
+     "//chrome/browser:browser_process",
++    "//chrome/browser/aerie_tab_model:workspace_history_hook",
+     "//chrome/browser/favicon",
+     "//chrome/browser/history",
+     "//chrome/browser/image_fetcher",
+--- a/chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.cc
++++ b/chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.cc
+@@ -84,7 +84,8 @@
+     const base::Time& navigation_start_time)
+     : profile_(profile),
+       most_visited_sites_(
+-          ChromeMostVisitedSitesFactory::NewForProfile(profile)),
++          ChromeMostVisitedSitesFactory::NewForWebContents(profile,
++                                                           web_contents)),
+       web_contents_(web_contents),
+       logger_(std::move(logger)),
+       navigation_start_time_(navigation_start_time),

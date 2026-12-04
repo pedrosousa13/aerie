@@ -1,0 +1,62 @@
+Aerie-Purpose: Make chrome.topSites answer with the Top Sites of the calling tab's Workspace, never the profile's, when a call comes from a tab, and only to an extension that may run in that Workspace.
+Aerie-Upstream-Area: chrome/browser/extensions/api/top_sites (top_sites_api.cc), chrome/browser/extensions (BUILD.gn)
+Aerie-Kind: hook
+
+Issue #346 (ADR 0006, gap G8, decision D1), the same rule as chrome.history (workspaces/0029). chrome.topSites.get
+took the profile's TopSites. When the call comes from a tab (an extension page in a tab;
+ExtensionFunction::GetSenderWebContents) it is now the Top Sites of that tab's Workspace, and an empty list for a
+Workspace that has no history yet, and for an extension that may not run in that Workspace (issue #347: all in the
+home Workspace, the ones the user allowed in all Workspaces elsewhere, none when the Workspace cannot be told). A
+call that comes from no tab keeps the profile's Top Sites; which one it should get is for the maintainer to decide,
+and it is named in one place (aerie_tab_model::GetTopSitesForCallWithoutTab).
+
+--- a/chrome/browser/extensions/api/top_sites/top_sites_api.cc
++++ b/chrome/browser/extensions/api/top_sites/top_sites_api.cc
+@@ -11,9 +11,12 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/values.h"
++#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
+ #include "chrome/browser/history/top_sites_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "components/history/core/browser/top_sites.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/aerie_workspace_extensions.h"
+ #include "extensions/buildflags/buildflags.h"
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+@@ -24,8 +27,22 @@
+ TopSitesGetFunction::~TopSitesGetFunction() = default;
+ 
+ ExtensionFunction::ResponseAction TopSitesGetFunction::Run() {
+-  scoped_refptr<history::TopSites> ts = TopSitesFactory::GetForProfile(
+-      Profile::FromBrowserContext(browser_context()));
++  scoped_refptr<history::TopSites> ts;
++  if (content::WebContents* tab = GetSenderWebContents()) {
++    // Aerie (issue #346): the Top Sites of the tab's Workspace, for an
++    // extension that may run there; an empty list for any other case.
++    if (aerie_workspaces_access::ExtensionMayRunInWorkspace(
++            extension_id(), browser_context(),
++            aerie_workspaces_access::WorkspaceOfWebContents(tab))) {
++      ts = aerie_tab_model::GetTopSitesForWebContents(tab);
++    }
++    if (!ts) {
++      return RespondNow(WithArguments(base::ListValue()));
++    }
++  } else {
++    ts = aerie_tab_model::GetTopSitesForCallWithoutTab(
++        Profile::FromBrowserContext(browser_context()));
++  }
+   if (!ts) {
+     return RespondNow(Error(kUnknownErrorDoNotUse));
+   }
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -494,6 +494,7 @@
+     "//base",
+     "//chrome/app:command_ids",
+     "//chrome/app/theme:chrome_unscaled_resources",
++    "//chrome/browser/aerie_tab_model:workspace_history_hook",
+     "//chrome/browser:browser_features",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:browser_process_platform_part",

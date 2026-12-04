@@ -10,6 +10,8 @@
 #include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/task/cancelable_task_tracker.h"
+#include "base/memory/weak_ptr.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
@@ -26,6 +28,9 @@
 #include "components/favicon/core/core_favicon_service.h"
 #include "components/favicon/core/favicon_service.h"
 #include "components/favicon_base/favicon_callback.h"
+#include "components/history/content/browser/web_contents_top_sites_observer.h"
+#include "content/public/browser/navigation_details.h"
+#include "content/public/browser/navigation_entry.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/top_sites.h"
 #include "components/omnibox/browser/in_memory_url_index.h"
@@ -322,49 +327,123 @@ history::HistoryService* GetExistingHistoryForWebContents(
                     /*off_the_record_is_profile=*/true);
 }
 
-InMemoryURLIndex* GetInMemoryURLIndexForWebContents(
-    content::WebContents* web_contents) {
+namespace {
+
+// The consumer of a tab: the profile's own when the tab has no Workspace (or it
+// is Incognito, whose keyed services decide what it may use), that of its
+// Workspace when it has history, and none when the Workspace has none yet.
+template <typename Profiled, typename Pick>
+auto ConsumerFor(content::WebContents* web_contents,
+                 Profiled profile_consumer,
+                 Pick pick) -> decltype(profile_consumer(nullptr)) {
   const Resolved resolved =
       Resolve(web_contents, /*off_the_record_is_profile=*/true);
   if (resolved.kind == Resolved::Kind::kProfile) {
-    return InMemoryURLIndexFactory::GetForProfile(resolved.profile);
+    return profile_consumer(resolved.profile);
   }
   ChromeWorkspaceHistoryConsumers* consumers = ConsumersOf(resolved);
-  return consumers ? consumers->url_index() : nullptr;
+  return consumers ? pick(*consumers) : nullptr;
+}
+
+// Tells the Top Sites of the tab's own history about each main-frame commit
+// (Aerie, issue #346). Chromium's observer is made with one TopSites for the
+// life of the tab; this one asks for the TopSites of the tab's Workspace at the
+// time, because that one is made at the first visit, after the tab.
+class WorkspaceTopSitesObserver : public history::WebContentsTopSitesObserver {
+ public:
+  explicit WorkspaceTopSitesObserver(content::WebContents* web_contents)
+      : history::WebContentsTopSitesObserver(web_contents, nullptr) {}
+
+  void NavigationEntryCommitted(
+      const content::LoadCommittedDetails& load_details) override {
+    if (!load_details.is_main_frame) {
+      return;
+    }
+    // The visit that makes the Workspace's Top Sites may be recorded a moment
+    // after this commit: ask when the task runs.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&WorkspaceTopSitesObserver::Tell,
+                       weak_factory_.GetWeakPtr(),
+                       load_details.entry->GetVirtualURL()));
+  }
+
+ private:
+  void Tell(const GURL& url) {
+    if (!web_contents()) {
+      return;
+    }
+    if (history::TopSites* top_sites =
+            GetTopSitesForWebContents(web_contents())) {
+      top_sites->OnNavigationCommitted(url);
+    }
+  }
+
+  base::WeakPtrFactory<WorkspaceTopSitesObserver> weak_factory_{this};
+};
+
+}  // namespace
+
+InMemoryURLIndex* GetInMemoryURLIndexForWebContents(
+    content::WebContents* web_contents) {
+  return ConsumerFor(
+      web_contents,
+      [](Profile* profile) -> InMemoryURLIndex* {
+        return InMemoryURLIndexFactory::GetForProfile(profile);
+      },
+      [](ChromeWorkspaceHistoryConsumers& c) { return c.url_index(); });
 }
 
 ShortcutsBackend* GetShortcutsBackendForWebContents(
     content::WebContents* web_contents) {
-  const Resolved resolved =
-      Resolve(web_contents, /*off_the_record_is_profile=*/true);
-  if (resolved.kind == Resolved::Kind::kProfile) {
-    return ShortcutsBackendFactory::GetForProfile(resolved.profile).get();
-  }
-  ChromeWorkspaceHistoryConsumers* consumers = ConsumersOf(resolved);
-  return consumers ? consumers->shortcuts() : nullptr;
+  return ConsumerFor(
+      web_contents,
+      [](Profile* profile) -> ShortcutsBackend* {
+        return ShortcutsBackendFactory::GetForProfile(profile).get();
+      },
+      [](ChromeWorkspaceHistoryConsumers& c) { return c.shortcuts(); });
 }
 
 history::TopSites* GetTopSitesForWebContents(
     content::WebContents* web_contents) {
-  const Resolved resolved =
-      Resolve(web_contents, /*off_the_record_is_profile=*/true);
-  if (resolved.kind == Resolved::Kind::kProfile) {
-    return TopSitesFactory::GetForProfile(resolved.profile).get();
-  }
-  ChromeWorkspaceHistoryConsumers* consumers = ConsumersOf(resolved);
-  return consumers ? consumers->top_sites() : nullptr;
+  return ConsumerFor(
+      web_contents,
+      [](Profile* profile) -> history::TopSites* {
+        return TopSitesFactory::GetForProfile(profile).get();
+      },
+      [](ChromeWorkspaceHistoryConsumers& c) { return c.top_sites(); });
 }
 
 favicon::FaviconService* GetFaviconServiceForWebContents(
     content::WebContents* web_contents) {
-  const Resolved resolved =
-      Resolve(web_contents, /*off_the_record_is_profile=*/true);
-  if (resolved.kind == Resolved::Kind::kProfile) {
-    return FaviconServiceFactory::GetForProfile(
-        resolved.profile, ServiceAccessType::EXPLICIT_ACCESS);
-  }
-  ChromeWorkspaceHistoryConsumers* consumers = ConsumersOf(resolved);
-  return consumers ? consumers->favicons() : nullptr;
+  return ConsumerFor(
+      web_contents,
+      [](Profile* profile) -> favicon::FaviconService* {
+        return FaviconServiceFactory::GetForProfile(
+            profile, ServiceAccessType::EXPLICIT_ACCESS);
+      },
+      [](ChromeWorkspaceHistoryConsumers& c) { return c.favicons(); });
+}
+
+std::unique_ptr<history::WebContentsTopSitesObserver> MakeTopSitesObserver(
+    content::WebContents* web_contents) {
+  return std::make_unique<WorkspaceTopSitesObserver>(web_contents);
+}
+
+history::HistoryService* GetHistoryForCallWithoutTab(
+    Profile* profile,
+    ServiceAccessType access) {
+  // Which history a call with no tab gets (a background page, a service worker,
+  // a popup) is for the maintainer to decide: the home Workspace has a
+  // partition and a history of its own, and the profile's holds what was
+  // visited before Workspaces. Until then it is the profile's, as before. This
+  // is the one place to change, for chrome.history and chrome.topSites.
+  return HistoryServiceFactory::GetForProfile(profile, access);
+}
+
+history::TopSites* GetTopSitesForCallWithoutTab(Profile* profile) {
+  // See GetHistoryForCallWithoutTab.
+  return TopSitesFactory::GetForProfile(profile).get();
 }
 
 favicon::CoreFaviconService* GetFaviconServiceForTab(

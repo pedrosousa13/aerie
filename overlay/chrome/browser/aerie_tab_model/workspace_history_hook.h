@@ -5,9 +5,12 @@
 #ifndef CHROME_BROWSER_AERIE_TAB_MODEL_WORKSPACE_HISTORY_HOOK_H_
 #define CHROME_BROWSER_AERIE_TAB_MODEL_WORKSPACE_HISTORY_HOOK_H_
 
+#include <memory>
+
 #include "components/keyed_service/core/service_access_type.h"
 
 class GURL;
+class Profile;
 
 namespace content {
 class WebContents;
@@ -21,6 +24,7 @@ class FaviconService;
 namespace history {
 class HistoryService;
 class TopSites;
+class WebContentsTopSitesObserver;
 }
 
 class InMemoryURLIndex;
@@ -97,6 +101,20 @@ favicon::FaviconService* GetFaviconServiceForWebContents(
 // as there is one; before that it answers "no icon" and saves nothing. Owned by
 // the tab. Null for a tab that is in no Workspace partition (and one in an
 // off-the-record profile): that tab's driver keeps the service it always had.
+// The observer that tells Top Sites about the commits of the tab: it tells the
+// Top Sites of the tab's own Workspace (GetTopSitesForWebContents), never the
+// profile's for a Workspace tab. For the tab's lifetime (issue #346).
+std::unique_ptr<history::WebContentsTopSitesObserver> MakeTopSitesObserver(
+    content::WebContents* web_contents);
+
+// The history, and the Top Sites, that an extension call with no tab acts on (a
+// background page, a service worker, a popup). The profile's, until the
+// maintainer decides whether it is the home Workspace's: this is the one place
+// to change (issue #346).
+history::HistoryService* GetHistoryForCallWithoutTab(Profile* profile,
+                                                     ServiceAccessType access);
+history::TopSites* GetTopSitesForCallWithoutTab(Profile* profile);
+
 favicon::CoreFaviconService* GetFaviconServiceForTab(
     content::WebContents* web_contents);
 
