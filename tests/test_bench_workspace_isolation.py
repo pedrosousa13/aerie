@@ -14,6 +14,7 @@ from tests.workspace_fakes import ALL_LEAKS, FakeBrowser, FakeSession
 
 REPO = Path(__file__).resolve().parent.parent
 wi.PRELOAD_WAIT_S = 0.0   # the fake browser follows a hint at once
+wi.PRELOAD_GRACE_S = 0.0
 # Which leak each probe has to notice. A leak the fake cannot show on the sockets probe is covered below.
 LEAK_TO_PROBE = {
     "cookie": "cookies",
@@ -217,6 +218,42 @@ class HistoryTimingTest(unittest.TestCase):
         self.assertIn("negative control failed", res.data["probes"]["history"]["detail"])
 
 
+class ClientCertProbeTest(unittest.TestCase):
+    """Row 10: the choice is made by a real handshake with a server that asks for a client certificate."""
+
+    def test_the_probe_navigates_to_the_asking_listener_in_each_workspace(self):
+        browser = FakeBrowser()
+        run(browser)
+        asked = [u for u in browser.opened if u.startswith("https://cert-")]
+        self.assertEqual(len(asked), 2)
+        for url in asked:
+            self.assertIn(":4002/", url)
+            self.assertIn(".localhost:", url)
+
+    def test_without_the_asking_listener_the_probe_says_why(self):
+        browser = FakeBrowser()
+        check = wi.WorkspaceIsolation(enforce=True, driver_factory=lambda s, site: browser)
+        session = FakeSession(browser)
+        del session.fixtures.client_cert_port
+        res = check.run(session)
+        self.assertEqual(res.data["probes"]["client_cert"]["raw"], "fail")
+        self.assertIn("asks for a client certificate", res.data["probes"]["client_cert"]["detail"])
+
+    def test_a_handshake_that_leaves_no_choice_fails_the_control(self):
+        browser = FakeBrowser()
+        browser.client_cert_choice = lambda ws, host, port: False
+        _, _, res = run(browser)
+        self.assertIn("negative control failed", res.data["probes"]["client_cert"]["detail"])
+
+
+class DnsProbeTest(unittest.TestCase):
+    def test_the_name_is_a_localhost_name_resolved_for_real_and_not_put_in_a_cache_by_hand(self):
+        browser = FakeBrowser()
+        run(browser)
+        hosts = {h for _, h in browser.dns}
+        self.assertTrue(hosts and all(h.endswith(".localhost") for h in hosts), hosts)
+
+
 class ExpectedToFailTest(unittest.TestCase):
     """Issue #348: M5 is done. No probe may be expected to fail, and the check judges every probe for real."""
 
@@ -314,6 +351,48 @@ class PreloadProbeTest(unittest.TestCase):
         probe = res.data["probes"]["preload"]
         self.assertEqual(probe["raw"], "fail")
         self.assertIn("prefetch", probe["detail"])
+
+    def test_a_probe_still_pending_when_the_run_ends_is_a_failure(self):
+        # Without finalize the NetLog was never read: the probe counts as failed and so does the check.
+        _, _, res = run(FakeBrowser())
+        self.assertEqual(res.data["probes"]["preload"]["raw"], "fail")
+        self.assertTrue(res.data["probes"]["preload"]["pending"])
+        self.assertEqual(res.status, "fail")
+
+    def test_finalize_runs_judge_preload_on_the_text_of_the_netlog(self):
+        from unittest import mock
+        check, session, res = run(FakeBrowser())
+        with mock.patch.object(wi, "judge_preload", return_value=wi._ok("judged")) as judge:
+            done = check.finalize(session, res)
+        judge.assert_called_once()
+        self.assertEqual(done.data["probes"]["preload"]["detail"], "judged")
+
+    def test_a_control_name_that_never_reaches_the_netlog_fails_the_control_instead_of_passing(self):
+        browser = FakeBrowser()
+        browser.netlog_quiet = True
+        original = wi.PRELOAD_WAIT_S
+        wi.PRELOAD_WAIT_S = 0.3
+        try:
+            _, _, res = run(browser)
+        finally:
+            wi.PRELOAD_WAIT_S = original
+        self.assertIn("negative control failed", res.data["probes"]["preload"]["detail"])
+
+    def test_the_probe_polls_for_the_control_name_and_does_not_sleep_a_fixed_time(self):
+        calls = []
+        def text():
+            calls.append(1)
+            return "control-p.workspace-probe.test" if len(calls) > 2 else ""
+        world = SimpleNamespace(driver=FakeBrowser(), netlog_text=text, token=lambda label: "p",
+                                open=lambda *a: None, hits=lambda fragment: 0)
+        original = wi.PRELOAD_WAIT_S
+        wi.PRELOAD_WAIT_S = 5.0
+        try:
+            res = wi._preload(world)
+        finally:
+            wi.PRELOAD_WAIT_S = original
+        self.assertTrue(res.ok, res.detail)
+        self.assertEqual(len(calls), 3)
 
     def test_the_two_names_are_not_substrings_of_each_other(self):
         _, _, res = run(FakeBrowser())

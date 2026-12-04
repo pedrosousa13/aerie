@@ -955,7 +955,7 @@ see `tools/aerie_bench/workspace_driver.py` for the JavaScript calls M5's page h
 | `fingerprint` | Issue #121: one site shows equal canvas and audio values twice in Workspace X (control), and different canvas and audio values in Y, both ways. Core count may match, because it has only three noised values. It needs protection on; with protection off every Workspace shows the real values and the probe fails. | none |
 | `history` | A page that a page of X navigates to is in X's history (waited for, the visit is written a moment later), is absent from Y's, and a link to it is `:visited` on that page in X and not styled `:visited` in Y; the Bench reads the link colour from a screenshot (decision D1, gap G8, issue #345). The visit is made by `location.href` from the page, because the browser keys a visited link by the page it came from. | 12 |
 | `omnibox` | A page visited in X is suggested by X's omnibox and not by Y's (decision D1, gap G8, issue #346). The test page runs the history, shortcuts and most visited providers of a real autocomplete query, with the Workspace's newest tab as the visible one. | 12 |
-| `preload` | Gap G5: preloading and DNS prefetch stay off, and the loading predictor, which uses the default partition, is not allowed to preconnect. The test page reports the profile's state (`preloadState`: the network prediction option and whether the loading predictor may preconnect). A page in each Workspace (`/ws/preload.html`) carries a link prefetch, a DNS prefetch and a preconnect; the prefetch must not reach the fixture server. The Bench's resolver refuses every name but loopback, so the host cache cannot show a DNS prefetch; the NetLog does: after the browser exits the log must never mention the hinted name and must mention a name the page asked for with `fetch` (the control; the page adds the `.workspace-probe.test` suffix itself, because its own address is in the NetLog). Judged in `finalize`, like `sockets`. | 18 |
+| `preload` | Gap G5: preloading and DNS prefetch stay off, and the loading predictor, which uses the default partition, is not allowed to preconnect. The test page reports the profile's state (`preloadState`: the network prediction option and whether the loading predictor may preconnect). A page in each Workspace (`/ws/preload.html`) carries a link prefetch, a DNS prefetch and a preconnect; the link prefetch and the speculation-rules prefetch (the `PrefetchManager` path) must not reach the fixture server; the probe polls the NetLog until the control name shows, then waits one more second. The Bench's resolver refuses every name but loopback, so the host cache cannot show a DNS prefetch; the NetLog does: after the browser exits the log must never mention the hinted name and must mention a name the page asked for with `fetch` (the control; the page adds the `.workspace-probe.test` suffix itself, because its own address is in the NetLog). Judged in `finalize`, like `sockets`. | 18 |
 | `renderer_process` | The two Workspaces have different renderer process ids. | 17 |
 | `tab_move` | Story 95: a tab moved to the other Workspace uses that Workspace's login after reload, with no `window.opener` and no sessionStorage. | none |
 | `external_link` | Story 94 (decision D4): a link handed over by another app opens a tab in the active Workspace. | 22 |
@@ -964,15 +964,21 @@ see `tools/aerie_bench/workspace_driver.py` for the JavaScript calls M5's page h
 A test reads the ADR and fails if a row that says "split" has no probe, if any row is waived (`WAIVED_ROWS` must be empty), if any probe is expected to fail, or if `preload` does not cover row 18.
 
 **Known gaps.** None. Every split row of the ADR has a probe, `WAIVED_ROWS` and `EXPECTED_TO_FAIL` are empty.
-The state that the page cannot reach through a public API is reached through test-only calls of the network
-context (patch `workspaces/0036`): `dns` seeds the host cache of a Workspace's own network context and reads its
-entries back, because the Bench's resolver refuses every name but loopback and so never caches an answer;
-`client_cert` stores a client certificate choice (with no certificate, "continue without") in the session's
-client certificate cache of that network context and asks whether the entry exists. The calls are methods of the network
-context's interface, which only the browser process holds; the test page is their only caller, and it is not in a
-release build. The `preload` probe reads the profile's state through `preloadState`: whether preloading is on
-(`IsSomePreloadingEnabled`) and whether the loading predictor may preconnect (`IsPreconnectAllowed`; the predictor
-always uses the default partition, so it must not be allowed).
+Two probes read state that the page cannot reach through a public API, so the network context has test calls for
+them (patch `workspaces/0036`): `GetHostCacheHostsForTesting` (the names in that Workspace's own host cache) and
+`HasClientCertChoiceForTesting` (does that Workspace's session remember a client certificate choice for a server).
+`dns` makes a real lookup of a `*.localhost` name in Workspace X (the Bench's resolver refuses every other name but
+loopback) and requires the name in X's host cache and not in Y's. `client_cert` makes a real TLS handshake: the fixture
+server has a second https listener that asks for a client certificate (`FixtureServer.client_cert_port`), the profile
+has none, the browser goes on without one and remembers that for the server in the session of the Workspace that
+asked, and the probe asks both Workspaces. The calls and the `RememberClientCertChoiceForTesting` call of the same
+patch are **not in a release build**: they are marked `[EnableIf=aerie_test_workspaces]` in the mojom, and the C++ under the
+buildflag `AERIE_NETWORK_TEST_HOOKS`, both driven by the GN arg `aerie_test_workspaces`.
+A release build (`./aerie build --release`, `aerie_test_workspaces = false`) has none of them: not in the interface, not in `NetworkContext`, not
+in the test double. A development build has them, behind no switch, and the test page is their only caller. The
+`preload` probe reads the profile's state through `preloadState`: whether preloading is on (`IsSomePreloadingEnabled`)
+and whether preconnect is allowed (`IsPreconnectAllowed`; the loading predictor always uses the default partition, so
+it must not be allowed).
 
 **What a Workspace costs (issue #348).** Measured on the development build of 2026-12-04 (Chromium 158, Linux, Xvfb,
 headed, software compositing) with `prototypes/workspaces/measure/measure.py` (`--only memory --modes ...`, 3 runs of

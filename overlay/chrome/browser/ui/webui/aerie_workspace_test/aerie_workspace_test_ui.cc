@@ -120,9 +120,10 @@ window.workspaceTest = {
   omnibox: (ws, text) => call('omnibox', ws, text),
   resolve: (ws, host) => call('resolve', ws, host),
   dnsCache: (ws) => call('dnsCache', ws),
-  setClientCertChoice: (ws, host, cert) =>
-      call('setClientCertChoice', ws, host, cert),
-  clientCertChoice: (ws, host) => call('clientCertChoice', ws, host),
+  setClientCertChoice: (ws, host, port) =>
+      call('setClientCertChoice', ws, host, port),
+  clientCertChoice: (ws, host, port) =>
+      call('clientCertChoice', ws, host, port),
   preloadState: () => call('preloadState'),
 };
 )";
@@ -637,39 +638,32 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
         ->GetNetworkContext();
   }
 
-  // Resolves a name through the Workspace's own resolver, then puts the name
-  // in that network context's host cache. The Bench's resolver refuses every
-  // name but loopback and so never caches an answer; the hook makes the cache
-  // hold the name, as a resolved name would be, so the probe can look for it.
+  // Resolves a name through the Workspace's own resolver, as a page's request
+  // would: a real lookup, so the answer is cached (or not) by that Workspace's
+  // own host cache. Nothing is put in the cache by hand.
   void HandleResolve(const base::ListValue& args) {
     network::mojom::NetworkContext* context = NetworkContextOf(args, 1);
     if (!context || args.size() != 3 || !args[2].is_string()) {
       return Fail(args, "bad resolve");
     }
-    const std::string host = args[2].GetString();
     context->CreateHostResolver(std::nullopt,
                                 resolver_.BindNewPipeAndPassReceiver());
     mojo::PendingRemote<network::mojom::ResolveHostClient> client;
+    // The answer needs no network context: only the resolver pipe, which this
+    // handler owns and which closes with the context.
     new ResolveHostWaiter(
         base::BindOnce(&WorkspaceTestHandler::OnResolved,
-                       weak_factory_.GetWeakPtr(), args[0].Clone(),
-                       base::Unretained(context), host),
+                       weak_factory_.GetWeakPtr(), args[0].Clone()),
         client.InitWithNewPipeAndPassReceiver());
     resolver_->ResolveHost(
         network::mojom::HostResolverHost::NewHostPortPair(
-            net::HostPortPair(host, 80)),
+            net::HostPortPair(args[2].GetString(), 80)),
         net::NetworkAnonymizationKey(), nullptr, std::move(client));
   }
 
-  void OnResolved(base::Value callback_id,
-                  network::mojom::NetworkContext* context,
-                  std::string host,
-                  int net_error) {
+  void OnResolved(base::Value callback_id, int net_error) {
     resolver_.reset();
-    context->AerieSeedHostCacheForTesting(
-        host, base::BindOnce(&WorkspaceTestHandler::Done,
-                             weak_factory_.GetWeakPtr(),
-                             std::move(callback_id)));
+    Done(std::move(callback_id));
   }
 
   void Done(base::Value callback_id) {
@@ -682,7 +676,7 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     if (!context || args.size() != 2) {
       return Fail(args, "bad dnsCache");
     }
-    context->AerieGetHostCacheHostsForTesting(
+    context->GetHostCacheHostsForTesting(
         base::BindOnce(&WorkspaceTestHandler::OnHosts,
                        weak_factory_.GetWeakPtr(), args[0].Clone()));
   }
@@ -696,41 +690,54 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     ResolveJavascriptCallback(callback_id, base::Value(std::move(list)));
   }
 
-  // Remembers "continue without a client certificate" for the server in the
-  // Workspace's session. The cert argument is a label of the probe; the
-  // session's cache keeps no label, only the choice.
-  void HandleSetClientCertChoice(const base::ListValue& args) {
+  // The context of the Workspace in args[1] and the server "host:port" of
+  // args[2] and args[3], for the two client certificate calls. Null and no
+  // server when an argument is not usable.
+  network::mojom::NetworkContext* ClientCertArgs(const base::ListValue& args,
+                                                 net::HostPortPair* server) {
     network::mojom::NetworkContext* context = NetworkContextOf(args, 1);
     if (!context || args.size() != 4 || !args[2].is_string() ||
-        !args[3].is_string()) {
+        !args[3].is_int() || args[3].GetInt() <= 0 ||
+        args[3].GetInt() > 65535) {
+      return nullptr;
+    }
+    *server = net::HostPortPair(args[2].GetString(),
+                                static_cast<uint16_t>(args[3].GetInt()));
+    return context;
+  }
+
+  // The direct set: "continue without a client certificate" for the server, in
+  // the Workspace's session. Used only where a real handshake cannot be made.
+  void HandleSetClientCertChoice(const base::ListValue& args) {
+    net::HostPortPair server;
+    network::mojom::NetworkContext* context = ClientCertArgs(args, &server);
+    if (!context) {
       return Fail(args, "bad setClientCertChoice");
     }
-    context->AerieRememberClientCertChoiceForTesting(
-        net::HostPortPair(args[2].GetString(), 443),
-        base::BindOnce(&WorkspaceTestHandler::Done, weak_factory_.GetWeakPtr(),
-                       args[0].Clone()));
+    context->RememberClientCertChoiceForTesting(
+        server, base::BindOnce(&WorkspaceTestHandler::Done,
+                               weak_factory_.GetWeakPtr(), args[0].Clone()));
   }
 
   void HandleClientCertChoice(const base::ListValue& args) {
-    network::mojom::NetworkContext* context = NetworkContextOf(args, 1);
-    if (!context || args.size() != 3 || !args[2].is_string()) {
+    net::HostPortPair server;
+    network::mojom::NetworkContext* context = ClientCertArgs(args, &server);
+    if (!context) {
       return Fail(args, "bad clientCertChoice");
     }
-    context->AerieHasClientCertChoiceForTesting(
-        net::HostPortPair(args[2].GetString(), 443),
-        base::BindOnce(&WorkspaceTestHandler::OnClientCertChoice,
-                       weak_factory_.GetWeakPtr(), args[0].Clone()));
+    context->HasClientCertChoiceForTesting(
+        server, base::BindOnce(&WorkspaceTestHandler::OnClientCertChoice,
+                               weak_factory_.GetWeakPtr(), args[0].Clone()));
   }
 
   void OnClientCertChoice(base::Value callback_id, bool found) {
     AllowJavascript();
-    ResolveJavascriptCallback(
-        callback_id, found ? base::Value("remembered") : base::Value());
+    ResolveJavascriptCallback(callback_id, base::Value(found));
   }
 
   // Gap G5: whether preloading (link prefetch, DNS prefetch, preconnect,
   // prerender) is on for the profile, and whether the loading predictor may
-  // preconnect. The loading predictor always uses the default partition.
+  // preconnect (the loading predictor always uses the default partition).
   void HandlePreloadState(const base::ListValue& args) {
     BrowserWindowInterface* browser = GetBrowser();
     if (!browser) {
@@ -741,7 +748,7 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
     state.Set("preloading",
               prefetch::IsSomePreloadingEnabled(*profile->GetPrefs()) ==
                   content::PreloadingEligibility::kEligible);
-    state.Set("loading_predictor", predictors::IsPreconnectAllowed(profile));
+    state.Set("preconnect_allowed", predictors::IsPreconnectAllowed(profile));
     AllowJavascript();
     ResolveJavascriptCallback(args[0], base::Value(std::move(state)));
   }

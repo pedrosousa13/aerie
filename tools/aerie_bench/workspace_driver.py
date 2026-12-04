@@ -15,15 +15,15 @@ needs this contract:
     workspaceTest.omnibox(workspaceId, text)           [url, ...] its omnibox suggests, with its newest tab visible
     workspaceTest.resolve(workspaceId, host)           resolve a name through that Workspace's resolver
     workspaceTest.dnsCache(workspaceId)                [host, ...] in that Workspace's host cache
-    workspaceTest.setClientCertChoice(workspaceId, host, cert)
-    workspaceTest.clientCertChoice(workspaceId, host)  a string when that Workspace's session remembers a choice, else null
-    workspaceTest.preloadState()                       {preloading, loading_predictor} (issue #348)
+    workspaceTest.clientCertChoice(workspaceId, host, port)  true when that Workspace's session remembers a choice
+    workspaceTest.preloadState()                       {preloading, preconnect_allowed} (issue #348)
 
-``resolve``, ``dnsCache``, ``setClientCertChoice`` and ``clientCertChoice`` go through test-only calls of the
-Workspace's own network context (issue #348, patch workspaces/0036): ``resolve`` resolves the name and also puts it in
-the host cache, because the Bench's resolver refuses every name but loopback and so never caches an answer; the
-choice is an entry of the session's client certificate cache. ``preloadState`` says whether the profile's network
-prediction (preloading, DNS prefetch) is on and whether the profile has a loading predictor. ``omnibox`` runs a real autocomplete query (history, shortcuts and most
+``dnsCache`` and ``clientCertChoice`` read the Workspace's own network context through test-only calls that exist in
+a build with the Workspace test page only (issue #348, patch workspaces/0036): the host cache, and the session's
+client certificate cache. ``resolve`` is a real lookup through the Workspace's resolver. The choice is made by a real
+TLS handshake that a page navigation starts (see the ``client_cert`` probe). ``preloadState`` says whether the
+profile's network prediction (preloading, DNS prefetch) is on and whether preconnect is allowed (the loading
+predictor, which uses the default partition, needs it). ``omnibox`` runs a real autocomplete query (history, shortcuts and most
 visited providers) as the omnibox of a window does while the Workspace's newest tab is visible (issue #346); a
 Workspace with no tab has none and answers with an empty list. While the page is absent, ``available()`` says so and
 every probe fails.
@@ -272,12 +272,9 @@ class ChromeDriver:
     def dns_cache(self, workspace: str) -> list[str]:
         return self._ws(f"workspaceTest.dnsCache({json.dumps(workspace)})") or []
 
-    def set_client_cert_choice(self, workspace: str, host: str, cert: str) -> None:
-        self._ws(f"workspaceTest.setClientCertChoice({json.dumps(workspace)}, {json.dumps(host)}, "
-                 f"{json.dumps(cert)})")
+    def client_cert_choice(self, workspace: str, host: str, port: int) -> bool:
+        return bool(self._ws(f"workspaceTest.clientCertChoice({json.dumps(workspace)}, {json.dumps(host)}, "
+                             f"{int(port)})"))
 
     def preload_state(self) -> dict:
         return self._ws("workspaceTest.preloadState()") or {}
-
-    def client_cert_choice(self, workspace: str, host: str) -> str | None:
-        return self._ws(f"workspaceTest.clientCertChoice({json.dumps(workspace)}, {json.dumps(host)})")

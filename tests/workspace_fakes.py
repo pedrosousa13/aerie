@@ -16,8 +16,9 @@ ALL_LEAKS = ("cookie", "localStorage", "sessionStorage", "indexedDB", "opfs", "c
 
 
 class FakeFixtures:
-    def __init__(self, browser, port=4000, tls_port=4001):
+    def __init__(self, browser, port=4000, tls_port=4001, client_cert_port=4002):
         self._browser, self.base_url, self.tls_port = browser, f"http://127.0.0.1:{port}", tls_port
+        self.client_cert_port = client_cert_port
 
     def snapshot(self):
         return self._browser.requests
@@ -195,9 +196,10 @@ class FakeBrowser:
         self.page_visits = []
         self.shared_session = {}
         self.lock_owner = {}
-        self.dns, self.certs = set(), {}
+        self.dns, self.certs = set(), set()
         self.netlog_words, self.predictor, self.prefetches = [], False, False
         self.opened = []
+        self.netlog_quiet = False
         self.active = ""
         self.code_cache_hook = lambda ws: None
 
@@ -225,11 +227,14 @@ class FakeBrowser:
             self.visited.add((part("visited"), url))
         if parts.path == "/ws/preload.html":
             q = parse_qs(parts.query)
-            self.netlog_words.append(q["control"][0] + ".workspace-probe.test")
+            if not self.netlog_quiet:
+                self.netlog_words.append(q["control"][0] + ".workspace-probe.test")
             if "preload" in self.leaks or self.prefetches:
                 self.requests.append({"path": "/ws/preload-target?id=" + q["id"][0]})
             if "preload" in self.leaks:
                 self.netlog_words.append(q["hint"][0] + ".workspace-probe.test")
+        if host.startswith("cert-") and parts.scheme == "https" and parts.port == 4002:
+            self.certs.add(("" if "clientCert" in self.leaks else tab.workspace, host))
         if host.startswith("hsts-") and parts.scheme == "http":
             if (part("hsts"), host) in self.hsts:
                 return {"error": "net::ERR_SSL_PROTOCOL_ERROR"}
@@ -278,12 +283,9 @@ class FakeBrowser:
     def dns_cache(self, ws):
         return [h for p, h in self.dns if p == ("" if "dns" in self.leaks else ws)]
 
-    def set_client_cert_choice(self, ws, host, cert):
-        self.certs[("" if "clientCert" in self.leaks else ws, host)] = cert
-
-    def client_cert_choice(self, ws, host):
-        return self.certs.get(("" if "clientCert" in self.leaks else ws, host))
+    def client_cert_choice(self, ws, host, port):
+        return ("" if "clientCert" in self.leaks else ws, host) in self.certs
 
     def preload_state(self):
         on = "preload" in self.leaks
-        return {"preloading": on, "loading_predictor": on or self.predictor}
+        return {"preloading": on, "preconnect_allowed": on or self.predictor}

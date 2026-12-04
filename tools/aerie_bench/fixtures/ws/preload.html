@@ -19,6 +19,14 @@ a resource. The query string says which: <code>id</code> (the resource), <code>h
     add('dns-prefetch', '//' + hint + suffix);
     add('preconnect', 'http://' + hint + suffix + '/');
   }
-  if (id) add('prefetch', '/ws/preload-target?id=' + encodeURIComponent(id));
+  if (id) {
+    add('prefetch', '/ws/preload-target?id=' + encodeURIComponent(id));
+    // The speculation-rules prefetch is the PrefetchManager path, not Blink's legacy link prefetch.
+    const rules = document.createElement('script');
+    rules.type = 'speculationrules';
+    rules.textContent = JSON.stringify(
+        {prefetch: [{source: 'list', urls: ['/ws/preload-target?id=' + encodeURIComponent(id) + '-sr']}]});
+    document.head.appendChild(rules);
+  }
   if (control) fetch('http://' + control + suffix + '/', {mode: 'no-cors'}).catch(() => {});
 </script>
