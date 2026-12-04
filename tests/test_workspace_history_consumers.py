@@ -20,6 +20,10 @@ NAMES = (
     "0029-answer-chrome-history-with-the-history-of-the-calling-tab-workspace.patch",
     "0030-save-the-favicons-of-a-workspace-tab-in-its-workspace.patch",
     "0031-serve-favicon-requests-from-the-workspace-of-the-asking-page.patch",
+    "0032-tell-the-top-sites-of-the-tab-workspace-about-its-commits.patch",
+    "0033-make-the-new-tab-page-tiles-of-a-workspace-tab-from-its-top-sites.patch",
+    "0034-answer-chrome-topsites-with-the-top-sites-of-the-calling-tab-workspace.patch",
+    "0035-write-the-search-terms-of-a-workspace-visit-in-its-history.patch",
 )
 
 
@@ -62,6 +66,70 @@ class ConsumerPatchesTest(unittest.TestCase):
         # Every function of the API takes the service from the one method.
         self.assertEqual(api.count("-  history::HistoryService* hs = HistoryServiceFactory::GetForProfile("), 6)
         self.assertEqual(api.count("+  history::HistoryService* hs = GetHistoryService();"), 6)
+        # An extension that may not run in the Workspace of the tab reads nothing of it (#347); a call with no tab
+        # takes the history from the one place that names it.
+        self.assertIn("aerie_workspaces_access::ExtensionMayRunInWorkspace(", api)
+        self.assertIn("aerie_workspaces_access::WorkspaceOfWebContents(tab)", api)
+        self.assertEqual(api.count("aerie_tab_model::GetHistoryForCallWithoutTab("), 1)
+        self.assertNotIn("+  return HistoryServiceFactory::GetForProfile(", api)
+
+    def test_a_delete_goes_to_the_history_and_backend_that_offered_the_match(self):
+        text = patch(NAMES[1])
+        shortcuts = text[text.index("+++ b/components/omnibox/browser/shortcuts_provider.cc"):]
+        delete = shortcuts[shortcuts.index("void ShortcutsProvider::DeleteMatch"):] if "void ShortcutsProvider::DeleteMatch" in shortcuts else shortcuts
+        # The delete no longer asks the client for a backend or a history service again.
+        self.assertNotIn("+  RefreshBackend();\n   if (backend_) {", text)
+        self.assertNotIn("+  history::HistoryService* const history_service = client_->GetHistoryService();", delete)
+        self.assertIn("+  if (history_service_) {", text)
+        self.assertIn("+    history_service_->DeleteURLs({url});", text)
+        # The history providers keep the service of their query.
+        self.assertEqual(text.count("RememberHistoryService();"), 3)
+        self.assertIn("history_remembered_ ? history_.get() : client_->GetHistoryService()", text)
+
+    def test_the_top_sites_observer_of_a_tab_and_the_chrome_top_sites_api_follow_the_tab(self):
+        tabs = patch(NAMES[7])
+        self.assertEqual(tabs.count("+      aerie_tab_model::MakeTopSitesObserver("), 2)
+        self.assertEqual(tabs.count("-      std::make_unique<history::WebContentsTopSitesObserver>("), 2)
+        api = patch(NAMES[9])
+        self.assertIn("aerie_tab_model::GetTopSitesForWebContents(tab)", api)
+        self.assertIn("aerie_workspaces_access::ExtensionMayRunInWorkspace(", api)
+        self.assertEqual(api.count("aerie_tab_model::GetTopSitesForCallWithoutTab("), 1)
+        hook = (TAB_MODEL / "workspace_history_hook.cc").read_text()
+        observer = hook[hook.index("class WorkspaceTopSitesObserver"):hook.index("}  // namespace\n\nInMemoryURLIndex*")]
+        # It asks for the Top Sites when it tells, and never holds the profile's.
+        self.assertIn("GetTopSitesForWebContents(web_contents())", observer)
+        self.assertNotIn("TopSitesFactory", observer)
+
+    def test_the_new_tab_page_of_a_tab_takes_the_top_sites_of_its_workspace(self):
+        text = patch(NAMES[8])
+        self.assertIn("+          ChromeMostVisitedSitesFactory::NewForWebContents(profile,", text)
+        self.assertIn("aerie_tab_model::GetTopSitesForWebContents(tab)", text)
+        self.assertIn("+      std::move(top_sites),", text)
+
+    def test_a_workspace_visit_writes_its_search_terms_into_its_own_history(self):
+        text = patch(NAMES[10])
+        self.assertIn("history::HistoryService* g_history_target", text)
+        self.assertEqual(text.count("WriteTarget()"), 4)  # the declaration, the definition, two writes
+        self.assertNotIn("+    history_service_->", text)
+        consumers = (TAB_MODEL / "workspace_history_consumers.cc").read_text()
+        self.assertIn("ChromeTemplateURLServiceClient::ScopedHistoryTarget target(history_);", consumers)
+        # With the engines not loaded the service would keep the visit for the profile's history.
+        self.assertIn("pending_.push_back(details);", consumers)
+
+    def test_each_workspace_service_has_an_event_router_that_asks_the_extension_policy(self):
+        text = (TAB_MODEL / "workspace_history_event_router.cc").read_text()
+        self.assertIn("ExtensionMayRunInWorkspace(", text)
+        self.assertIn("DispatchEventToExtension(", text)
+        self.assertNotIn("BroadcastEvent(", text)
+        consumers = (TAB_MODEL / "workspace_history_consumers.cc").read_text()
+        self.assertIn("std::make_unique<WorkspaceHistoryEventRouter>(", consumers)
+        self.assertLess(consumers.index("events_->Shutdown();"), consumers.index("top_sites_->ShutdownOnUIThread();") + 10_000)
+
+    def test_history_clusters_are_off_in_helium_and_no_aerie_patch_turns_them_on(self):
+        helium = (ROOT / "helium-chromium/patches/helium/core/disable-history-clusters.patch").read_text()
+        self.assertIn("+  bool is_journeys_enabled_no_locale_check = false;", helium)
+        for path in (ROOT / "patches").rglob("*.patch"):
+            self.assertNotIn("is_journeys_enabled_no_locale_check", path.read_text(), path.name)
 
     def test_the_favicon_driver_of_a_workspace_tab_keeps_a_service_of_the_tab(self):
         driver = patch(NAMES[5])
@@ -110,9 +178,12 @@ class ConsumerSourceTest(unittest.TestCase):
                    "GetTopSitesForWebContents", "GetFaviconServiceForWebContents"):
             body = text[text.index(fn + "(\n"):]
             body = body[:body.index("\n}\n")]
-            # The profile's own only for kind == kProfile; the Workspace branch asks the consumers.
-            self.assertIn("resolved.kind == Resolved::Kind::kProfile", body, fn)
-            self.assertIn("ConsumersOf(resolved)", body, fn)
+            # One helper: the profile's own only for kind == kProfile; the Workspace branch asks the consumers.
+            self.assertIn("ConsumerFor(", body, fn)
+        helper = text[text.index("auto ConsumerFor("):]
+        helper = helper[:helper.index("\n}\n")]
+        self.assertIn("resolved.kind == Resolved::Kind::kProfile", helper)
+        self.assertIn("ConsumersOf(resolved)", helper)
 
     def test_the_test_page_answers_the_omnibox_call(self):
         text = (ROOT / "overlay/chrome/browser/ui/webui/aerie_workspace_test/aerie_workspace_test_ui.cc").read_text()

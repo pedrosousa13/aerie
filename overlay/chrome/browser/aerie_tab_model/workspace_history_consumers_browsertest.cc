@@ -20,6 +20,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/test/run_until.h"
@@ -33,6 +34,20 @@
 #include "chrome/browser/autocomplete/chrome_autocomplete_provider_client.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
 #include "chrome/browser/extensions/api/history/history_api.h"
+#include "chrome/browser/extensions/api/top_sites/top_sites_api.h"
+#include "chrome/browser/history_clusters/history_clusters_service_factory.h"
+#include "chrome/browser/ntp_tiles/chrome_most_visited_sites_factory.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "components/history_clusters/core/config.h"
+#include "components/history_clusters/core/history_clusters_service.h"
+#include "components/ntp_tiles/most_visited_sites.h"
+#include "components/ntp_tiles/ntp_tile.h"
+#include "components/search_engines/template_url.h"
+#include "components/search_engines/template_url_data.h"
+#include "components/search_engines/template_url_service.h"
+#include "extensions/browser/aerie_workspace_extensions.h"
+#include "extensions/browser/extension_prefs.h"
+#include "extensions/test/extension_test_message_listener.h"
 #include "chrome/browser/extensions/extension_browsertest.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
@@ -44,6 +59,7 @@
 #include "components/favicon/core/favicon_service.h"
 #include "components/favicon_base/favicon_types.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/history/core/browser/keyword_search_term.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/history/core/browser/top_sites.h"
 #include "components/keyed_service/core/service_access_type.h"
@@ -63,6 +79,7 @@
 #include "extensions/test/test_extension_dir.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -184,35 +201,64 @@ class AerieWorkspaceHistoryConsumersBrowserTest
     });
   }
 
-  // The URLs that the omnibox of the window shows when `contents` is the
-  // visible tab and the user types `text`, from the history, shortcuts and
-  // most visited providers.
-  std::vector<std::string> Omnibox(content::WebContents* contents,
-                                   const std::string& text) {
-    // The index loads in the background: nothing is suggested before it has.
-    if (InMemoryURLIndex* index = GetInMemoryURLIndexForWebContents(contents)) {
-      EXPECT_TRUE(base::test::RunUntil([&] { return index->restored(); }));
-    }
+  // One omnibox of the window. Its client asks which tab is visible at each
+  // call, as the real one does, so that a test can change tabs between a query
+  // and a delete.
+  struct OmniboxSession {
+    raw_ptr<content::WebContents> visible = nullptr;
+    std::unique_ptr<AutocompleteController> controller;
+  };
+
+  static constexpr int kPageProviders =
+      static_cast<int>(AutocompleteProvider::Type::kHistoryQuick) |
+      static_cast<int>(AutocompleteProvider::Type::kHistoryUrl) |
+      static_cast<int>(AutocompleteProvider::Type::kShortcuts);
+
+  std::unique_ptr<OmniboxSession> NewOmnibox(
+      content::WebContents* visible,
+      int providers = kPageProviders) {
+    auto session = std::make_unique<OmniboxSession>();
+    session->visible = visible;
     auto client = std::make_unique<ChromeAutocompleteProviderClient>(
         profile(), base::BindRepeating(
-                       [](content::WebContents* contents) { return contents; },
-                       contents));
-    AutocompleteController controller(
+                       [](OmniboxSession* session) {
+                         return session->visible.get();
+                       },
+                       session.get()));
+    session->controller = std::make_unique<AutocompleteController>(
         std::move(client),
-        AutocompleteControllerConfig{
-            .provider_types =
-                static_cast<int>(AutocompleteProvider::Type::kHistoryQuick) |
-                static_cast<int>(AutocompleteProvider::Type::kHistoryUrl) |
-                static_cast<int>(AutocompleteProvider::Type::kShortcuts)});
-    DoneWaiter waiter(&controller);
+        AutocompleteControllerConfig{.provider_types = providers});
+    return session;
+  }
+
+  // The matches that the omnibox offers for `text`, once its query is over.
+  std::vector<AutocompleteMatch> Query(OmniboxSession& session,
+                                       const std::string& text) {
+    // The index loads in the background: nothing is suggested before it has.
+    if (InMemoryURLIndex* index =
+            GetInMemoryURLIndexForWebContents(session.visible)) {
+      EXPECT_TRUE(base::test::RunUntil([&] { return index->restored(); }));
+    }
+    DoneWaiter waiter(session.controller.get());
     ChromeAutocompleteSchemeClassifier classifier(profile());
     AutocompleteInput input(base::UTF8ToUTF16(text),
                             metrics::OmniboxEventProto::OTHER, classifier);
     input.set_omit_asynchronous_matches(false);
-    controller.Start(input);
+    session.controller->Start(input);
     EXPECT_TRUE(waiter.Wait());
+    return std::vector<AutocompleteMatch>(session.controller->result().begin(),
+                                          session.controller->result().end());
+  }
+
+  // The URLs that the omnibox of the window shows when `contents` is the
+  // visible tab and the user types `text`, from the history, shortcuts and
+  // most visited providers (or those of `providers`).
+  std::vector<std::string> Omnibox(content::WebContents* contents,
+                                   const std::string& text,
+                                   int providers = kPageProviders) {
+    auto session = NewOmnibox(contents, providers);
     std::vector<std::string> urls;
-    for (const AutocompleteMatch& match : controller.result()) {
+    for (const AutocompleteMatch& match : Query(*session, text)) {
       urls.push_back(match.destination_url.spec());
     }
     return urls;
@@ -245,23 +291,28 @@ class AerieWorkspaceHistoryConsumersBrowserTest
     return urls;
   }
 
-  // chrome.history.search({text: ""}) as called by an extension page that is
-  // in the tab `contents`; the URLs it returns.
-  std::vector<std::string> ExtensionSearch(content::WebContents* contents) {
+  // The extension that the API calls below act for: it has the history and
+  // topSites permissions, and is not allowed in all Workspaces until a test
+  // says so.
+  const extensions::Extension* TheExtension() {
     if (!extension_) {
       dir_.WriteManifest(
           R"({"name": "h", "version": "1", "manifest_version": 3,
-              "permissions": ["history"]})");
+              "permissions": ["history", "topSites"]})");
       extension_ = LoadExtension(dir_.UnpackedPath());
     }
     EXPECT_TRUE(extension_);
-    auto function = base::MakeRefCounted<extensions::HistorySearchFunction>();
-    function->set_extension(extension_);
-    function->SetRenderFrameHost(contents->GetPrimaryMainFrame());
-    std::optional<base::Value> result =
-        extensions::api_test_utils::RunFunctionAndReturnSingleResult(
-            function, R"([{"text": "", "maxResults": 100, "startTime": 0}])",
-            profile());
+    return extension_.get();
+  }
+
+  // The user's "Allow in all Workspaces" for `extension` (issue #347).
+  void AllowInAllWorkspaces(const extensions::Extension* extension,
+                            bool allowed) {
+    extensions::aerie_workspaces_access::SetAllowedInAllWorkspaces(
+        *extensions::ExtensionPrefs::Get(profile()), extension->id(), allowed);
+  }
+
+  static std::vector<std::string> UrlsOf(const std::optional<base::Value>& result) {
     std::vector<std::string> urls;
     if (result && result->is_list()) {
       for (const base::Value& item : result->GetList()) {
@@ -273,8 +324,86 @@ class AerieWorkspaceHistoryConsumersBrowserTest
     return urls;
   }
 
+  // chrome.history.search({text: ""}) as called by an extension page that is
+  // in the tab `contents`; the URLs it returns.
+  std::vector<std::string> ExtensionSearch(content::WebContents* contents) {
+    auto function = base::MakeRefCounted<extensions::HistorySearchFunction>();
+    function->set_extension(TheExtension());
+    function->SetRenderFrameHost(contents->GetPrimaryMainFrame());
+    return UrlsOf(extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+        function, R"([{"text": "", "maxResults": 100, "startTime": 0}])",
+        profile()));
+  }
+
+  // chrome.topSites.get() as called by an extension page that is in the tab
+  // `contents`; the URLs it returns.
+  std::vector<std::string> ExtensionTopSites(content::WebContents* contents) {
+    auto function = base::MakeRefCounted<extensions::TopSitesGetFunction>();
+    function->set_extension(TheExtension());
+    function->SetRenderFrameHost(contents->GetPrimaryMainFrame());
+    return UrlsOf(extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+        function, "[]", profile()));
+  }
+
+  // The home Workspace: the Tab Model's own.
+  std::string HomeId() { return service_->model()->workspace().id; }
+
+  content::WebContents* OpenUrlIn(const std::string& workspace,
+                                  const GURL& url) {
+    BrowserWorkspaceTabs tabs(service_, browser());
+    const std::string id = tabs.tabs().OpenInWorkspace(url, workspace);
+    tabs::TabInterface* tab = service_->adapter()->TabForRecord(id);
+    if (!tab) {
+      return nullptr;
+    }
+    content::WaitForLoadStop(tab->GetContents());
+    return tab->GetContents();
+  }
+
+  // Every URL that the history of `workspace` has now.
+  std::vector<std::string> HistoryUrls(const std::string& workspace) {
+    history::HistoryService* history = ServiceIfExists(workspace);
+    std::vector<std::string> urls;
+    if (!history) {
+      return urls;
+    }
+    base::test::TestFuture<history::QueryResults> results;
+    base::CancelableTaskTracker tracker;
+    history::QueryOptions options;
+    options.max_count = 100;
+    history->QueryHistory(std::u16string(), options, results.GetCallback(),
+                          &tracker);
+    for (const history::URLResult& result : results.Get()) {
+      urls.push_back(result.url().spec());
+    }
+    return urls;
+  }
+
+  // An extension with a service worker that tells the test about every
+  // chrome.history.onVisited it gets.
+  const extensions::Extension* LoadVisitListener(const std::string& name) {
+    auto dir = std::make_unique<extensions::TestExtensionDir>();
+    dir->WriteManifest(base::StringPrintf(
+        R"({"name": "%s", "version": "1", "manifest_version": 3,
+            "permissions": ["history"],
+            "background": {"service_worker": "sw.js"}})",
+        name.c_str()));
+    dir->WriteFile(FILE_PATH_LITERAL("sw.js"),
+                   R"(chrome.history.onVisited.addListener(
+                          item => chrome.test.sendMessage(
+                              'visited:' + item.url));
+                      chrome.test.sendMessage('ready');)");
+    ExtensionTestMessageListener ready("ready");
+    const extensions::Extension* extension = LoadExtension(dir->UnpackedPath());
+    EXPECT_TRUE(extension);
+    EXPECT_TRUE(ready.WaitUntilSatisfied());
+    listener_dirs_.push_back(std::move(dir));
+    return extension;
+  }
+
   raw_ptr<TabModelService> service_ = nullptr;
   extensions::TestExtensionDir dir_;
+  std::vector<std::unique_ptr<extensions::TestExtensionDir>> listener_dirs_;
   scoped_refptr<const extensions::Extension> extension_;
 };
 
@@ -417,6 +546,8 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
   ASSERT_TRUE(WaitForVisit("ws-x", kPageX));
   ASSERT_TRUE(WaitForVisit("ws-y", kPageY));
 
+  // The extension may read a Workspace's history only where it may run.
+  AllowInAllWorkspaces(TheExtension(), true);
   const std::vector<std::string> from_x = ExtensionSearch(x);
   const std::vector<std::string> from_y = ExtensionSearch(y);
   EXPECT_TRUE(Offers(from_x, kPageX));
@@ -459,9 +590,288 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
                          y, ServiceAccessType::EXPLICIT_ACCESS));
   EXPECT_FALSE(Offers(Omnibox(y, "profileonly"), "/title3.html?aerie=profileonly"));
   EXPECT_TRUE(HistoryPage(y).empty());
+  AllowInAllWorkspaces(TheExtension(), true);
   EXPECT_TRUE(ExtensionSearch(y).empty());
+  EXPECT_TRUE(ExtensionTopSites(y).empty());
   EXPECT_FALSE(ServiceIfExists("ws-y"));
   EXPECT_FALSE(ServiceIfExists("ws-x"));
+}
+
+// ---- Review round 1 (issue #346).
+
+// NTP tiles: the New Tab Page's most visited tiles of a Workspace tab are the
+// Top Sites of that Workspace.
+class TileProbe : public ntp_tiles::MostVisitedSites::Observer {
+ public:
+  void OnURLsAvailable(
+      bool is_user_triggered,
+      const std::map<ntp_tiles::SectionType, ntp_tiles::NTPTilesVector>&
+          sections) override {
+    urls_.clear();
+    for (const auto& [section, tiles] : sections) {
+      for (const ntp_tiles::NTPTile& tile : tiles) {
+        urls_.push_back(tile.url.spec());
+      }
+    }
+  }
+  void OnIconMadeAvailable(const GURL& site_url) override {}
+  const std::vector<std::string>& urls() const { return urls_; }
+
+ private:
+  std::vector<std::string> urls_;
+};
+
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
+                       TheNewTabPageTilesFollowTheTabsWorkspace) {
+  content::WebContents* x = OpenIn("ws-x", kPageX);
+  content::WebContents* y = OpenIn("ws-y", kPageY);
+  ASSERT_TRUE(x && y);
+  ASSERT_TRUE(WaitForVisit("ws-x", kPageX));
+  ASSERT_TRUE(WaitForVisit("ws-y", kPageY));
+  // A page that only the profile's own history has.
+  HistoryServiceFactory::GetForProfile(profile(),
+                                       ServiceAccessType::EXPLICIT_ACCESS)
+      ->AddPage(embedded_test_server()->GetURL("/title3.html?aerie=profileonly"),
+                base::Time::Now(), history::SOURCE_BROWSED);
+
+  // The New Tab Page itself, opened in each Workspace.
+  content::WebContents* ntp_x = OpenUrlIn("ws-x", GURL("chrome://newtab/"));
+  content::WebContents* ntp_y = OpenUrlIn("ws-y", GURL("chrome://newtab/"));
+  ASSERT_TRUE(ntp_x && ntp_y);
+
+  auto tiles = [&](content::WebContents* ntp, auto offered) {
+    std::unique_ptr<ntp_tiles::MostVisitedSites> sites =
+        ChromeMostVisitedSitesFactory::NewForWebContents(profile(), ntp);
+    EXPECT_TRUE(sites);
+    sites->EnableTileTypes(
+        ntp_tiles::MostVisitedSites::EnableTileTypesOptions().with_top_sites(
+            true));
+    TileProbe probe;
+    sites->AddMostVisitedURLsObserver(&probe, 8);
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      if (sites->top_sites()) {
+        sites->top_sites()->SyncWithHistory();
+      }
+      sites->Refresh();
+      return offered(probe.urls());
+    }));
+    sites->RemoveMostVisitedURLsObserver(&probe);
+    return probe.urls();
+  };
+  const std::vector<std::string> in_x = tiles(ntp_x, [&](const auto& urls) {
+    return Offers(urls, kPageX);
+  });
+  const std::vector<std::string> in_y = tiles(ntp_y, [&](const auto& urls) {
+    return Offers(urls, kPageY);
+  });
+  EXPECT_FALSE(Offers(in_x, kPageY));
+  EXPECT_FALSE(Offers(in_y, kPageX));
+  EXPECT_FALSE(Offers(in_x, "/title3.html?aerie=profileonly"));
+  EXPECT_FALSE(Offers(in_y, "/title3.html?aerie=profileonly"));
+}
+
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
+                       ChromeTopSitesAnswersWithTheCallingTabsWorkspace) {
+  content::WebContents* x = OpenIn("ws-x", kPageX);
+  content::WebContents* y = OpenIn("ws-y", kPageY);
+  ASSERT_TRUE(x && y);
+  ASSERT_TRUE(WaitForVisit("ws-x", kPageX));
+  ASSERT_TRUE(WaitForVisit("ws-y", kPageY));
+  AllowInAllWorkspaces(TheExtension(), true);
+
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    GetTopSitesForWebContents(x)->SyncWithHistory();
+    return Offers(ExtensionTopSites(x), kPageX);
+  }));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    GetTopSitesForWebContents(y)->SyncWithHistory();
+    return Offers(ExtensionTopSites(y), kPageY);
+  }));
+  EXPECT_FALSE(Offers(ExtensionTopSites(x), kPageY));
+  EXPECT_FALSE(Offers(ExtensionTopSites(y), kPageX));
+}
+
+// ---- Events: chrome.history.onVisited.
+
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
+                       AVisitEventReachesOnlyTheExtensionsAllowedInItsWorkspace) {
+  const extensions::Extension* denied = LoadVisitListener("denied");
+  const extensions::Extension* allowed = LoadVisitListener("allowed");
+  ASSERT_TRUE(denied && allowed);
+  AllowInAllWorkspaces(allowed, true);
+  const std::string url_x = embedded_test_server()->GetURL(kPageX).spec();
+  const std::string url_home =
+      embedded_test_server()->GetURL("/title3.html?aerie=home").spec();
+
+  ExtensionTestMessageListener allowed_x("visited:" + url_x);
+  allowed_x.set_extension_id(allowed->id());
+  ExtensionTestMessageListener denied_x("visited:" + url_x);
+  denied_x.set_extension_id(denied->id());
+  ASSERT_TRUE(OpenIn("ws-x", kPageX));
+  EXPECT_TRUE(allowed_x.WaitUntilSatisfied());
+
+  // The home Workspace needs no setting: both extensions hear its visit. It
+  // comes after the visit of X, so the event of X is on its way to the denied
+  // extension by then, if it were to get one at all.
+  ExtensionTestMessageListener allowed_home("visited:" + url_home);
+  allowed_home.set_extension_id(allowed->id());
+  ExtensionTestMessageListener denied_home("visited:" + url_home);
+  denied_home.set_extension_id(denied->id());
+  ASSERT_TRUE(OpenUrlIn(HomeId(), GURL(url_home)));
+  EXPECT_TRUE(allowed_home.WaitUntilSatisfied());
+  EXPECT_TRUE(denied_home.WaitUntilSatisfied());
+  EXPECT_FALSE(denied_x.was_satisfied());
+}
+
+// ---- Search terms.
+
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
+                       ASearchInAWorkspaceIsSuggestedThereAndNotInTheProfile) {
+  TemplateURLService* templates =
+      TemplateURLServiceFactory::GetForProfile(profile());
+  ASSERT_TRUE(templates);
+  if (!templates->loaded()) {
+    base::test::TestFuture<void> loaded;
+    auto subscription = templates->RegisterOnLoadedCallback(loaded.GetCallback());
+    templates->Load();
+    ASSERT_TRUE(loaded.Wait());
+  }
+  TemplateURLData data;
+  data.SetShortName(u"Aerie test search");
+  data.SetKeyword(u"aeriesearch");
+  data.SetURL(embedded_test_server()
+                  ->GetURL("/title1.html?aerieq={searchTerms}")
+                  .spec());
+  TemplateURL* engine = templates->Add(std::make_unique<TemplateURL>(data));
+  ASSERT_TRUE(engine);
+  templates->SetUserSelectedDefaultSearchProvider(engine);
+
+  content::WebContents* x =
+      OpenIn("ws-x", "/title1.html?aerieq=zebrafish");
+  content::WebContents* y = OpenIn("ws-y", kPageY);
+  ASSERT_TRUE(x && y);
+  ASSERT_TRUE(WaitForVisit("ws-x", "/title1.html?aerieq=zebrafish"));
+  ASSERT_TRUE(WaitForVisit("ws-y", kPageY));
+
+  auto terms_of = [&](history::HistoryService* history) {
+    base::test::TestFuture<history::KeywordSearchTermVisitList> terms;
+    base::CancelableTaskTracker tracker;
+    history->QueryMostRepeatedQueriesForKeyword(engine->id(), 10,
+                                                terms.GetCallback(), &tracker);
+    std::vector<std::u16string> out;
+    for (const auto& visit : terms.Get()) {
+      out.push_back(visit->term);
+    }
+    return out;
+  };
+  // The term is in the history of X, and not in the profile's or Y's.
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return !terms_of(ServiceIfExists("ws-x")).empty(); }));
+  EXPECT_THAT(terms_of(ServiceIfExists("ws-x")),
+              testing::ElementsAre(u"zebrafish"));
+  EXPECT_TRUE(terms_of(HistoryServiceFactory::GetForProfile(
+                           profile(), ServiceAccessType::EXPLICIT_ACCESS))
+                  .empty());
+  EXPECT_TRUE(terms_of(ServiceIfExists("ws-y")).empty());
+
+  // The omnibox of X suggests the search; that of Y does not.
+  const int search = static_cast<int>(AutocompleteProvider::Type::kSearch);
+  const std::string suggested = "/title1.html?aerieq=zebrafish";
+  EXPECT_TRUE(Offers(Omnibox(x, "zebra", search), suggested));
+  EXPECT_FALSE(Offers(Omnibox(y, "zebra", search), suggested));
+}
+
+// ---- Deleting a suggestion.
+
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
+                       ADeleteGoesToTheWorkspaceThatOfferedTheMatch) {
+  content::WebContents* x = OpenIn("ws-x", kPageX);
+  content::WebContents* y = OpenIn("ws-y", kPageX);
+  ASSERT_TRUE(x && y);
+  ASSERT_TRUE(WaitForVisit("ws-x", kPageX));
+  ASSERT_TRUE(WaitForVisit("ws-y", kPageX));
+  ShortcutsBackend* shortcuts_x = GetShortcutsBackendForWebContents(x);
+  ShortcutsBackend* shortcuts_y = GetShortcutsBackendForWebContents(y);
+  ASSERT_TRUE(shortcuts_x && shortcuts_y);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return shortcuts_x->initialized() && shortcuts_y->initialized();
+  }));
+  AutocompleteMatch shortcut;
+  shortcut.destination_url = embedded_test_server()->GetURL(kPageX);
+  shortcut.contents = u"the page";
+  shortcut.type = omnibox::AutocompleteMatchType::kHistoryUrl;
+  shortcuts_x->AddOrUpdateShortcut(u"zzdel", shortcut);
+  shortcuts_y->AddOrUpdateShortcut(u"zzdel", shortcut);
+
+  // The user sees the suggestion of X, then switches to the tab of Y, then
+  // deletes it.
+  auto omnibox = NewOmnibox(x);
+  std::optional<AutocompleteMatch> offered;
+  for (const AutocompleteMatch& match : Query(*omnibox, "zzdel")) {
+    if (match.provider &&
+        match.provider->type() == AutocompleteProvider::Type::kShortcuts) {
+      offered = match;
+    }
+  }
+  ASSERT_TRUE(offered);
+  omnibox->visible = y;
+  omnibox->controller->DeleteMatch(*offered);
+
+  // The shortcut and the page are gone from X, the Workspace that offered them,
+  // and still in Y.
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return shortcuts_x->shortcuts_map().empty() &&
+           !Offers(HistoryUrls("ws-x"), kPageX);
+  }));
+  EXPECT_FALSE(shortcuts_y->shortcuts_map().empty());
+  EXPECT_TRUE(Offers(HistoryUrls("ws-y"), kPageX));
+}
+
+// ---- An extension that is not allowed in a Workspace.
+
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
+                       AnExtensionNotAllowedInAWorkspaceCannotReadItsHistory) {
+  content::WebContents* x = OpenIn("ws-x", kPageX);
+  ASSERT_TRUE(x);
+  ASSERT_TRUE(WaitForVisit("ws-x", kPageX));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    GetTopSitesForWebContents(x)->SyncWithHistory();
+    return true;
+  }));
+
+  // Not allowed in all Workspaces: an extension page in the tab of X reads
+  // nothing of X, however it came to be there.
+  EXPECT_FALSE(Offers(ExtensionSearch(x), kPageX));
+  EXPECT_TRUE(ExtensionTopSites(x).empty());
+
+  // Allowed: the same calls answer.
+  AllowInAllWorkspaces(TheExtension(), true);
+  EXPECT_TRUE(Offers(ExtensionSearch(x), kPageX));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    GetTopSitesForWebContents(x)->SyncWithHistory();
+    return Offers(ExtensionTopSites(x), kPageX);
+  }));
+
+  // And not again once the user takes it back.
+  AllowInAllWorkspaces(TheExtension(), false);
+  EXPECT_FALSE(Offers(ExtensionSearch(x), kPageX));
+  EXPECT_TRUE(ExtensionTopSites(x).empty());
+}
+
+// ---- History clusters (Journeys).
+
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
+                       HistoryClustersAreOff) {
+  // Helium turns Journeys off (disable-history-clusters.patch), so no cluster
+  // is made from the profile's history, no omnibox action and no tab of
+  // chrome://history shows one.
+  EXPECT_FALSE(
+      history_clusters::GetConfig().is_journeys_enabled_no_locale_check);
+  history_clusters::HistoryClustersService* clusters =
+      HistoryClustersServiceFactory::GetForBrowserContext(profile());
+  if (clusters) {
+    EXPECT_FALSE(clusters->IsJourneysEnabledAndVisible());
+  }
 }
 
 }  // namespace aerie_tab_model
