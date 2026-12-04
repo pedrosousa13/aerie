@@ -2,26 +2,26 @@
 # when moving to a new Helium release (see README "Updating Helium").
 
 [helium]
-# Helium release this tree builds: helium-linux tag 0.22.2.1.
-version = "0.22.2.1"
-chromium_version = "158.0.8127.36"
+# Helium release this tree builds: helium-linux tag 0.22.6.1.
+version = "0.22.6.1"
+chromium_version = "158.0.8127.107"
 # helium-chromium submodule -> github.com/imputnet/helium
-core_tag = "0.22.2"
-core_commit = "f32f2c066787492b9ba112dc1be1ad230b53658a"
+core_tag = "0.22.6"
+core_commit = "6f1d0ff021fab2350e031740ef156fc1cf02c531"
 # helium-linux submodule -> github.com/imputnet/helium-linux
-platform_tag = "0.22.2.1"
-platform_commit = "d77f716db31b6009e88c75ce94d5a2bf21794286"
+platform_tag = "0.22.6.1"
+platform_commit = "2bbc49a7139847c9df810ce6c72573aef007e57d"
 
 # sha256 of every file Helium's downloads INI files fetch. Values are copied
 # from the publisher: the prepared Chromium tarballs from the SHA256SUMS of
-# github.com/imputnet/chromium-tarballs release chromium-158.0.8127.36, the
+# github.com/imputnet/chromium-tarballs release chromium-158.0.8127.107, the
 # rest from helium-chromium/deps.ini, except the sections Aerie does not download
 # (tools/aerie_build/helium_deps.py: the uBlock Origin build is not pinned because it is
 # not fetched). The build refuses any download that is
 # not listed here or does not match.
 [downloads]
-"chromium-158.0.8127.36-base.tar.zst" = "0790d05b2ec7be328c373357f2410d21d8f9ca4ab2abd4c3d057dc470fb2497f"
-"chromium-158.0.8127.36-linux-x64.tar.zst" = "e3b64a9847b91176b5158ec3a217b11b9d91253dc3d4282551c956d601e8d22f"
+"chromium-158.0.8127.107-base.tar.zst" = "f9be58fd76a8714f36453ea6e2682facf012aa5c1ea990912cbdbdc3e4c3eec5"
+"chromium-158.0.8127.107-linux-x64.tar.zst" = "9c153dba364bf010fca3bb6bca2ec4f9d5cde87526aa135687cfee0471150be4"
 "nonfree-search-engines-data-202609082320.tar.gz" = "2a8d63af41454446d64bb5f19786d908419265f152adaff087132d8e0cda51a7"
 
 # Official Chromium release tarball for the same Chromium version. Used only
@@ -29,9 +29,9 @@ platform_commit = "d77f716db31b6009e88c75ce94d5a2bf21794286"
 # sha256 is copied from the published .hashes file next to the tarball. The
 # build refuses the tarball if the published value and this one differ.
 [fallback.chromium]
-url = "https://commondatastorage.googleapis.com/chromium-browser-official/chromium-158.0.8127.36.tar.xz"
-hashes_url = "https://commondatastorage.googleapis.com/chromium-browser-official/chromium-158.0.8127.36.tar.xz.hashes"
-sha256 = "000e7ce96ca59f48e278a652189e816c9c9686b80479d13693c2957e349b0cec"
+url = "https://commondatastorage.googleapis.com/chromium-browser-official/chromium-158.0.8127.107.tar.xz"
+hashes_url = "https://commondatastorage.googleapis.com/chromium-browser-official/chromium-158.0.8127.107.tar.xz.hashes"
+sha256 = "63a5dcf07e1966bc357fccd8d49ff71b84b011ad7e532614920e8fbc2e0b8efe"
 
 # Build tools Aerie installs into the build root. Each is checked against its
 # publisher's signature before use.
