@@ -479,7 +479,7 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
   // dnsCache, setClientCertChoice and clientCertChoice read or write state of
   // the network service that has no API a browser test can reach (a host cache
   // dump, the client certificate choice cache). omnibox would only show the
-  // profile's history until history is split by Workspace. They refuse, so the
+  // profile's index until the omnibox is split by Workspace (the consumers issue). They refuse, so the
   // probes that need them stay expected to fail.
   void HandleNotYet(const base::ListValue& args) {
     Fail(args, "not available yet");

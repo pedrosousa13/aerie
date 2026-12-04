@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ALL_LEAKS = ("cookie", "localStorage", "sessionStorage", "indexedDB", "opfs", "cacheStorage", "broadcastChannel",
              "webLocks", "sharedWorker", "blobUrl", "serviceWorker", "httpCache", "httpAuth", "hsts",
-             "permissions", "history", "visited", "process", "move", "external", "noopener", "dns", "clientCert",
+             "permissions", "history", "omnibox", "visited", "process", "move", "external", "noopener", "dns", "clientCert",
              "fingerprint")
 
 
@@ -177,6 +177,7 @@ class FakeBrowser:
         self.store, self.locks, self.counters, self.blobs = {}, set(), {}, {}
         self.workers, self.http_cache, self.auth, self.hsts = set(), set(), set(), set()
         self.permissions, self.hist, self.visited = {}, [], set()
+        self.omni = []
         self.shared_session = {}
         self.lock_owner = {}
         self.dns, self.certs = set(), {}
@@ -203,6 +204,7 @@ class FakeBrowser:
             self.auth.add((part("httpAuth"), parts.path.split("/")[3]))
         if parts.path == "/ws/page.html":
             self.hist.append((part("history"), url))
+            self.omni.append((tab.workspace, url))
             self.visited.add((part("visited"), url))
         if host.startswith("hsts-") and parts.scheme == "http":
             if (part("hsts"), host) in self.hsts:
@@ -238,7 +240,8 @@ class FakeBrowser:
         return [u for p, u in self.hist if p == ("" if "history" in self.leaks else ws) or "history" in self.leaks]
 
     def omnibox(self, ws, text):
-        return [u for u in self.history(ws) if text in u]
+        # The omnibox reads its own index: only an "omnibox" leak shows another Workspace's pages (issue #345 left it).
+        return [u for p, u in self.omni if text in u and (p == ws or "omnibox" in self.leaks)]
 
     def resolve(self, ws, host):
         self.dns.add(("" if "dns" in self.leaks else ws, host))
