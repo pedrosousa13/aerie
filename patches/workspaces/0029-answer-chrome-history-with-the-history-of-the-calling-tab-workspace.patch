@@ -1,0 +1,143 @@
+Aerie-Purpose: Make chrome.history answer with the history of the calling tab's Workspace, never the profile's, when a call comes from a tab.
+Aerie-Upstream-Area: chrome/browser/extensions/api/history (history_api.cc, history_api.h, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #346 (ADR 0006, gap G8, decision D1; the "chrome.history stays one set until #345" note on row 14). Every
+chrome.history function took the profile's HistoryService, so an extension allowed in all Workspaces read, added
+and deleted the history of the tabs with no Workspace (and, before #345, of every Workspace). The functions now
+take it from one new method, HistoryFunction::GetHistoryService: when the call comes from a tab (an extension page
+in a tab; ExtensionFunction::GetSenderWebContents) it is the history of that tab's Workspace
+(aerie_tab_model/workspace_history_hook.h), and none for a Workspace that has no history yet: a search and a visit
+list are empty, a delete does nothing, addUrl fails. A call that comes from no tab (a background page, a service
+worker, a popup) keeps the profile's history; which history that call should get is for the maintainer to decide
+(the home Workspace has a partition and a history of its own). The onVisited and onVisitRemoved events still come
+from the profile's service only.
+
+--- a/chrome/browser/extensions/api/history/history_api.h
++++ b/chrome/browser/extensions/api/history/history_api.h
+@@ -102,6 +102,10 @@
+   bool VerifyDeleteAllowed(std::string* error);
+   base::Time GetTime(double ms_from_epoch);
+   Profile* GetProfile() const;
++  // The history that this call acts on (Aerie, issue #346): that of the
++  // Workspace of the calling tab, which is null when the Workspace has no
++  // history yet. A call that comes from no tab gets the profile's.
++  history::HistoryService* GetHistoryService();
+ };
+ 
+ // Base class for history funciton APIs which require async interaction with
+--- a/chrome/browser/extensions/api/history/history_api.cc
++++ b/chrome/browser/extensions/api/history/history_api.cc
+@@ -22,6 +22,7 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+ #include "base/values.h"
++#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
+ #include "chrome/browser/extensions/activity_log/activity_log.h"
+ #include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/history/web_history_service_factory.h"
+@@ -268,6 +269,16 @@
+   return Profile::FromBrowserContext(browser_context());
+ }
+ 
++history::HistoryService* HistoryFunction::GetHistoryService() {
++  if (content::WebContents* tab = GetSenderWebContents()) {
++    return aerie_tab_model::GetExistingHistoryForWebContents(
++        tab, ServiceAccessType::EXPLICIT_ACCESS);
++  }
++  // No tab: the profile's history, as before Workspaces.
++  return HistoryServiceFactory::GetForProfile(
++      GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
++}
++
+ HistoryFunctionWithCallback::HistoryFunctionWithCallback() = default;
+ 
+ HistoryFunctionWithCallback::~HistoryFunctionWithCallback() = default;
+@@ -282,8 +293,10 @@
+     return RespondNow(Error(std::move(error)));
+   }
+ 
+-  history::HistoryService* hs = HistoryServiceFactory::GetForProfile(
+-      GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
++  history::HistoryService* hs = GetHistoryService();
++  if (!hs) {
++    return RespondNow(ArgumentList(GetVisits::Results::Create(VisitItemList())));
++  }
+   // Retrieve full history of a URL.
+   hs->QueryURLAndVisits(url, history::VisitQuery404sPolicy::kExclude404s,
+                         base::BindOnce(&HistoryGetVisitsFunction::QueryComplete,
+@@ -331,8 +344,10 @@
+     options.max_count = *params->query.max_results;
+   }
+ 
+-  history::HistoryService* hs = HistoryServiceFactory::GetForProfile(
+-      GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
++  history::HistoryService* hs = GetHistoryService();
++  if (!hs) {
++    return RespondNow(ArgumentList(Search::Results::Create(HistoryItemList())));
++  }
+   hs->QueryHistory(search_text, options,
+                    base::BindOnce(&HistorySearchFunction::SearchComplete,
+                                   base::Unretained(this)),
+@@ -363,8 +378,10 @@
+     return RespondNow(Error(std::move(error)));
+   }
+ 
+-  history::HistoryService* hs = HistoryServiceFactory::GetForProfile(
+-      GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
++  history::HistoryService* hs = GetHistoryService();
++  if (!hs) {
++    return RespondNow(Error("This Workspace has no history yet."));
++  }
+   hs->AddPage(url, base::Time::Now(), history::SOURCE_EXTENSION);
+ 
+   return RespondNow(NoArguments());
+@@ -384,8 +401,10 @@
+     return RespondNow(Error(std::move(error)));
+   }
+ 
+-  history::HistoryService* hs = HistoryServiceFactory::GetForProfile(
+-      GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
++  history::HistoryService* hs = GetHistoryService();
++  if (!hs) {
++    return RespondNow(NoArguments());
++  }
+   history::WebHistoryService* web_history =
+       WebHistoryServiceFactory::GetForProfile(GetProfile());
+   hs->DeleteLocalAndRemoteUrl(web_history, url);
+@@ -416,8 +435,10 @@
+   base::Time start_time = GetTime(params->range.start_time);
+   base::Time end_time = GetTime(params->range.end_time);
+ 
+-  history::HistoryService* hs = HistoryServiceFactory::GetForProfile(
+-      GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
++  history::HistoryService* hs = GetHistoryService();
++  if (!hs) {
++    return RespondNow(NoArguments());
++  }
+   history::WebHistoryService* web_history =
+       WebHistoryServiceFactory::GetForProfile(GetProfile());
+   hs->DeleteLocalAndRemoteHistoryBetween(
+@@ -450,8 +471,10 @@
+   }
+ 
+   std::set<GURL> restrict_urls;
+-  history::HistoryService* hs = HistoryServiceFactory::GetForProfile(
+-      GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
++  history::HistoryService* hs = GetHistoryService();
++  if (!hs) {
++    return RespondNow(NoArguments());
++  }
+   history::WebHistoryService* web_history =
+       WebHistoryServiceFactory::GetForProfile(GetProfile());
+   hs->DeleteLocalAndRemoteHistoryBetween(
+--- a/chrome/browser/extensions/api/history/BUILD.gn
++++ b/chrome/browser/extensions/api/history/BUILD.gn
+@@ -16,6 +16,7 @@
+ 
+   deps = [
+     "//base",
++    "//chrome/browser/aerie_tab_model:workspace_history_hook",
+     "//chrome/browser/extensions",
+     "//chrome/browser/history",
+     "//chrome/browser/profiles:profile",

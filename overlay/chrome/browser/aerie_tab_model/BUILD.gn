@@ -55,8 +55,10 @@ source_set("workspace_hook") {
 
 # The one call that the page-visit recorder and the visited-link navigation
 # throttle make to learn which history a tab records into (issue #345,
-# patches/workspaces/0020 and 0021). A header with no dependencies of its own,
-# for the same reason as pinned_close_hook; its definition is in
+# patches/workspaces/0020 and 0021), and that the omnibox, the history page, the
+# favicon drivers and chrome.history make to learn the consumers of that history
+# (issue #346, patches/workspaces/0025 to 0031). A header with no dependencies
+# of its own, for the same reason as pinned_close_hook; its definition is in
 # workspace_history_hook.cc.
 source_set("workspace_history_hook") {
   visibility = [ "//chrome/*" ]
@@ -110,6 +112,8 @@ source_set("aerie_tab_model") {
     "workspace_erase_host.cc",
     "workspace_erase_host.h",
     "workspace_hook.cc",
+    "workspace_history_consumers.cc",
+    "workspace_history_consumers.h",
     "workspace_history_hook.cc",
     "workspace_partitions_hook.cc",
   ]
@@ -135,7 +139,11 @@ source_set("aerie_tab_model") {
     ":workspace_hook",
     ":workspace_partitions_hook",
     "//chrome/app:generated_resources",
+    "//chrome/browser/autocomplete",
+    "//chrome/browser/bookmarks",
+    "//chrome/browser/favicon",
     "//chrome/browser/history",
+    "//chrome/browser/search_engines",
     "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/performance_manager",
     "//chrome/browser/ui:browser_tabrestore",
@@ -150,9 +158,13 @@ source_set("aerie_tab_model") {
     "//components/aerie_design_tokens:motion",
     "//components/aerie_tab_model:prefs",
     "//components/content_settings/core/browser",
+    "//components/favicon/core",
+    "//components/favicon_base",
     "//components/history/core/browser",
     "//components/history/core/common",
+    "//components/omnibox/browser",
     "//components/performance_manager",
+    "//components/search_engines",
     "//components/sessions",
     "//content/public/browser",
     "//extensions/browser",
@@ -177,6 +189,7 @@ source_set("browser_tests") {
     "workspace_erase_browsertest.cc",
     "workspace_extensions_browsertest.cc",
     "workspace_history_browsertest.cc",
+    "workspace_history_consumers_browsertest.cc",
   ]
   deps = [
     ":aerie_tab_model",

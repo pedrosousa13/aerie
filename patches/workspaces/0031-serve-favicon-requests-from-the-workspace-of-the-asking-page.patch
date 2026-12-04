@@ -1,0 +1,47 @@
+Aerie-Purpose: Serve the icons of chrome://favicon2 from the favicon database of the Workspace of the page that asks.
+Aerie-Upstream-Area: chrome/browser/ui/webui (favicon_source.cc, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #346 (ADR 0006, gap G8, decision D1). The chrome://favicon2 source answers the history page, the new tab page
+and the other pages that draw a site's icon, from the profile's FaviconService. In a Workspace tab that would show
+the icons of the profile's pages (and, before patch workspaces/0030, of every Workspace). The request names the page
+that asks (the WebContents getter), and the source now takes the favicon service of that page's Workspace
+(aerie_tab_model/workspace_history_hook.h): the Workspace's own, or none for a Workspace with no history yet, which
+answers with the default icon. A request with no page keeps the profile's service.
+
+--- a/chrome/browser/ui/webui/favicon_source.cc
++++ b/chrome/browser/ui/webui/favicon_source.cc
+@@ -12,6 +12,7 @@
+ #include "base/notreached.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
++#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
+ #include "chrome/browser/favicon/favicon_service_factory.h"
+ #include "chrome/browser/favicon/favicon_utils.h"
+ #include "chrome/browser/favicon/history_ui_favicon_request_handler_factory.h"
+@@ -122,9 +123,13 @@
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
+   const std::string path = content::URLDataSource::URLToRequestPath(url);
+   Profile* profile = GetProfileForRequest(wc_getter);
++  // Aerie (issue #346): the favicons of the Workspace of the page that asks.
++  content::WebContents* asking_page = wc_getter ? wc_getter.Run() : nullptr;
+   favicon::FaviconService* favicon_service =
+-      FaviconServiceFactory::GetForProfile(profile,
+-                                           ServiceAccessType::EXPLICIT_ACCESS);
++      asking_page
++          ? aerie_tab_model::GetFaviconServiceForWebContents(asking_page)
++          : FaviconServiceFactory::GetForProfile(
++                profile, ServiceAccessType::EXPLICIT_ACCESS);
+   if (!favicon_service) {
+     SendDefaultResponse(std::move(callback), wc_getter);
+     return;
+--- a/chrome/browser/ui/webui/BUILD.gn
++++ b/chrome/browser/ui/webui/BUILD.gn
+@@ -374,6 +374,7 @@
+       "//content/public/browser",
+     ]
+     deps = [
++      "//chrome/browser/aerie_tab_model:workspace_history_hook",
+       "//chrome/browser/favicon",
+       "//chrome/browser/history",
+       "//chrome/browser/profiles:profile",

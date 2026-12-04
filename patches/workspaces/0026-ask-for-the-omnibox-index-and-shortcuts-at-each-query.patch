@@ -1,0 +1,77 @@
+Aerie-Purpose: Make the history-quick and shortcuts providers take the omnibox index and shortcuts of the current tab at each query, not those of the tab that was visible when they were made.
+Aerie-Upstream-Area: components/omnibox/browser (history_quick_provider.cc, shortcuts_provider.cc, shortcuts_provider.h)
+Aerie-Kind: hook
+
+Issue #346 (ADR 0006, gap G8, decision D1). The omnibox makes its providers once, and the history-quick provider
+kept the InMemoryURLIndex, and the shortcuts provider the ShortcutsBackend, that the client named at that time.
+With one index for the profile that was right. With one for each Workspace it would serve the Workspace of the
+first tab to every other Workspace: the omnibox of Y would offer a page visited in X. Both providers now ask the
+client again at the start of each query (the client names the index of the visible tab's Workspace, patch
+workspaces/0025); the shortcuts provider moves its observer to the new backend. Without a Workspace the client
+names the same index and backend every time, and nothing changes.
+
+--- a/components/omnibox/browser/history_quick_provider.cc
++++ b/components/omnibox/browser/history_quick_provider.cc
+@@ -63,6 +63,8 @@
+                                  bool minimal_changes) {
+   TRACE_EVENT0("omnibox", "HistoryQuickProvider::Start");
+   matches_.clear();
++  // Aerie (issue #346): the index of the visible tab's Workspace, now.
++  in_memory_url_index_ = client()->GetInMemoryURLIndex();
+ 
+   if (!client()->GetPrefs()->GetBoolean(omnibox::kAutocompleteHistoryEnabled)) {
+     return;
+--- a/components/omnibox/browser/shortcuts_provider.h
++++ b/components/omnibox/browser/shortcuts_provider.h
+@@ -113,6 +113,10 @@
+   static const int kShortcutsProviderDefaultMaxRelevance;
+ 
+   raw_ptr<AutocompleteProviderClient> client_ = nullptr;
++  // Moves to the backend that the client names now (issue #346: the shortcuts
++  // of the visible tab's Workspace), and watches that one.
++  void RefreshBackend();
++
+   scoped_refptr<ShortcutsBackend> backend_;
+   bool initialized_{};
+ };
+--- a/components/omnibox/browser/shortcuts_provider.cc
++++ b/components/omnibox/browser/shortcuts_provider.cc
+@@ -217,6 +217,7 @@
+                               bool minimal_changes) {
+   TRACE_EVENT0("omnibox", "ShortcutsProvider::Start");
+   matches_.clear();
++  RefreshBackend();
+ 
+   if (!client_->GetPrefs()->GetBoolean(omnibox::kAutocompleteHistoryEnabled)) {
+     return;
+@@ -238,6 +239,7 @@
+ 
+   // When a user deletes a match, they probably mean for the URL to disappear
+   // out of history entirely. So nuke all shortcuts that map to this URL.
++  RefreshBackend();
+   if (backend_) {  // Can be NULL in Incognito.
+     backend_->DeleteShortcutsWithURL(url);
+   }
+@@ -262,6 +264,22 @@
+   initialized_ = true;
+ }
+ 
++void ShortcutsProvider::RefreshBackend() {
++  scoped_refptr<ShortcutsBackend> current = client_->GetShortcutsBackend();
++  if (current == backend_) {
++    return;
++  }
++  if (backend_) {
++    backend_->RemoveObserver(this);
++  }
++  backend_ = std::move(current);
++  initialized_ = false;
++  if (backend_) {
++    backend_->AddObserver(this);
++    initialized_ = backend_->initialized();
++  }
++}
++
+ void ShortcutsProvider::DoAutocomplete(const AutocompleteInput& input,
+                                        bool populate_scoring_signals) {
+   if (!backend_) {

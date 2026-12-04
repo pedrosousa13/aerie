@@ -13,9 +13,18 @@ namespace content {
 class WebContents;
 }
 
+namespace favicon {
+class CoreFaviconService;
+class FaviconService;
+}
+
 namespace history {
 class HistoryService;
+class TopSites;
 }
+
+class InMemoryURLIndex;
+class ShortcutsBackend;
 
 namespace aerie_tab_model {
 
@@ -52,6 +61,44 @@ history::HistoryService* GetHistoryForNavigation(
     content::WebContents* web_contents,
     ServiceAccessType access,
     const GURL& url);
+
+// The consumers of history that act for the visible tab or the omnibox (issue
+// #346, ADR 0006 gap G8). Each one answers for `web_contents` as
+// GetHistoryForWebContents does, with one difference that is the point of the
+// issue: none of them ever makes a Workspace's history service or consumers. A
+// tab of a Workspace that has no history service yet has no omnibox index, no
+// shortcuts, no favicons and no Top Sites, and gets null here; it is never
+// handed the profile's in their place, because the profile's history is the
+// history of the tabs with no Workspace.
+//   - a tab of a Workspace with a history service: the consumers of that
+//     Workspace;
+//   - a tab with no Workspace, and a tab whose Workspace cannot be told: the
+//     profile's own;
+//   - a tab of a Workspace that keeps nothing on disk, an off-the-record
+//     profile, and no tab at all (null `web_contents`): null. A caller with no
+//     tab chooses its own fallback (the extension API uses the profile's
+//     history; see patches/workspaces/0029).
+history::HistoryService* GetExistingHistoryForWebContents(
+    content::WebContents* web_contents,
+    ServiceAccessType access);
+InMemoryURLIndex* GetInMemoryURLIndexForWebContents(
+    content::WebContents* web_contents);
+ShortcutsBackend* GetShortcutsBackendForWebContents(
+    content::WebContents* web_contents);
+history::TopSites* GetTopSitesForWebContents(
+    content::WebContents* web_contents);
+favicon::FaviconService* GetFaviconServiceForWebContents(
+    content::WebContents* web_contents);
+
+// A favicon service for the tab itself, which a favicon driver keeps for the
+// life of the tab. It does not name a service: it asks for the favicon service
+// of the tab (GetFaviconServiceForWebContents) on every call, so a tab that
+// opens before its Workspace has a history uses the Workspace's service as soon
+// as there is one; before that it answers "no icon" and saves nothing. Owned by
+// the tab. Null for a tab that is in no Workspace partition (and one in an
+// off-the-record profile): that tab's driver keeps the service it always had.
+favicon::CoreFaviconService* GetFaviconServiceForTab(
+    content::WebContents* web_contents);
 
 }  // namespace aerie_tab_model
 

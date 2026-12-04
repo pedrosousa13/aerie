@@ -1,0 +1,68 @@
+Aerie-Purpose: Record omnibox shortcuts, and delete a typed search term, in the history of the tab's Workspace, not the profile's.
+Aerie-Upstream-Area: chrome/browser/omnibox (chrome_omnibox_navigation_observer_base.cc, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #346 (ADR 0006, gap G8, decision D1). When the user opens a match from the omnibox, the navigation observer
+adds a shortcut (the text typed and the page it led to) to the ShortcutsBackend, and an alternative-navigation
+match also deletes a typed search term from the HistoryService. Both went to the profile's, which would have put
+the pages that a Workspace tab opened into the history of the tabs with no Workspace, and shown them there. They
+now go to the shortcuts and the history of the observed tab's Workspace (overlay,
+aerie_tab_model/workspace_history_hook.h); a Workspace with none records nothing. A tab with no Workspace keeps the
+profile's.
+
+--- a/chrome/browser/omnibox/chrome_omnibox_navigation_observer_base.cc
++++ b/chrome/browser/omnibox/chrome_omnibox_navigation_observer_base.cc
+@@ -10,6 +10,7 @@
+ #include "base/check.h"
+ #include "base/functional/bind.h"
+ #include "base/trace_event/typed_macros.h"
++#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
+ #include "chrome/browser/autocomplete/shortcuts_backend_factory.h"
+ #include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/intranet_redirect_detector.h"
+@@ -362,10 +363,9 @@
+     return;
+   }
+ 
+-  Profile* profile =
+-      Profile::FromBrowserContext(web_contents->GetBrowserContext());
++  // Aerie (issue #346): the shortcuts and the history of the tab's Workspace.
+   scoped_refptr<ShortcutsBackend> shortcuts_backend =
+-      ShortcutsBackendFactory::GetForProfile(profile);
++      aerie_tab_model::GetShortcutsBackendForWebContents(web_contents);
+   // May be NULL in incognito.
+   if (shortcuts_backend) {
+     shortcuts_backend->DeleteShortcutsWithURL(search_url);
+@@ -373,8 +373,8 @@
+   }
+ 
+   history::HistoryService* const history_service =
+-      HistoryServiceFactory::GetForProfile(profile,
+-                                           ServiceAccessType::IMPLICIT_ACCESS);
++      aerie_tab_model::GetExistingHistoryForWebContents(
++          web_contents, ServiceAccessType::IMPLICIT_ACCESS);
+   if (history_service) {
+     history_service->DeleteKeywordSearchTermForURL(search_url);
+   }
+@@ -386,8 +386,9 @@
+ }
+ 
+ void ChromeOmniboxNavigationObserverBase::OnSuccessfulNavigation() {
+-  auto shortcuts_backend = ShortcutsBackendFactory::GetForProfile(profile_);
+-  // Can be null in incognito.
++  scoped_refptr<ShortcutsBackend> shortcuts_backend =
++      aerie_tab_model::GetShortcutsBackendForWebContents(web_contents());
++  // Can be null in incognito, and in a Workspace with no history yet.
+   if (!shortcuts_backend) {
+     return;
+   }
+--- a/chrome/browser/omnibox/BUILD.gn
++++ b/chrome/browser/omnibox/BUILD.gn
+@@ -28,6 +28,7 @@
+   deps = [
+     "//base",
+     "//chrome/browser:intranet_redirect_detector",
++    "//chrome/browser/aerie_tab_model:workspace_history_hook",
+     "//chrome/browser/autocomplete",
+     "//chrome/browser/content_settings:content_settings_factory",
+     "//chrome/browser/history",
