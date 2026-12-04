@@ -150,9 +150,11 @@ class TabModelService : public KeyedService {
   // KeyedService:
   void Shutdown() override;
 
- private:
-  // The Workspace of the Tab Model; the default id when its own is damaged.
+  // The Workspace of the Tab Model; the default id when its own is damaged. What a
+  // call with no tab reads (issue #346).
   std::string home_workspace_id() const;
+
+ private:
   // A tab got a Today record. A tab that is not a brand-new, blank one (session
   // restore, Reopen closed tab, a duplicate) is not a candidate for filing.
   void OnTabInserted(const std::string& record_id, tabs::TabInterface* tab);

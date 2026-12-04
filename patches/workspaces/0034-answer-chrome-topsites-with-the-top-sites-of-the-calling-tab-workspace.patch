@@ -7,8 +7,9 @@ took the profile's TopSites. When the call comes from a tab (an extension page i
 ExtensionFunction::GetSenderWebContents) it is now the Top Sites of that tab's Workspace, and an empty list for a
 Workspace that has no history yet, and for an extension that may not run in that Workspace (issue #347: all in the
 home Workspace, the ones the user allowed in all Workspaces elsewhere, none when the Workspace cannot be told). A
-call that comes from no tab keeps the profile's Top Sites; which one it should get is for the maintainer to decide,
-and it is named in one place (aerie_tab_model::GetTopSitesForCallWithoutTab).
+call that comes from no tab (a background page, a service worker, a popup) gets the Top Sites of the home
+Workspace, never the profile's (the maintainer's decision), and an empty list when the home Workspace has no history
+yet; it is named in one place (aerie_tab_model::GetTopSitesForCallWithoutTab).
 
 --- a/chrome/browser/extensions/api/top_sites/top_sites_api.cc
 +++ b/chrome/browser/extensions/api/top_sites/top_sites_api.cc
@@ -25,7 +26,7 @@ and it is named in one place (aerie_tab_model::GetTopSitesForCallWithoutTab).
  #include "extensions/buildflags/buildflags.h"
  
  static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
-@@ -24,8 +27,22 @@
+@@ -24,8 +27,26 @@
  TopSitesGetFunction::~TopSitesGetFunction() = default;
  
  ExtensionFunction::ResponseAction TopSitesGetFunction::Run() {
@@ -44,8 +45,12 @@ and it is named in one place (aerie_tab_model::GetTopSitesForCallWithoutTab).
 +      return RespondNow(WithArguments(base::ListValue()));
 +    }
 +  } else {
++    // The home Workspace's; an empty list when it has no history yet.
 +    ts = aerie_tab_model::GetTopSitesForCallWithoutTab(
 +        Profile::FromBrowserContext(browser_context()));
++    if (!ts) {
++      return RespondNow(WithArguments(base::ListValue()));
++    }
 +  }
    if (!ts) {
      return RespondNow(Error(kUnknownErrorDoNotUse));

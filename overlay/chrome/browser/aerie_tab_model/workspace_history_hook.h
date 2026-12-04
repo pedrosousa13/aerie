@@ -108,9 +108,10 @@ std::unique_ptr<history::WebContentsTopSitesObserver> MakeTopSitesObserver(
     content::WebContents* web_contents);
 
 // The history, and the Top Sites, that an extension call with no tab acts on (a
-// background page, a service worker, a popup). The profile's, until the
-// maintainer decides whether it is the home Workspace's: this is the one place
-// to change (issue #346).
+// background page, a service worker, a popup): the home Workspace's, never the
+// profile's own (issue #346). Null when the profile is off the record, has no
+// Tab Model, or its home Workspace has no history yet; callers treat null as
+// "no history" (an empty answer).
 history::HistoryService* GetHistoryForCallWithoutTab(Profile* profile,
                                                      ServiceAccessType access);
 history::TopSites* GetTopSitesForCallWithoutTab(Profile* profile);

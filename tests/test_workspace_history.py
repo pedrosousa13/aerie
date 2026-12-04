@@ -81,7 +81,8 @@ class HistorySourceTest(unittest.TestCase):
         self.assertIn("WorkspaceExists(", hook)
         # The only service a Workspace tab gets is the one named by its own partition.
         self.assertEqual(hook.count("GetForWorkspace("), 1)
-        self.assertEqual(hook.count("GetForWorkspaceIfExists("), 1)
+        # (and the read-only lookup, in a tab's path and in a call with no tab, which reads the home Workspace)
+        self.assertEqual(hook.count("GetForWorkspaceIfExists("), 2)
         self.assertIn("*resolved.workspace", hook)
 
     def test_each_service_is_made_in_the_directory_of_its_partition(self):

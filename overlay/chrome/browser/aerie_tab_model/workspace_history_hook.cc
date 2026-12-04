@@ -430,20 +430,57 @@ std::unique_ptr<history::WebContentsTopSitesObserver> MakeTopSitesObserver(
   return std::make_unique<WorkspaceTopSitesObserver>(web_contents);
 }
 
+namespace {
+
+// The home Workspace of `profile`, when there is one to read: not for an
+// off-the-record profile (its keyed services would answer with the profile's
+// own history), and not without a Tab Model that knows the Workspace.
+std::optional<aerie_workspaces::WorkspaceId> HomeWorkspaceOf(Profile* profile) {
+  if (!profile || profile->IsOffTheRecord()) {
+    return std::nullopt;
+  }
+  TabModelService* tab_model = TabModelServiceFactory::GetForProfile(profile);
+  if (!tab_model) {
+    return std::nullopt;
+  }
+  const std::string home = tab_model->home_workspace_id();
+  if (!tab_model->WorkspaceExists(home)) {
+    return std::nullopt;
+  }
+  return aerie_workspaces::WorkspaceId::FromString(home);
+}
+
+}  // namespace
+
 history::HistoryService* GetHistoryForCallWithoutTab(
     Profile* profile,
     ServiceAccessType access) {
-  // Which history a call with no tab gets (a background page, a service worker,
-  // a popup) is for the maintainer to decide: the home Workspace has a
-  // partition and a history of its own, and the profile's holds what was
-  // visited before Workspaces. Until then it is the profile's, as before. This
-  // is the one place to change, for chrome.history and chrome.topSites.
-  return HistoryServiceFactory::GetForProfile(profile, access);
+  // The decision of the maintainer (issue #346): a call with no tab reads the
+  // home Workspace's history, never the profile's own (what was visited before
+  // Workspaces is not imported). Null when there is no home Workspace to read,
+  // and when it has no history yet: this never makes a service, and never
+  // answers with another Workspace's or the profile's history.
+  const std::optional<aerie_workspaces::WorkspaceId> home =
+      HomeWorkspaceOf(profile);
+  if (!home || SavingDisabledFor(profile, access)) {
+    return nullptr;
+  }
+  return aerie_workspaces::WorkspaceHistoryServiceFactory::
+      GetForWorkspaceIfExists(profile, *home);
 }
 
 history::TopSites* GetTopSitesForCallWithoutTab(Profile* profile) {
   // See GetHistoryForCallWithoutTab.
-  return TopSitesFactory::GetForProfile(profile).get();
+  const std::optional<aerie_workspaces::WorkspaceId> home =
+      HomeWorkspaceOf(profile);
+  if (!home) {
+    return nullptr;
+  }
+  ChromeWorkspaceHistoryConsumers* consumers =
+      static_cast<ChromeWorkspaceHistoryConsumers*>(
+          aerie_workspaces::WorkspaceHistoryServiceFactory::
+              GetConsumersIfHistoryExists(profile, *home));
+  return consumers ? consumers->top_sites() : nullptr;
 }
 
 favicon::CoreFaviconService* GetFaviconServiceForTab(

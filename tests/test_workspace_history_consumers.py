@@ -152,7 +152,8 @@ class ConsumerSourceTest(unittest.TestCase):
         text = (TAB_MODEL / "workspace_history_hook.cc").read_text()
         # Only the recorder's call (may_create) makes the history service, and the consumers follow it.
         self.assertEqual(text.count("GetForWorkspace("), 1)
-        self.assertEqual(text.count("GetForWorkspaceIfExists("), 1)
+        # The read-only lookup is a tab's, and the home Workspace's for a call with no tab (#346).
+        self.assertEqual(text.count("GetForWorkspaceIfExists("), 2)
         # The consumers are only ever asked for once the Workspace has a service (the factory checks).
         self.assertNotIn("GetOrCreate", text)
 

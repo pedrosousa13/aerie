@@ -9,8 +9,8 @@ take it from one new method, HistoryFunction::GetHistoryService: when the call c
 in a tab; ExtensionFunction::GetSenderWebContents) it is the history of that tab's Workspace
 (aerie_tab_model/workspace_history_hook.h), and none for a Workspace that has no history yet: a search and a visit
 list are empty, a delete does nothing, addUrl fails. A call that comes from no tab (a background page, a service
-worker, a popup) keeps the profile's history; which history that call should get is for the maintainer to decide
-(the home Workspace has a partition and a history of its own), and it is named in one place
+worker, a popup) gets the history of the home Workspace, never the profile's (the maintainer's decision; what was visited before Workspaces is not imported), and
+the answer of a Workspace with no history yet when the home Workspace has none; it is named in one place
 (aerie_tab_model::GetHistoryForCallWithoutTab). A call from a tab reads that tab's Workspace only when the extension
 may run there (issue #347: all in the home Workspace, the ones the user allowed in all Workspaces elsewhere, none
 when the Workspace cannot be told): otherwise it gets what a Workspace with no history gets. An extension page can
@@ -27,7 +27,7 @@ changed.
    Profile* GetProfile() const;
 +  // The history that this call acts on (Aerie, issue #346): that of the
 +  // Workspace of the calling tab, which is null when the Workspace has no
-+  // history yet. A call that comes from no tab gets the profile's.
++  // history yet. A call that comes from no tab gets the home Workspace's.
 +  history::HistoryService* GetHistoryService();
  };
  
