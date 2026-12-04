@@ -1,4 +1,12 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Workspace test page</title>
+<style>
+  html, body { margin: 0; background: rgb(255, 255, 255); }
+  a { display: block; font: bold 64px sans-serif; padding: 10px; width: 200px; }
+  a:link { color: rgb(0, 0, 255); }
+  a:visited { color: rgb(255, 0, 0); }
+</style>
 <p>A page to visit. The query string says which.</p>
+<a id="t" href="">self</a>
+<script>document.getElementById('t').setAttribute('href', location.href);</script>

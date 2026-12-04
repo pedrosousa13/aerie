@@ -168,6 +168,53 @@ class NegativeControlTest(unittest.TestCase):
         self.assertIn("negative control failed", res.data["probes"]["http_cache"]["detail"])
 
 
+class WorldOpenTest(unittest.TestCase):
+    def world(self):
+        opened = []
+
+        class Recorder:
+            def open(self, url, workspace):
+                opened.append(url)
+                return object()
+
+        site = wi.Site(origin="http://localhost:4000", host="localhost", port=4000)
+        return wi.World(Recorder(), site, lambda fragment: 0, None), opened
+
+    def test_a_path_whose_query_holds_a_url_is_still_a_path_of_the_site(self):
+        world, opened = self.world()
+        world.open("/ws/link.html?target=http://localhost:4000/ws/page.html?v=1", "ws1")
+        self.assertEqual(opened, ["http://localhost:4000/ws/link.html?target=http://localhost:4000/ws/page.html?v=1"])
+
+    def test_an_absolute_url_is_opened_as_it_is(self):
+        world, opened = self.world()
+        world.open("http://127.0.0.1:9/x", "ws1")
+        self.assertEqual(opened, ["http://127.0.0.1:9/x"])
+
+
+class HistoryVisitTest(unittest.TestCase):
+    def test_the_visit_is_made_by_a_page_not_typed(self):
+        # The visited-link table keys a visit by the page it came from; a typed address has none, so a probe that
+        # types the visit sees no :visited link even in a correct browser.
+        browser = FakeBrowser()
+        _, _, res = run(browser)
+        self.assertEqual(res.data["probes"]["history"]["raw"], "pass", res.data["probes"]["history"]["detail"])
+        self.assertTrue(any("/ws/page.html?v=hist" in url for url in browser.page_visits), browser.page_visits)
+
+
+class HistoryTimingTest(unittest.TestCase):
+    def test_a_visit_that_is_written_a_moment_after_the_tab_opens_is_waited_for(self):
+        _, _, res = run(FakeBrowser(history_lag=3))
+        self.assertEqual(res.data["probes"]["history"]["raw"], "pass", res.data["probes"]["history"]["detail"])
+
+    def test_a_visit_that_never_shows_fails_the_control(self):
+        original, wi.HISTORY_WAIT_S = wi.HISTORY_WAIT_S, 0.3
+        try:
+            _, _, res = run(FakeBrowser(history_lag=10 ** 6))
+        finally:
+            wi.HISTORY_WAIT_S = original
+        self.assertIn("negative control failed", res.data["probes"]["history"]["detail"])
+
+
 class ExpectedToFailTest(unittest.TestCase):
     def test_the_probes_the_partition_fixes_are_no_longer_expected_to_fail(self):
         fixed = {"two_logins", "cookies", "dom_storage", "noopener", "renderer_process", "tab_move", "external_link",

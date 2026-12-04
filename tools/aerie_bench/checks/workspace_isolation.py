@@ -105,7 +105,7 @@ class World:
         return self._hits(fragment)
 
     def open(self, path_or_url: str, workspace: str) -> Tab:
-        url = path_or_url if "://" in path_or_url else self.site.url(path_or_url)
+        url = self.site.url(path_or_url) if path_or_url.startswith("/") else path_or_url
         tab = self.driver.open(url, workspace)
         self._tabs.append(tab)
         return tab
@@ -399,17 +399,19 @@ def _history(world: World) -> ProbeResult:
     for x, y in DIRECTIONS:
         tag = world.token(f"hist{x}")
         visited = world.site.url(f"/ws/page.html?v={tag}")
-        world.open(visited, x)
-        if not any(tag in u for u in world.driver.history(x)):
+        # A page makes the visit, as a click does: a typed visit has no source page for the visited-link table.
+        source = world.probe_tab(x)
+        source.call("visit", visited)
+        if not _wait_history(world, x, tag):
             return _control_failed(f"{x}'s history does not show a page visited in {x}")
         if any(tag in u for u in world.driver.history(y)):
             return _fail(f"a page visited in {x} is in {y}'s history")
-        link = f"/ws/link.html?target={visited}"
-        # Visited-link state reaches the renderer a moment after the visit, so look for a while.
-        colour_x = _wait_colour(world, link, x, VISITED_RGB)
+        # Visited-link state reaches the renderer a moment after the visit, so look for a while. The page shows a
+        # link to itself, which the browser styles as visited on the page that was visited.
+        colour_x = _wait_colour(source.link_colour, VISITED_RGB)
         if not _near(colour_x, VISITED_RGB):
             return _control_failed(f"a link to a page visited in {x} was not styled :visited in {x} (colour {colour_x})")
-        colour_y = world.open(link, y).link_colour()
+        colour_y = world.open(f"/ws/link.html?target={visited}", y).link_colour()
         if not _near(colour_y, UNVISITED_RGB):
             return _fail(f"a link to a page visited in {x} is styled :visited in {y} (colour {colour_y})")
     return _ok("history and :visited styling stay inside their Workspace, both ways")
@@ -431,10 +433,24 @@ def _near(colour, want, tolerance: int = 48) -> bool:
     return colour is not None and all(abs(a - b) <= tolerance for a, b in zip(colour, want))
 
 
-def _wait_colour(world: World, path: str, ws: str, want, seconds: float = 4.0):
-    deadline, colour = time.monotonic() + seconds, None
+HISTORY_WAIT_S = 8.0
+
+
+def _wait_history(world: World, ws: str, tag: str) -> bool:
+    """The visit is written when the page commits, a moment after the tab exists."""
+    deadline = time.monotonic() + HISTORY_WAIT_S
     while True:
-        colour = world.open(path, ws).link_colour()
+        if any(tag in u for u in world.driver.history(ws)):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
+
+
+def _wait_colour(read, want, seconds: float = 4.0):
+    deadline = time.monotonic() + seconds
+    while True:
+        colour = read()
         if _near(colour, want) or time.monotonic() >= deadline:
             return colour
         time.sleep(0.25)
