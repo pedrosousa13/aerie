@@ -44,7 +44,10 @@ history::HistoryService* GetHistoryForWebContents(
     ServiceAccessType access);
 
 // The same for a navigation of `web_contents` to `url`, which has not
-// committed yet: the page named is `url`, not the last committed one.
+// committed yet, but it never makes a service: a navigation that starts (and
+// may never commit) is not a visit. For a Workspace with no service yet the
+// answer is null, as there is no table to take a salt from; the first visit
+// makes the service, and the writer sends the salt then.
 history::HistoryService* GetHistoryForNavigation(
     content::WebContents* web_contents,
     ServiceAccessType access,

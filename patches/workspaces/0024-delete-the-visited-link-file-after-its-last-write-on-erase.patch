@@ -1,0 +1,107 @@
+Aerie-Purpose: Let the Workspace erase delete a visited-link table file after the writer's last queued write, so a late write cannot bring it back.
+Aerie-Upstream-Area: components/history/content/browser (content_visit_delegate.cc, content_visit_delegate.h), components/visitedlink/browser (visitedlink_writer.cc, visitedlink_writer.h)
+Aerie-Kind: hook
+
+Issue #345 (ADR 0006, gap G8). The unpartitioned VisitedLinkWriter writes its "Visited Links" file on a file sequence of its
+own. The erase of a Workspace removes the history files on the thread pool once the history backend is gone, which says
+nothing about that sequence: a write that was queued before could run after the delete and make the file again. The writer
+now deletes its own file on its file sequence, after every write queued before, when it is destroyed and has been asked to
+(DeleteFileOnDestruction), and runs a closure then. ContentVisitDelegate passes the request on; the partitioned writer keeps
+no file, so it answers at once. Nothing changes for a writer that is not asked.
+
+--- a/components/history/content/browser/content_visit_delegate.h
++++ b/components/history/content/browser/content_visit_delegate.h
+@@ -9,6 +9,7 @@
+ #include <optional>
+ #include <vector>
+ 
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/task/cancelable_task_tracker.h"
+ #include "components/aerie_workspaces/workspace_id.h"
+@@ -51,6 +52,12 @@
+ 
+   ~ContentVisitDelegate() override;
+ 
++  // Aerie (issue #345): when this delegate is destroyed, deletes the table file
++  // of its writer after the writer's last write, then runs `done`. For the
++  // Workspace erase, which must not leave a late write behind. Runs `done` now
++  // when there is no file (the partitioned writer keeps none).
++  void DeleteTableFileOnDestruction(base::OnceClosure done);
++
+  private:
+   // Implementation of VisitDelegate.
+   bool Init(HistoryService* history_service) override;
+--- a/components/history/content/browser/content_visit_delegate.cc
++++ b/components/history/content/browser/content_visit_delegate.cc
+@@ -165,6 +165,14 @@
+   return visitedlink_writer_->Init();
+ }
+ 
++void ContentVisitDelegate::DeleteTableFileOnDestruction(base::OnceClosure done) {
++  if (visitedlink_writer_) {
++    visitedlink_writer_->DeleteFileOnDestruction(std::move(done));
++    return;
++  }
++  std::move(done).Run();
++}
++
+ void ContentVisitDelegate::AddURL(const GURL& url) {
+   // Not all callers of AddURL will have partitioning disabled. We should
+   // only add URLs when the unpartitioned table is available.
+--- a/components/visitedlink/browser/visitedlink_writer.h
++++ b/components/visitedlink/browser/visitedlink_writer.h
+@@ -121,6 +121,12 @@
+   // object won't work.
+   bool Init();
+ 
++  // Aerie (issue #345): when this writer is destroyed, deletes its table file
++  // on its file sequence, after the writes it has queued, then runs `done` on
++  // the sequence that called this. The Workspace erase uses it so that a late
++  // write cannot bring the file back.
++  void DeleteFileOnDestruction(base::OnceClosure done);
++
+   base::MappedReadOnlyRegion& mapped_table_memory() {
+     return mapped_table_memory_;
+   }
+@@ -431,6 +437,10 @@
+   // We set this to true to avoid writing to the database file.
+   bool table_is_loading_from_file_ = false;
+ 
++  // Aerie (issue #345): run once the table file is deleted, after the destructor
++  // queues the deletion.
++  base::OnceClosure delete_file_done_;
++
+   // Testing values -----------------------------------------------------------
+   //
+   // The following fields exist for testing purposes. They are not used in
+--- a/components/visitedlink/browser/visitedlink_writer.cc
++++ b/components/visitedlink/browser/visitedlink_writer.cc
+@@ -277,10 +277,27 @@
+     PostIOTask(FROM_HERE, base::GetDeleteFileCallback(filename));
+   }
+ 
++  if (delete_file_done_) {
++    // Aerie (issue #345): the file goes after every write queued before, and
++    // nothing writes after the destructor.
++    base::FilePath filename;
++    if (GetDatabaseFileName(&filename) && persist_to_disk_) {
++      file_task_runner_->PostTaskAndReply(
++          FROM_HERE, base::GetDeleteFileCallback(filename),
++          std::move(delete_file_done_));
++    } else {
++      std::move(delete_file_done_).Run();
++    }
++  }
++
+   DCHECK(!scoped_file_holder_);  // Must have been moved to the IO thread for
+                                  // releasing the file in the correct sequence.
+ }
+ 
++void VisitedLinkWriter::DeleteFileOnDestruction(base::OnceClosure done) {
++  delete_file_done_ = std::move(done);
++}
++
+ bool VisitedLinkWriter::Init() {
+   TRACE_EVENT0("browser", "VisitedLinkWriter::Init");
+   // Create the temporary table. If the table is rebuilt that temporary table

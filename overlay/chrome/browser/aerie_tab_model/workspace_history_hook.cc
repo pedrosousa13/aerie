@@ -24,7 +24,8 @@ namespace {
 
 history::HistoryService* HistoryFor(content::WebContents* web_contents,
                                     ServiceAccessType access,
-                                    const GURL& page) {
+                                    const GURL& page,
+                                    bool may_create) {
   if (!web_contents) {
     return nullptr;
   }
@@ -57,7 +58,7 @@ history::HistoryService* HistoryFor(content::WebContents* web_contents,
               ::prefs::kSavingBrowserHistoryDisabled)) {
         return nullptr;
       }
-      if (!CanAddURLToHistory(page)) {
+      if (!may_create || !CanAddURLToHistory(page)) {
         return aerie_workspaces::WorkspaceHistoryServiceFactory::
             GetForWorkspaceIfExists(profile, *target.workspace);
       }
@@ -75,14 +76,18 @@ history::HistoryService* GetHistoryForWebContents(
     ServiceAccessType access) {
   return HistoryFor(web_contents, access,
                     web_contents ? web_contents->GetLastCommittedURL()
-                                 : GURL());
+                                 : GURL(),
+                    /*may_create=*/true);
 }
 
 history::HistoryService* GetHistoryForNavigation(
     content::WebContents* web_contents,
     ServiceAccessType access,
     const GURL& url) {
-  return HistoryFor(web_contents, access, url);
+  // A navigation that starts has not visited anything: it never makes the
+  // service (and its directory and databases). The first visit, a commit that
+  // the recorder sees, does.
+  return HistoryFor(web_contents, access, url, /*may_create=*/false);
 }
 
 }  // namespace aerie_tab_model

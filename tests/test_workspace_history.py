@@ -18,6 +18,7 @@ PATCH_NAMES = (
     "0021-take-the-visited-link-salt-from-the-history-of-the-tab-workspace.patch",
     "0022-let-a-history-visit-delegate-serve-one-workspace.patch",
     "0023-send-a-visited-link-table-only-to-its-own-workspace-partition.patch",
+    "0024-delete-the-visited-link-file-after-its-last-write-on-erase.patch",
 )
 
 
@@ -39,6 +40,19 @@ class HistoryPatchesTest(unittest.TestCase):
         self.assertIn("+      aerie_tab_model::GetHistoryForNavigation(", salt)
         # The throttle no longer asks the profile for the history of a Workspace tab.
         self.assertIn("-      HistoryServiceFactory::GetForProfile(profile,", salt)
+
+    def test_the_erase_deletes_the_table_file_after_the_writer_last_write(self):
+        patch = self.patch(PATCH_NAMES[4])
+        self.assertIn("file_task_runner_->PostTaskAndReply(", patch)
+        self.assertIn("base::GetDeleteFileCallback(filename)", patch)
+        service = (COMPONENT / "workspace_history.cc").read_text()
+        self.assertIn("DeleteTableFileOnDestruction(", service)
+        self.assertIn("base::BarrierClosure(2,", service)
+
+    def test_the_navigation_throttle_never_makes_a_service(self):
+        hook = (TAB_MODEL / "workspace_history_hook.cc").read_text()
+        self.assertIn("/*may_create=*/false", hook)
+        self.assertIn("/*may_create=*/true", hook)
 
     def test_the_listener_asks_the_partition_check_for_every_renderer(self):
         patch = self.patch(PATCH_NAMES[3])

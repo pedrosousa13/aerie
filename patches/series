@@ -260,3 +260,4 @@ workspaces/0020-record-a-tab-visit-in-the-history-of-its-workspace.patch
 workspaces/0021-take-the-visited-link-salt-from-the-history-of-the-tab-workspace.patch
 workspaces/0022-let-a-history-visit-delegate-serve-one-workspace.patch
 workspaces/0023-send-a-visited-link-table-only-to-its-own-workspace-partition.patch
+workspaces/0024-delete-the-visited-link-file-after-its-last-write-on-erase.patch

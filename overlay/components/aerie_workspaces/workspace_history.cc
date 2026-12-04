@@ -17,6 +17,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
+#include "base/barrier_closure.h"
 #include "base/supports_user_data.h"
 #include "base/task/thread_pool.h"
 #include "components/aerie_workspaces/workspace_partition.h"
@@ -28,6 +29,7 @@
 #include "components/history/core/browser/history_service.h"
 #include "components/version_info/channel.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/child_process_security_policy.h"
 #include "url/gurl.h"
 
 namespace aerie_workspaces {
@@ -84,9 +86,10 @@ class WorkspaceHistoryClient : public history::HistoryClient {
    public:
     bool IsPinnedURL(const GURL& url) override { return false; }
     std::vector<history::URLAndTitle> GetPinnedURLs() override { return {}; }
+    // The same answer as Chrome's own history backend client.
     bool IsWebSafe(const GURL& url) override {
-      return url.SchemeIsHTTPOrHTTPS() || url.SchemeIs("ftp") ||
-             url.SchemeIsFile();
+      return content::ChildProcessSecurityPolicy::GetInstance()
+          ->IsWebSafeScheme(std::string(url.scheme()));
     }
   };
 };
@@ -136,9 +139,13 @@ class Services : public base::SupportsUserData::Data {
     if (!base::CreateDirectory(directory)) {
       return nullptr;
     }
+    auto delegate =
+        std::make_unique<history::ContentVisitDelegate>(context_, id);
+    // The service owns the delegate; the pointer is only used until the
+    // service is reset, on the erase path.
+    delegates_[id] = delegate.get();
     auto service = std::make_unique<history::HistoryService>(
-        std::make_unique<WorkspaceHistoryClient>(),
-        std::make_unique<history::ContentVisitDelegate>(context_, id),
+        std::make_unique<WorkspaceHistoryClient>(), std::move(delegate),
         /*device_info_tracker=*/nullptr,
         /*local_device_info_provider=*/nullptr);
     service->Init(history::HistoryDatabaseParamsForPath(
@@ -157,15 +164,27 @@ class Services : public base::SupportsUserData::Data {
         AerieWorkspacePartition::DirectoryFor(context_->GetPath(), id);
     auto it = services_.find(id);
     if (it == services_.end()) {
+      delegates_.erase(id);
       RemoveHistoryFilesThenReply(directory, std::move(finished));
       return;
     }
     std::unique_ptr<history::HistoryService> service = std::move(it->second);
     services_.erase(it);
-    // The backend closes its databases on its own sequence: the files go once
-    // it is gone.
-    service->SetOnBackendDestroyTask(base::BindOnce(
-        &RemoveHistoryFilesThenReply, directory, std::move(finished)));
+    // Two things must be over before the erase is: the backend closing its
+    // databases on its own sequence (then the files go), and the visited-link
+    // writer's own file sequence, which may still be writing the table file
+    // and removes that file after its last write.
+    base::RepeatingClosure both =
+        base::BarrierClosure(2, std::move(finished));
+    auto delegate = delegates_.find(id);
+    if (delegate != delegates_.end() && delegate->second) {
+      delegate->second->DeleteTableFileOnDestruction(both);
+    } else {
+      both.Run();
+    }
+    delegates_.erase(id);
+    service->SetOnBackendDestroyTask(
+        base::BindOnce(&RemoveHistoryFilesThenReply, directory, both));
     service->Shutdown();
     service.reset();
   }
@@ -176,6 +195,7 @@ class Services : public base::SupportsUserData::Data {
       service->Shutdown();
     }
     services_.clear();
+    delegates_.clear();
   }
 
  private:
@@ -186,6 +206,8 @@ class Services : public base::SupportsUserData::Data {
 
   const raw_ptr<content::BrowserContext> context_;
   std::map<WorkspaceId, std::unique_ptr<history::HistoryService>> services_;
+  // The visit delegate of each service, which the service owns.
+  std::map<WorkspaceId, raw_ptr<history::ContentVisitDelegate>> delegates_;
   // Workspaces whose files are being removed: no service is made for them
   // until the removal is done.
   std::set<WorkspaceId> erasing_;
