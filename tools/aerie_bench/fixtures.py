@@ -156,6 +156,8 @@ class FixtureServer:
             return b"hsts", 200, text, {"Strict-Transport-Security": "max-age=3600"}
         if path == "/ws/ping":
             return b"pong", 200, text, {}
+        if path == "/ws/preload-target":
+            return b"target", 200, text, {}  # a browser that prefetches asks for this; the probe counts the asks
         return None  # a static file under fixtures/ws/
 
     def _redirects(self) -> dict:

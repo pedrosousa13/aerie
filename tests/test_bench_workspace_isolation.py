@@ -13,6 +13,7 @@ from aerie_bench.session import CheckResult
 from tests.workspace_fakes import ALL_LEAKS, FakeBrowser, FakeSession
 
 REPO = Path(__file__).resolve().parent.parent
+wi.PRELOAD_WAIT_S = 0.0   # the fake browser follows a hint at once
 # Which leak each probe has to notice. A leak the fake cannot show on the sockets probe is covered below.
 LEAK_TO_PROBE = {
     "cookie": "cookies",
@@ -23,6 +24,7 @@ LEAK_TO_PROBE = {
     "httpAuth": "http_auth", "hsts": "hsts", "permissions": "permissions", "history": "history",
     "omnibox": "omnibox", "visited": "history", "process": "renderer_process", "move": "tab_move", "external": "external_link",
     "noopener": "noopener", "dns": "dns", "clientCert": "client_cert", "fingerprint": "fingerprint",
+    "preload": "preload",
 }
 
 
@@ -46,7 +48,7 @@ class CorrectBrowserTest(unittest.TestCase):
     def test_every_probe_passes_on_a_browser_that_isolates_everything(self):
         with tempfile.TemporaryDirectory() as tmp:
             _, _, res = run(FakeBrowser(), profile=tmp)
-        bad = {i: p["detail"] for i, p in res.data["probes"].items() if p["raw"] == "fail" and i != "sockets"}
+        bad = {i: p["detail"] for i, p in res.data["probes"].items() if p["raw"] == "fail" and not p["pending"]}
         self.assertEqual(bad, {})
 
     def test_the_check_is_registered(self):
@@ -64,7 +66,7 @@ class EveryLeakIsCaughtTest(unittest.TestCase):
         for leak, probe in LEAK_TO_PROBE.items():
             with self.subTest(leak=leak), tempfile.TemporaryDirectory() as tmp:
                 _, _, res = run(FakeBrowser(leaks=(leak,)), profile=tmp)
-                failed = {i for i, p in res.data["probes"].items() if p["raw"] == "fail" and i != "sockets"}
+                failed = {i for i, p in res.data["probes"].items() if p["raw"] == "fail" and not p["pending"]}
                 self.assertEqual(failed, {probe} | ALSO_FAILS.get(leak, set()), res.data["probes"][probe]["detail"])
 
     def test_every_leak_the_fake_can_show_is_mapped(self):
@@ -216,22 +218,17 @@ class HistoryTimingTest(unittest.TestCase):
 
 
 class ExpectedToFailTest(unittest.TestCase):
-    def test_the_probes_the_partition_fixes_are_no_longer_expected_to_fail(self):
-        fixed = {"two_logins", "cookies", "dom_storage", "noopener", "renderer_process", "tab_move", "external_link",
-                 "permissions", "history", "omnibox"}
-        self.assertFalse(wi.EXPECTED_TO_FAIL & fixed)
-        # What a partition cannot fix yet: the host cache and the client certificate choice. The permission grants
-        # are split by Workspace since issue #344, history since #345 and the omnibox since #346.
-        self.assertEqual(wi.EXPECTED_TO_FAIL, {"dns", "client_cert"})
+    """Issue #348: M5 is done. No probe may be expected to fail, and the check judges every probe for real."""
 
-    def test_no_driver_fails_the_probes_that_are_no_longer_expected_to_fail(self):
+    def test_no_probe_is_expected_to_fail(self):
+        self.assertEqual(wi.EXPECTED_TO_FAIL, frozenset())
+
+    def test_no_driver_fails_every_probe(self):
         _, _, res = run(FakeBrowser(available="chrome://workspace-test is not served"), enforce=False)
         self.assertEqual(res.status, "fail")
         self.assertFalse(res.ok)
-        self.assertIn("failed and not expected to", res.detail)
-        self.assertEqual(res.data["probes"]["cookies"]["status"], "fail")
-        self.assertEqual(res.data["probes"]["omnibox"]["status"], "fail")
-        self.assertEqual(res.data["probes"]["dns"]["status"], "xfail")
+        for ident in ("cookies", "omnibox", "dns", "client_cert", "preload"):
+            self.assertEqual(res.data["probes"][ident]["status"], "fail", ident)
         self.assertIn("not served", res.data["probes"]["cookies"]["detail"])
 
     def test_no_driver_fails_for_real_when_enforced(self):
@@ -239,18 +236,22 @@ class ExpectedToFailTest(unittest.TestCase):
         self.assertEqual(res.status, "fail")
         self.assertFalse(res.ok)
 
-    def test_a_probe_that_passes_while_marked_is_an_unexpected_pass(self):
-        # Only the probes still expected to fail leak: the run is green, whatever sockets says (judged later).
-        _, _, res = run(FakeBrowser(leaks=("dns", "clientCert")),
-                        enforce=False)
-        self.assertNotIn("xpass", res.detail)
-        for ident in ("dns", "client_cert"):
-            self.assertEqual(res.data["probes"][ident]["status"], "xfail", ident)
-        _, _, res = run(FakeBrowser(leaks=("cookie",)), enforce=False)
-        self.assertEqual(res.status, "fail")
-        self.assertFalse(res.ok)
-        self.assertIn("xpass", res.detail)
-        self.assertEqual(res.data["probes"]["dns"]["status"], "xpass")
+    def test_a_leak_in_a_probe_that_used_to_be_expected_to_fail_fails_the_run(self):
+        for leak, probe in (("dns", "dns"), ("clientCert", "client_cert")):
+            _, _, res = run(FakeBrowser(leaks=(leak,)), enforce=False)
+            self.assertEqual(res.status, "fail", leak)
+            self.assertEqual(res.data["probes"][probe]["status"], "fail", leak)
+
+    def test_the_check_enforces_by_default(self):
+        self.assertTrue(wi.WorkspaceIsolation().enforce)
+
+    def test_the_bench_enforces_by_default_and_the_flag_is_still_accepted(self):
+        import argparse
+        from aerie_bench import cli
+        parser = argparse.ArgumentParser()
+        cli.add_arguments(parser, binary_required=False)
+        self.assertTrue(parser.parse_args([]).workspaces_enforce)
+        self.assertTrue(parser.parse_args(["--workspaces-enforce"]).workspaces_enforce)
 
     def test_a_failure_in_an_unmarked_probe_fails_the_run(self):
         original = wi.EXPECTED_TO_FAIL
@@ -274,6 +275,85 @@ class ExpectedToFailTest(unittest.TestCase):
     def test_result_statuses(self):
         self.assertTrue(CheckResult("x", "xfail").ok)
         self.assertFalse(CheckResult("x", "xpass").ok)
+
+
+class PreloadProbeTest(unittest.TestCase):
+    """Gap G5: preloading and DNS prefetch stay off, and the loading predictor, which uses the default
+    partition, does not exist."""
+
+    def test_a_browser_with_preloading_off_passes_the_run_time_part_and_waits_for_the_netlog(self):
+        _, _, res = run(FakeBrowser())
+        probe = res.data["probes"]["preload"]
+        self.assertTrue(probe["pending"])
+        self.assertEqual(probe["observed"].keys(), {"hint_host", "control_host"})
+
+    def test_preloading_that_is_on_fails_at_once(self):
+        _, _, res = run(FakeBrowser(leaks=("preload",)))
+        probe = res.data["probes"]["preload"]
+        self.assertEqual(probe["raw"], "fail")
+        self.assertFalse(probe["pending"])
+        self.assertIn("preloading is on", probe["detail"])
+
+    def test_a_loading_predictor_alone_fails(self):
+        browser = FakeBrowser()
+        browser.predictor = True
+        _, _, res = run(browser)
+        self.assertIn("loading predictor", res.data["probes"]["preload"]["detail"])
+        self.assertEqual(res.data["probes"]["preload"]["raw"], "fail")
+
+    def test_a_driver_that_does_not_report_the_state_fails_the_control(self):
+        browser = FakeBrowser()
+        browser.preload_state = lambda: {}
+        _, _, res = run(browser)
+        self.assertIn("negative control failed", res.data["probes"]["preload"]["detail"])
+
+    def test_a_prefetch_that_reached_the_server_fails(self):
+        browser = FakeBrowser()
+        browser.prefetches = True
+        _, _, res = run(browser)
+        probe = res.data["probes"]["preload"]
+        self.assertEqual(probe["raw"], "fail")
+        self.assertIn("prefetch", probe["detail"])
+
+    def lookups(self, *hosts):
+        return [{"host": h, "source_type": "HOST_RESOLVER_MANAGER_REQUEST", "event": "x", "time": 1} for h in hosts]
+
+    def test_the_netlog_judges_a_name_nobody_looked_up_as_a_pass(self):
+        res = wi.judge_preload(self.lookups("c.test"), True, {"hint_host": "h.test", "control_host": "c.test"})
+        self.assertTrue(res.ok, res.detail)
+
+    def test_a_dns_prefetch_in_the_netlog_fails(self):
+        res = wi.judge_preload(self.lookups("c.test", "h.test"), True, {"hint_host": "h.test", "control_host": "c.test"})
+        self.assertFalse(res.ok)
+        self.assertIn("h.test", res.detail)
+
+    def test_a_netlog_that_never_saw_the_control_lookup_cannot_say_nothing_was_prefetched(self):
+        res = wi.judge_preload(self.lookups(), True, {"hint_host": "h.test", "control_host": "c.test"})
+        self.assertFalse(res.ok)
+        self.assertIn("negative control failed", res.detail)
+
+    def test_an_incomplete_netlog_fails(self):
+        res = wi.judge_preload(self.lookups("c.test"), False, {"hint_host": "h.test", "control_host": "c.test"})
+        self.assertFalse(res.ok)
+
+    def test_finalize_judges_both_pending_probes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            check, session, res = run(FakeBrowser(), enforce=True, profile=tmp)
+        session.netlog = SocketsTest.A + SocketsTest.B
+        session.netlog_lookups = self.lookups(res.data["probes"]["preload"]["observed"]["control_host"])
+        done = check.finalize(session, res)
+        self.assertEqual(done.data["probes"]["preload"]["raw"], "pass", done.data["probes"]["preload"]["detail"])
+        self.assertEqual(done.data["probes"]["sockets"]["raw"], "pass")
+        self.assertEqual(done.status, "pass", done.detail)
+
+    def test_finalize_fails_when_the_netlog_shows_the_prefetched_name(self):
+        check, session, res = run(FakeBrowser(), enforce=True)
+        obs = res.data["probes"]["preload"]["observed"]
+        session.netlog = SocketsTest.A + SocketsTest.B
+        session.netlog_lookups = self.lookups(obs["control_host"], obs["hint_host"])
+        done = check.finalize(session, res)
+        self.assertEqual(done.data["probes"]["preload"]["raw"], "fail")
+        self.assertEqual(done.status, "fail")
 
 
 def record(url, sockets):
@@ -362,10 +442,26 @@ class AdrCoverageTest(unittest.TestCase):
         self.assertIn("7", self.split_rows())
         self.assertIn("10", self.split_rows())
 
+    def test_no_probe_is_expected_to_fail_and_none_is_waived(self):
+        self.assertEqual(wi.EXPECTED_TO_FAIL, frozenset())
+        self.assertEqual(wi.WAIVED_ROWS, {})
+        self.assertEqual(set(wi.EXPECTED_TO_FAIL) - set(wi.PROBE_IDS), set())
+
+    def test_every_split_row_is_covered_by_a_probe_not_by_a_waiver(self):
+        probed = {row for p in wi.PROBES for row in p.adr_rows}
+        self.assertEqual([r for r in self.split_rows() if r not in probed], [])
+
+    def test_the_preload_probe_covers_the_preconnect_row(self):
+        probe = {p.id: p for p in wi.PROBES}["preload"]
+        self.assertEqual(probe.adr_rows, ("18",))
+        text = (REPO / "docs" / "adr" / "0006-workspace-isolation.md").read_text()
+        self.assertRegex(text, r"\n\| 18 \| Preconnect, prefetch, DNS prefetch")
+
     def test_the_issue_checks_are_all_present(self):
         ids = set(wi.PROBE_IDS)
         for needed in ("cookies", "dom_storage", "cache_storage", "service_workers", "http_cache", "hsts",
-                       "http_auth", "permissions", "sockets", "tab_move", "external_link", "history", "fingerprint"):
+                       "http_auth", "permissions", "sockets", "tab_move", "external_link", "history", "fingerprint",
+                       "dns", "client_cert", "preload"):
             self.assertIn(needed, ids)
 
     def test_the_docs_name_every_probe_and_every_waiver(self):

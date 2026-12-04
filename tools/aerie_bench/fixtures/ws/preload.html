@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Workspace preload page</title>
+<p>Hints that a browser which preloads would follow: a DNS prefetch and a preconnect to a name, and a prefetch of
+a resource. The query string says which: <code>id</code> (the resource), <code>hint</code> (the name) and
+<code>control</code> (a name the page really asks for, so the NetLog is seen to log a lookup).</p>
+<script>
+  const q = new URLSearchParams(location.search);
+  const add = (rel, href) => {
+    const link = document.createElement('link');
+    link.rel = rel;
+    link.href = href;
+    document.head.appendChild(link);
+  };
+  const hint = q.get('hint'), id = q.get('id'), control = q.get('control');
+  if (hint) {
+    add('dns-prefetch', '//' + hint);
+    add('preconnect', 'http://' + hint + '/');
+  }
+  if (id) add('prefetch', '/ws/preload-target?id=' + encodeURIComponent(id));
+  if (control) fetch('http://' + control + '/', {mode: 'no-cors'}).catch(() => {});
+</script>

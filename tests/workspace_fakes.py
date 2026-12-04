@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 ALL_LEAKS = ("cookie", "localStorage", "sessionStorage", "indexedDB", "opfs", "cacheStorage", "broadcastChannel",
              "webLocks", "sharedWorker", "blobUrl", "serviceWorker", "httpCache", "httpAuth", "hsts",
              "permissions", "history", "omnibox", "visited", "process", "move", "external", "noopener", "dns", "clientCert",
-             "fingerprint")
+             "fingerprint", "preload")
 
 
 class FakeFixtures:
@@ -28,7 +28,16 @@ class FakeSession:
         self.fixtures = FakeFixtures(browser)
         self.profile_path = profile_path
         self.netlog, self.netlog_complete = [], True
+        self._browser = browser
         self.timeout = 1.0
+
+    @property
+    def netlog_lookups(self):
+        return self._browser.lookups
+
+    @netlog_lookups.setter
+    def netlog_lookups(self, value):
+        self._browser.lookups = value
 
 
 class FakeTab:
@@ -191,6 +200,7 @@ class FakeBrowser:
         self.shared_session = {}
         self.lock_owner = {}
         self.dns, self.certs = set(), {}
+        self.lookups, self.predictor, self.prefetches = [], False, False
         self.active = ""
         self.code_cache_hook = lambda ws: None
 
@@ -216,6 +226,15 @@ class FakeBrowser:
             self.hist.append((part("history"), url))
             self.omni.append((tab.workspace, url))
             self.visited.add((part("visited"), url))
+        if parts.path == "/ws/preload.html":
+            q = parse_qs(parts.query)
+            self.lookups.append({"host": q["control"][0], "source_type": "HOST_RESOLVER_MANAGER_REQUEST",
+                                 "event": "x", "time": 1})
+            if "preload" in self.leaks or self.prefetches:
+                self.requests.append({"path": "/ws/preload-target?id=" + q["id"][0]})
+            if "preload" in self.leaks:
+                self.lookups.append({"host": q["hint"][0], "source_type": "HOST_RESOLVER_MANAGER_REQUEST",
+                                     "event": "x", "time": 1})
         if host.startswith("hsts-") and parts.scheme == "http":
             if (part("hsts"), host) in self.hsts:
                 return {"error": "net::ERR_SSL_PROTOCOL_ERROR"}
@@ -268,3 +287,7 @@ class FakeBrowser:
 
     def client_cert_choice(self, ws, host):
         return self.certs.get(("" if "clientCert" in self.leaks else ws, host))
+
+    def preload_state(self):
+        on = "preload" in self.leaks
+        return {"preloading": on, "loading_predictor": on or self.predictor}

@@ -97,8 +97,18 @@ class SiteRoutesTest(unittest.TestCase):
 
     def test_static_pages_exist(self):
         for path in ("/ws/probe.html", "/ws/probe.js", "/ws/sw.js", "/ws/shared.js", "/ws/link.html",
-                     "/ws/page.html", "/ws/code.js"):
+                     "/ws/page.html", "/ws/code.js", "/ws/preload.html"):
             self.assertEqual(get(self.server, path)[0], 200, path)
+
+    def test_the_preload_target_answers_and_is_logged(self):
+        status, _, body, _ = get(self.server, "/ws/preload-target?id=p1")
+        self.assertEqual((status, body), (200, b"target"))
+        self.assertEqual(self.server.snapshot()[-1]["path"], "/ws/preload-target?id=p1")
+
+    def test_the_preload_page_names_the_hints_a_browser_that_preloads_would_follow(self):
+        text = get(self.server, "/ws/preload.html")[2].decode()
+        for needle in ("dns-prefetch", "preconnect", "prefetch", "preload-target", "control"):
+            self.assertIn(needle, text)
 
 
 @unittest.skipUnless(shutil.which("openssl"), "needs the openssl command")

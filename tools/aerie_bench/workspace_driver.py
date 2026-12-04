@@ -16,10 +16,14 @@ needs this contract:
     workspaceTest.resolve(workspaceId, host)           resolve a name through that Workspace's resolver
     workspaceTest.dnsCache(workspaceId)                [host, ...] in that Workspace's host cache
     workspaceTest.setClientCertChoice(workspaceId, host, cert)
-    workspaceTest.clientCertChoice(workspaceId, host)  the remembered choice, or null
+    workspaceTest.clientCertChoice(workspaceId, host)  a string when that Workspace's session remembers a choice, else null
+    workspaceTest.preloadState()                       {preloading, loading_predictor} (issue #348)
 
-``dnsCache``, ``setClientCertChoice`` and ``clientCertChoice`` reject with "not available yet": the page has no way
-to read those from a partition (issue #345). ``omnibox`` runs a real autocomplete query (history, shortcuts and most
+``resolve``, ``dnsCache``, ``setClientCertChoice`` and ``clientCertChoice`` go through test-only calls of the
+Workspace's own network context (issue #348, patch workspaces/0036): ``resolve`` resolves the name and also puts it in
+the host cache, because the Bench's resolver refuses every name but loopback and so never caches an answer; the
+choice is an entry of the session's client certificate cache. ``preloadState`` says whether the profile's network
+prediction (preloading, DNS prefetch) is on and whether the profile has a loading predictor. ``omnibox`` runs a real autocomplete query (history, shortcuts and most
 visited providers) as the omnibox of a window does while the Workspace's newest tab is visible (issue #346); a
 Workspace with no tab has none and answers with an empty list. While the page is absent, ``available()`` says so and
 every probe fails.
@@ -271,6 +275,9 @@ class ChromeDriver:
     def set_client_cert_choice(self, workspace: str, host: str, cert: str) -> None:
         self._ws(f"workspaceTest.setClientCertChoice({json.dumps(workspace)}, {json.dumps(host)}, "
                  f"{json.dumps(cert)})")
+
+    def preload_state(self) -> dict:
+        return self._ws("workspaceTest.preloadState()") or {}
 
     def client_cert_choice(self, workspace: str, host: str) -> str | None:
         return self._ws(f"workspaceTest.clientCertChoice({json.dumps(workspace)}, {json.dumps(host)})")

@@ -130,6 +130,13 @@ class ChromeDriverTest(unittest.TestCase):
             'workspaceTest.history("ws1")',
             'workspaceTest.omnibox("ws2", "a\'b")'])
 
+    def test_the_preload_state_is_asked_of_the_page_and_defaults_to_nothing_known(self):
+        driver, session = self.driver()
+        self.assertEqual(driver.preload_state(), {})
+        driver, session = self.driver(**{"preloadState": {"preloading": False, "loading_predictor": False}})
+        self.assertEqual(driver.preload_state(), {"preloading": False, "loading_predictor": False})
+        self.assertEqual(session.js, ["workspaceTest.preloadState()"])
+
     def test_history_and_omnibox_default_to_empty(self):
         driver, _ = self.driver()
         self.assertEqual((driver.history("ws1"), driver.omnibox("ws1", "x")), ([], []))
