@@ -152,14 +152,40 @@ history::HistoryService* HistoryFor(content::WebContents* web_contents,
   return nullptr;
 }
 
+// The consumers of `workspace`, none when it has no history yet. The one place
+// that asks for them without making them.
+ChromeWorkspaceHistoryConsumers* ConsumersOf(
+    Profile* profile,
+    const aerie_workspaces::WorkspaceId& workspace) {
+  return static_cast<ChromeWorkspaceHistoryConsumers*>(
+      aerie_workspaces::WorkspaceHistoryServiceFactory::
+          GetConsumersIfHistoryExists(profile, workspace));
+}
+
 // The consumers of the Workspace of `resolved`, none when it has no history.
 ChromeWorkspaceHistoryConsumers* ConsumersOf(const Resolved& resolved) {
   if (resolved.kind != Resolved::Kind::kWorkspace) {
     return nullptr;
   }
-  return static_cast<ChromeWorkspaceHistoryConsumers*>(
-      aerie_workspaces::WorkspaceHistoryServiceFactory::
-          GetConsumersIfHistoryExists(resolved.profile, *resolved.workspace));
+  return ConsumersOf(resolved.profile, *resolved.workspace);
+}
+
+// The home Workspace of `profile`, when there is one to read: not for an
+// off-the-record profile (its keyed services would answer with the profile's
+// own history), and not without a Tab Model that knows the Workspace.
+std::optional<aerie_workspaces::WorkspaceId> HomeWorkspaceOf(Profile* profile) {
+  if (!profile || profile->IsOffTheRecord()) {
+    return std::nullopt;
+  }
+  TabModelService* tab_model = TabModelServiceFactory::GetForProfile(profile);
+  if (!tab_model) {
+    return std::nullopt;
+  }
+  const std::string home = tab_model->home_workspace_id();
+  if (!tab_model->WorkspaceExists(home)) {
+    return std::nullopt;
+  }
+  return aerie_workspaces::WorkspaceId::FromString(home);
 }
 
 // A favicon service that names its target on every call (see the header).
@@ -430,28 +456,6 @@ std::unique_ptr<history::WebContentsTopSitesObserver> MakeTopSitesObserver(
   return std::make_unique<WorkspaceTopSitesObserver>(web_contents);
 }
 
-namespace {
-
-// The home Workspace of `profile`, when there is one to read: not for an
-// off-the-record profile (its keyed services would answer with the profile's
-// own history), and not without a Tab Model that knows the Workspace.
-std::optional<aerie_workspaces::WorkspaceId> HomeWorkspaceOf(Profile* profile) {
-  if (!profile || profile->IsOffTheRecord()) {
-    return std::nullopt;
-  }
-  TabModelService* tab_model = TabModelServiceFactory::GetForProfile(profile);
-  if (!tab_model) {
-    return std::nullopt;
-  }
-  const std::string home = tab_model->home_workspace_id();
-  if (!tab_model->WorkspaceExists(home)) {
-    return std::nullopt;
-  }
-  return aerie_workspaces::WorkspaceId::FromString(home);
-}
-
-}  // namespace
-
 history::HistoryService* GetHistoryForCallWithoutTab(
     Profile* profile,
     ServiceAccessType access) {
@@ -476,10 +480,7 @@ history::TopSites* GetTopSitesForCallWithoutTab(Profile* profile) {
   if (!home) {
     return nullptr;
   }
-  ChromeWorkspaceHistoryConsumers* consumers =
-      static_cast<ChromeWorkspaceHistoryConsumers*>(
-          aerie_workspaces::WorkspaceHistoryServiceFactory::
-              GetConsumersIfHistoryExists(profile, *home));
+  ChromeWorkspaceHistoryConsumers* consumers = ConsumersOf(profile, *home);
   return consumers ? consumers->top_sites() : nullptr;
 }
 

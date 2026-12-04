@@ -346,6 +346,9 @@ class AerieWorkspaceHistoryConsumersBrowserTest
         function, "[]", profile()));
   }
 
+  void AddProfileOnlyPage();
+  content::WebContents* VisitHomeAndXAndProfile();
+
   // The same two calls as made by a page with no tab (a background page, a
   // service worker, a popup): no frame, so no tab to name a Workspace.
   std::vector<std::string> ExtensionSearchWithoutTab() {
@@ -711,50 +714,63 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
 
 // ---- A call with no tab reads the home Workspace's history (issue #346).
 
-IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
-                       ChromeHistoryWithoutATabReadsTheHomeWorkspace) {
-  content::WebContents* home = OpenIn(HomeId(), kPageHome);
-  content::WebContents* x = OpenIn("ws-x", kPageX);
-  ASSERT_TRUE(home && x);
-  ASSERT_TRUE(WaitForVisit(HomeId(), kPageHome));
-  ASSERT_TRUE(WaitForVisit("ws-x", kPageX));
-  // The profile's own history holds a page from before Workspaces.
+const char kProfileOnlyPage[] = "/title3.html?aerie=profileonly";
+
+// A page only in the profile's own history, as from before Workspaces.
+void AerieWorkspaceHistoryConsumersBrowserTest::AddProfileOnlyPage() {
   history::HistoryService* profile_history =
       HistoryServiceFactory::GetForProfile(
           profile(), ServiceAccessType::EXPLICIT_ACCESS);
   ASSERT_TRUE(profile_history);
-  profile_history->AddPage(
-      embedded_test_server()->GetURL("/title3.html?aerie=profileonly"),
-      base::Time::Now(), history::SOURCE_BROWSED);
+  profile_history->AddPage(embedded_test_server()->GetURL(kProfileOnlyPage),
+                           base::Time::Now(), history::SOURCE_BROWSED);
+}
 
+// A page visited in the home Workspace and one in Workspace X, and the profile
+// only page. Returns the tab of the home Workspace.
+content::WebContents*
+AerieWorkspaceHistoryConsumersBrowserTest::VisitHomeAndXAndProfile() {
+  content::WebContents* home = OpenIn(HomeId(), kPageHome);
+  content::WebContents* x = OpenIn("ws-x", kPageX);
+  if (!home || !x || !WaitForVisit(HomeId(), kPageHome) ||
+      !WaitForVisit("ws-x", kPageX)) {
+    return nullptr;
+  }
+  AddProfileOnlyPage();
+  return home;
+}
+
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
+                       ChromeHistoryWithoutATabReadsTheHomeWorkspace) {
+  ASSERT_TRUE(VisitHomeAndXAndProfile());
   const std::vector<std::string> urls = ExtensionSearchWithoutTab();
   EXPECT_TRUE(Offers(urls, kPageHome));
   EXPECT_FALSE(Offers(urls, kPageX));
-  EXPECT_FALSE(Offers(urls, "/title3.html?aerie=profileonly"));
+  EXPECT_FALSE(Offers(urls, kProfileOnlyPage));
 }
 
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
                        ChromeTopSitesWithoutATabReadsTheHomeWorkspace) {
-  content::WebContents* home = OpenIn(HomeId(), kPageHome);
-  content::WebContents* x = OpenIn("ws-x", kPageX);
-  ASSERT_TRUE(home && x);
-  ASSERT_TRUE(WaitForVisit(HomeId(), kPageHome));
-  ASSERT_TRUE(WaitForVisit("ws-x", kPageX));
-  history::HistoryService* profile_history =
-      HistoryServiceFactory::GetForProfile(
-          profile(), ServiceAccessType::EXPLICIT_ACCESS);
-  ASSERT_TRUE(profile_history);
-  profile_history->AddPage(
-      embedded_test_server()->GetURL("/title3.html?aerie=profileonly"),
-      base::Time::Now(), history::SOURCE_BROWSED);
-
+  content::WebContents* home = VisitHomeAndXAndProfile();
+  ASSERT_TRUE(home);
   EXPECT_TRUE(base::test::RunUntil([&] {
     GetTopSitesForWebContents(home)->SyncWithHistory();
     return Offers(ExtensionTopSitesWithoutTab(), kPageHome);
   }));
   const std::vector<std::string> urls = ExtensionTopSitesWithoutTab();
   EXPECT_FALSE(Offers(urls, kPageX));
-  EXPECT_FALSE(Offers(urls, "/title3.html?aerie=profileonly"));
+  EXPECT_FALSE(Offers(urls, kProfileOnlyPage));
+}
+
+// The home Workspace has no history yet, and the profile's has a page: a call
+// with no tab gets nothing, never the profile's page.
+IN_PROC_BROWSER_TEST_F(AerieWorkspaceHistoryConsumersBrowserTest,
+                       AHomeWorkspaceWithNoHistoryAnswersAnEmptyListToACallWithNoTab) {
+  ASSERT_FALSE(ServiceIfExists(HomeId()));
+  AddProfileOnlyPage();
+  EXPECT_TRUE(ExtensionSearchWithoutTab().empty());
+  EXPECT_TRUE(ExtensionTopSitesWithoutTab().empty());
+  EXPECT_FALSE(ServiceIfExists(HomeId()));
 }
 
 // ---- Events: chrome.history.onVisited.

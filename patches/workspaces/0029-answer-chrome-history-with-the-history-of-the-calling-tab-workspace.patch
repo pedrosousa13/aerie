@@ -66,8 +66,8 @@ changed.
 +    return aerie_tab_model::GetExistingHistoryForWebContents(
 +        tab, ServiceAccessType::EXPLICIT_ACCESS);
 +  }
-+  // No tab: the history that the maintainer's decision names (the profile's
-+  // until then).
++  // No tab: the home Workspace's history (the maintainer's decision), never
++  // the profile's; null when it has none yet.
 +  return aerie_tab_model::GetHistoryForCallWithoutTab(
 +      GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
 +}
@@ -109,7 +109,7 @@ changed.
 -      GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
 +  history::HistoryService* hs = GetHistoryService();
 +  if (!hs) {
-+    return RespondNow(Error("This Workspace has no history yet."));
++    return RespondNow(Error("No Workspace history is available for this call."));
 +  }
    hs->AddPage(url, base::Time::Now(), history::SOURCE_EXTENSION);
  
