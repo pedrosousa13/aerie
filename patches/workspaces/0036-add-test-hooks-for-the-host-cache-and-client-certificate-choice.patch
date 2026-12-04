@@ -1,12 +1,12 @@
 Aerie-Purpose: Test hooks on NetworkContext that let the Workspace Bench seed and read the host cache of one network context and remember and look up a client certificate choice in its session, so it can prove two Workspaces do not share either.
-Aerie-Upstream-Area: services/network (public/mojom/network_context.mojom, network_context.h, network_context.cc)
+Aerie-Upstream-Area: services/network (public/mojom/network_context.mojom, network_context.h, network_context.cc, test/test_network_context.h)
 Aerie-Kind: hook
 
 Issue #348 (ADR 0006 rows 7 and 10). Every Workspace has its own NetworkContext, with its own HostCache and its own
 HttpNetworkSession (so its own client certificate cache). Nothing in the public mojom reads either, so the isolation
 probes for `dns` and `client_cert` could not run. Four calls are added to the end of the client certificate calls of
 NetworkContext: seed the host cache with a name, list its names, remember "continue without a certificate" for a
-server, and ask whether a choice is remembered. They only touch the cache of the context they are called on. The
+server, and ask whether a choice is remembered. The test double of the interface (TestNetworkContext) gets the four empty overrides, or every test that derives from it stops compiling. They only touch the cache of the context they are called on. The
 mojom interface is held by the browser process alone and is never given to a renderer. The only caller is the test
 page chrome://workspace-test, which exists only when the GN arg aerie_test_workspaces is true.
 
@@ -130,3 +130,23 @@ already clear and fill these caches (ClearHostCache, FlushClientCertCache).
    // Clients should restrict network access for IDs using
    // `StoragePartitionImpl::RestrictNetworkForIdsInNetworkContext` instead of
    // this function. This is because `RestrictNetworkForIdsInNetworkContext`
+--- a/services/network/test/test_network_context.h
++++ b/services/network/test/test_network_context.h
+@@ -414,6 +414,17 @@
+   void FlushMatchingCachedClientCert(
+       const scoped_refptr<net::X509Certificate>& certificate) override {}
+   void FlushClientCertCache() override {}
++  void AerieSeedHostCacheForTesting(
++      const std::string& host,
++      AerieSeedHostCacheForTestingCallback callback) override {}
++  void AerieGetHostCacheHostsForTesting(
++      AerieGetHostCacheHostsForTestingCallback callback) override {}
++  void AerieRememberClientCertChoiceForTesting(
++      const net::HostPortPair& server,
++      AerieRememberClientCertChoiceForTestingCallback callback) override {}
++  void AerieHasClientCertChoiceForTesting(
++      const net::HostPortPair& server,
++      AerieHasClientCertChoiceForTestingCallback callback) override {}
+   void RestrictNetworkForIds(
+       std::vector<mojom::IdAndAllowlistedPatternsPtr> ids_to_patternss,
+       RestrictNetworkForIdsCallback callback) override {}
