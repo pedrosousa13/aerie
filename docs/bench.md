@@ -978,7 +978,7 @@ stays expected to fail until the consumers issue.
 
 The `sockets` probe reads the NetLog's source dependencies (URL request, stream job, socket). The parser is tested
 on synthetic logs and was checked by hand against one real NetLog from a Bench run (that log is not kept in the repo); it has not seen a log with two
-Workspaces. 
+Workspaces.
 
 ### Writing a check
 
