@@ -1,0 +1,83 @@
+Aerie-Purpose: Let a history visit delegate serve one Workspace's history, so its visited-link table is made for that Workspace.
+Aerie-Upstream-Area: components/history/content/browser (content_visit_delegate.cc, content_visit_delegate.h, BUILD.gn, DEPS)
+Aerie-Kind: hook
+
+Issue #345 (ADR 0006, gap G8). A ContentVisitDelegate builds the visited-link writer of one HistoryService. It takes
+an optional Workspace id and passes it to the writer, whose listener then sends the table only to that Workspace's
+renderers (patch 0023). Without an id nothing changes: it serves the profile's history. The Workspace history
+service (overlay, components/aerie_workspaces/workspace_history.cc) is the only caller that passes one.
+
+--- a/components/history/content/browser/content_visit_delegate.h
++++ b/components/history/content/browser/content_visit_delegate.h
+@@ -6,10 +6,12 @@
+ #define COMPONENTS_HISTORY_CONTENT_BROWSER_CONTENT_VISIT_DELEGATE_H_
+ 
+ #include <memory>
++#include <optional>
+ #include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/task/cancelable_task_tracker.h"
++#include "components/aerie_workspaces/workspace_id.h"
+ #include "components/history/core/browser/visit_delegate.h"
+ #include "components/visitedlink/browser/partitioned_visitedlink_writer.h"
+ #include "components/visitedlink/browser/visitedlink_delegate.h"
+@@ -36,7 +38,13 @@
+ class ContentVisitDelegate : public VisitDelegate,
+                              public visitedlink::VisitedLinkDelegate {
+  public:
+-  explicit ContentVisitDelegate(content::BrowserContext* browser_context);
++  // `workspace` (Aerie, issue #345): the Workspace whose history this delegate
++  // serves. Its visited-link table goes to the renderers of that Workspace's
++  // partition only. Without it, the delegate serves the profile's history and
++  // its table goes to no renderer of a Workspace partition.
++  explicit ContentVisitDelegate(
++      content::BrowserContext* browser_context,
++      std::optional<aerie_workspaces::WorkspaceId> workspace = std::nullopt);
+ 
+   ContentVisitDelegate(const ContentVisitDelegate&) = delete;
+   ContentVisitDelegate& operator=(const ContentVisitDelegate&) = delete;
+--- a/components/history/content/browser/content_visit_delegate.cc
++++ b/components/history/content/browser/content_visit_delegate.cc
+@@ -127,7 +127,8 @@
+ }  // namespace
+ 
+ ContentVisitDelegate::ContentVisitDelegate(
+-    content::BrowserContext* browser_context)
++    content::BrowserContext* browser_context,
++    std::optional<aerie_workspaces::WorkspaceId> workspace)
+     : history_service_(nullptr) {
+   // To keep the partitioned visited links experiments performant, we will only
+   // construct and initialize one writer (partitioned or unpartitioned) at a
+@@ -137,10 +138,11 @@
+           blink::features::kPartitionVisitedLinkDatabaseWithSelfLinks)) {
+     partitioned_writer_ =
+         std::make_unique<visitedlink::PartitionedVisitedLinkWriter>(
+-            browser_context, this);
++            browser_context, this, /*use_constant_salt=*/false,
++            std::move(workspace));
+   } else {
+     visitedlink_writer_ = std::make_unique<visitedlink::VisitedLinkWriter>(
+-        browser_context, this, true);
++        browser_context, this, true, std::move(workspace));
+   }
+ }
+ 
+--- a/components/history/content/browser/BUILD.gn
++++ b/components/history/content/browser/BUILD.gn
+@@ -20,6 +20,7 @@
+ 
+   deps = [
+     "//base",
++    "//components/aerie_workspaces:history_target",
+     "//components/download/public/common:public",
+     "//components/history/core/browser",
+     "//components/version_info",
+--- a/components/history/content/browser/DEPS
++++ b/components/history/content/browser/DEPS
+@@ -1,4 +1,5 @@
+ include_rules = [
++  "+components/aerie_workspaces",
+   "+components/download/public/common",
+   "+components/visitedlink/browser",
+   "+components/visitedlink/core",

@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ALL_LEAKS = ("cookie", "localStorage", "sessionStorage", "indexedDB", "opfs", "cacheStorage", "broadcastChannel",
              "webLocks", "sharedWorker", "blobUrl", "serviceWorker", "httpCache", "httpAuth", "hsts",
-             "permissions", "history", "visited", "process", "move", "external", "noopener", "dns", "clientCert",
+             "permissions", "history", "omnibox", "visited", "process", "move", "external", "noopener", "dns", "clientCert",
              "fingerprint")
 
 
@@ -60,6 +60,13 @@ class FakeTab:
     def w_whoami(self):
         return {"cookie": self.w_get("cookie"), "localStorage": self.w_get("localStorage"),
                 "sessionStorage": self.session_storage.get("sessionStorage", "")}
+
+    def w_visit(self, url):
+        # A navigation the page makes itself: the visit the visited-link table keys by the page it came from.
+        self.b.navigated(self, url)
+        self.url = url
+        self.b.page_visits.append(url)
+        return True
 
     def w_hasOpener(self):
         return False
@@ -151,7 +158,8 @@ class FakeTab:
         pass
 
     def link_colour(self):
-        target = parse_qs(urlsplit(self.url).query).get("target", [""])[0]
+        # link.html shows a link to its "target"; page.html shows a link to itself.
+        target = parse_qs(urlsplit(self.url).query).get("target", [self.url])[0]
         part = self.part("visited")
         return (255, 0, 0) if any(target == u and p == part for p, u in self.b.visited) else (0, 0, 255)
 
@@ -169,14 +177,17 @@ class FakeTab:
 class FakeBrowser:
     """Implements the Driver contract of workspace_isolation."""
 
-    def __init__(self, leaks=(), available=None, pids=True):
+    def __init__(self, leaks=(), available=None, pids=True, history_lag=0):
         unknown = set(leaks) - set(ALL_LEAKS)
         assert not unknown, unknown
         self.leaks, self._available, self.with_pids = set(leaks), available, pids
+        self.history_lag = history_lag
         self.tabs, self.requests = [], []
         self.store, self.locks, self.counters, self.blobs = {}, set(), {}, {}
         self.workers, self.http_cache, self.auth, self.hsts = set(), set(), set(), set()
         self.permissions, self.hist, self.visited = {}, [], set()
+        self.omni = []
+        self.page_visits = []
         self.shared_session = {}
         self.lock_owner = {}
         self.dns, self.certs = set(), {}
@@ -203,6 +214,7 @@ class FakeBrowser:
             self.auth.add((part("httpAuth"), parts.path.split("/")[3]))
         if parts.path == "/ws/page.html":
             self.hist.append((part("history"), url))
+            self.omni.append((tab.workspace, url))
             self.visited.add((part("visited"), url))
         if host.startswith("hsts-") and parts.scheme == "http":
             if (part("hsts"), host) in self.hsts:
@@ -235,10 +247,15 @@ class FakeBrowser:
         self.permissions["" if "permissions" in self.leaks else ws] = "granted" if value == "allow" else value
 
     def history(self, ws):
+        # A visit is written a moment after the tab opens: the first reads see nothing.
+        if self.history_lag > 0:
+            self.history_lag -= 1
+            return []
         return [u for p, u in self.hist if p == ("" if "history" in self.leaks else ws) or "history" in self.leaks]
 
     def omnibox(self, ws, text):
-        return [u for u in self.history(ws) if text in u]
+        # The omnibox reads its own index: only an "omnibox" leak shows another Workspace's pages (issue #345 left it).
+        return [u for p, u in self.omni if text in u and (p == ws or "omnibox" in self.leaks)]
 
     def resolve(self, ws, host):
         self.dns.add(("" if "dns" in self.leaks else ws, host))

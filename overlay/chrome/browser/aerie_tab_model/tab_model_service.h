@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/time/time.h"
 #include "chrome/browser/aerie_tab_model/buildflags.h"
@@ -180,6 +181,9 @@ class TabModelService : public KeyedService {
   std::unique_ptr<PinnedTabsController> pinned_tabs_;
   std::unique_ptr<AutoFileController> auto_file_;
   aerie_workspaces::WorkspaceEraserRegistry eraser_registry_;
+  // The erase of a Workspace's history files (issue #345). Declared after the
+  // registry, so it is unregistered first.
+  base::ScopedClosureRunner history_eraser_registration_;
   std::unique_ptr<WorkspaceEraseHost> erase_host_;
   std::unique_ptr<aerie_workspaces::WorkspaceEraser> eraser_;
   // Ends the restore pass (issue #223). Declared after the adapter, so it is

@@ -1,0 +1,44 @@
+Aerie-Purpose: Record each page visit of a tab in the history of the tab's Workspace instead of the profile's.
+Aerie-Upstream-Area: chrome/browser/history (history_tab_helper.cc, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #345 (ADR 0006, gap G8, decision D1). HistoryTabHelper::GetHistoryService is the one place that every page
+visit, title change and end time of a tab goes through. It asked the profile's HistoryServiceFactory; it now asks
+aerie_tab_model::GetHistoryForWebContents (overlay, chrome/browser/aerie_tab_model/workspace_history_hook.h), which
+returns the service of the tab's Workspace (made on the first visit), the profile's service for a tab with no
+Workspace or one whose Workspace cannot be told, and nothing for an in-memory Workspace. The header has no
+dependencies of its own, so the new dep of :impl cannot make a cycle; the definition is in workspace_history_hook.cc.
+
+--- a/chrome/browser/history/history_tab_helper.cc
++++ b/chrome/browser/history/history_tab_helper.cc
+@@ -11,6 +11,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/actor/actor_keyed_service.h"
+ #include "chrome/browser/actor/actor_task.h"
++#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
+ #include "chrome/browser/complex_tasks/task_tab_helper.h"
+ #include "chrome/browser/history/history_service_factory.h"
+ #include "chrome/browser/preloading/prefetch/no_state_prefetch/no_state_prefetch_manager_factory.h"
+@@ -654,8 +655,10 @@
+     return nullptr;
+   }
+ 
+-  return HistoryServiceFactory::GetForProfile(
+-      profile, ServiceAccessType::IMPLICIT_ACCESS);
++  // Aerie (issue #345, ADR 0006 gap G8): the history of the tab's Workspace,
++  // or the profile's for a tab with no Workspace.
++  return aerie_tab_model::GetHistoryForWebContents(
++      web_contents(), ServiceAccessType::IMPLICIT_ACCESS);
+ }
+ 
+ void HistoryTabHelper::WebContentsDestroyed() {
+--- a/chrome/browser/history/BUILD.gn
++++ b/chrome/browser/history/BUILD.gn
+@@ -43,6 +43,7 @@
+   public_deps = [ ":history" ]
+   deps = [
+     "//base",
++    "//chrome/browser/aerie_tab_model:workspace_history_hook",
+     "//chrome/browser:after_startup_task_utils",
+     "//chrome/browser/actor",
+     "//chrome/browser/bookmarks",

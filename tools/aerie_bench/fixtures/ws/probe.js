@@ -73,6 +73,9 @@
       sessionStorage: await surfaces.sessionStorage.get(),
     }),
     hasOpener: async () => window.opener !== null,
+    // A navigation the page makes itself, as a click on a link does. The visited-link table keys a visit by the
+    // page it came from, so a visit typed into the address bar is not :visited for another page.
+    visit: async (url) => { setTimeout(() => { location.href = url; }, 0); return true; },
 
     bcListen: async (name) => {
       channels[name] = {got: [], ch: new BroadcastChannel(name)};

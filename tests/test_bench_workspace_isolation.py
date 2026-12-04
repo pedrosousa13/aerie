@@ -21,7 +21,7 @@ LEAK_TO_PROBE = {
     "sharedWorker": "dom_storage", "blobUrl": "dom_storage",
     "cacheStorage": "cache_storage", "serviceWorker": "service_workers", "httpCache": "http_cache",
     "httpAuth": "http_auth", "hsts": "hsts", "permissions": "permissions", "history": "history",
-    "visited": "history", "process": "renderer_process", "move": "tab_move", "external": "external_link",
+    "omnibox": "omnibox", "visited": "history", "process": "renderer_process", "move": "tab_move", "external": "external_link",
     "noopener": "noopener", "dns": "dns", "clientCert": "client_cert", "fingerprint": "fingerprint",
 }
 
@@ -168,14 +168,61 @@ class NegativeControlTest(unittest.TestCase):
         self.assertIn("negative control failed", res.data["probes"]["http_cache"]["detail"])
 
 
+class WorldOpenTest(unittest.TestCase):
+    def world(self):
+        opened = []
+
+        class Recorder:
+            def open(self, url, workspace):
+                opened.append(url)
+                return object()
+
+        site = wi.Site(origin="http://localhost:4000", host="localhost", port=4000)
+        return wi.World(Recorder(), site, lambda fragment: 0, None), opened
+
+    def test_a_path_whose_query_holds_a_url_is_still_a_path_of_the_site(self):
+        world, opened = self.world()
+        world.open("/ws/link.html?target=http://localhost:4000/ws/page.html?v=1", "ws1")
+        self.assertEqual(opened, ["http://localhost:4000/ws/link.html?target=http://localhost:4000/ws/page.html?v=1"])
+
+    def test_an_absolute_url_is_opened_as_it_is(self):
+        world, opened = self.world()
+        world.open("http://127.0.0.1:9/x", "ws1")
+        self.assertEqual(opened, ["http://127.0.0.1:9/x"])
+
+
+class HistoryVisitTest(unittest.TestCase):
+    def test_the_visit_is_made_by_a_page_not_typed(self):
+        # The visited-link table keys a visit by the page it came from; a typed address has none, so a probe that
+        # types the visit sees no :visited link even in a correct browser.
+        browser = FakeBrowser()
+        _, _, res = run(browser)
+        self.assertEqual(res.data["probes"]["history"]["raw"], "pass", res.data["probes"]["history"]["detail"])
+        self.assertTrue(any("/ws/page.html?v=hist" in url for url in browser.page_visits), browser.page_visits)
+
+
+class HistoryTimingTest(unittest.TestCase):
+    def test_a_visit_that_is_written_a_moment_after_the_tab_opens_is_waited_for(self):
+        _, _, res = run(FakeBrowser(history_lag=3))
+        self.assertEqual(res.data["probes"]["history"]["raw"], "pass", res.data["probes"]["history"]["detail"])
+
+    def test_a_visit_that_never_shows_fails_the_control(self):
+        original, wi.HISTORY_WAIT_S = wi.HISTORY_WAIT_S, 0.3
+        try:
+            _, _, res = run(FakeBrowser(history_lag=10 ** 6))
+        finally:
+            wi.HISTORY_WAIT_S = original
+        self.assertIn("negative control failed", res.data["probes"]["history"]["detail"])
+
+
 class ExpectedToFailTest(unittest.TestCase):
     def test_the_probes_the_partition_fixes_are_no_longer_expected_to_fail(self):
         fixed = {"two_logins", "cookies", "dom_storage", "noopener", "renderer_process", "tab_move", "external_link",
-                 "permissions"}
+                 "permissions", "history"}
         self.assertFalse(wi.EXPECTED_TO_FAIL & fixed)
-        # What a partition cannot fix yet: the host cache, the client certificate choice and history. The
+        # What a partition cannot fix yet: the host cache, the client certificate choice and the omnibox. The
         # permission grants are split by Workspace since issue #344.
-        self.assertEqual(wi.EXPECTED_TO_FAIL, {"dns", "client_cert", "history"})
+        self.assertEqual(wi.EXPECTED_TO_FAIL, {"dns", "client_cert", "omnibox"})
 
     def test_no_driver_fails_the_probes_that_are_no_longer_expected_to_fail(self):
         _, _, res = run(FakeBrowser(available="chrome://workspace-test is not served"), enforce=False)
@@ -183,7 +230,7 @@ class ExpectedToFailTest(unittest.TestCase):
         self.assertFalse(res.ok)
         self.assertIn("failed and not expected to", res.detail)
         self.assertEqual(res.data["probes"]["cookies"]["status"], "fail")
-        self.assertEqual(res.data["probes"]["history"]["status"], "xfail")
+        self.assertEqual(res.data["probes"]["omnibox"]["status"], "xfail")
         self.assertIn("not served", res.data["probes"]["cookies"]["detail"])
 
     def test_no_driver_fails_for_real_when_enforced(self):
@@ -193,16 +240,16 @@ class ExpectedToFailTest(unittest.TestCase):
 
     def test_a_probe_that_passes_while_marked_is_an_unexpected_pass(self):
         # Only the probes still expected to fail leak: the run is green, whatever sockets says (judged later).
-        _, _, res = run(FakeBrowser(leaks=("dns", "clientCert", "history", "visited")),
+        _, _, res = run(FakeBrowser(leaks=("dns", "clientCert", "omnibox")),
                         enforce=False)
         self.assertNotIn("xpass", res.detail)
-        for ident in ("dns", "client_cert", "history"):
+        for ident in ("dns", "client_cert", "omnibox"):
             self.assertEqual(res.data["probes"][ident]["status"], "xfail", ident)
         _, _, res = run(FakeBrowser(leaks=("cookie",)), enforce=False)
         self.assertEqual(res.status, "fail")
         self.assertFalse(res.ok)
         self.assertIn("xpass", res.detail)
-        self.assertEqual(res.data["probes"]["history"]["status"], "xpass")
+        self.assertEqual(res.data["probes"]["omnibox"]["status"], "xpass")
 
     def test_a_failure_in_an_unmarked_probe_fails_the_run(self):
         original = wi.EXPECTED_TO_FAIL

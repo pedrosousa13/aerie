@@ -1,0 +1,47 @@
+Aerie-Purpose: Hand a tab's navigation the origin salt of the tab's Workspace history, not the profile's.
+Aerie-Upstream-Area: chrome/browser (chrome_content_browser_client_navigation_throttles.cc, BUILD.gn)
+Aerie-Kind: hook
+
+Issue #345 (ADR 0006, gap G8). The visited-link navigation throttle gives the renderer the per-origin salt that
+its visited-link table was hashed with. The table of a Workspace tab is the table of that Workspace's history, so
+the salt has to come from the same service: with the profile's, links would never read as visited in a Workspace,
+and the profile's salt would tell the page that the profile knows its origin. The throttle now asks
+aerie_tab_model::GetHistoryForNavigation (overlay, chrome/browser/aerie_tab_model/workspace_history_hook.h) for the
+history of the tab being navigated.
+
+--- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
++++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+@@ -9,6 +9,7 @@
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
+ #include "chrome/browser/actor/actor_navigation_throttle.h"
++#include "chrome/browser/aerie_tab_model/workspace_history_hook.h"
+ #include "chrome/browser/autocomplete/aim_eligibility_refresh_navigation_throttle.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/contextual_tasks/contextual_tasks_navigation_throttle.h"
+@@ -275,9 +276,13 @@
+   if (profile->IsOffTheRecord()) {
+     return;
+   }
++  // Aerie (issue #345, ADR 0006 gap G8): the origin salt comes from the history
++  // whose table the renderer of this tab reads, the tab's Workspace's.
+   history::HistoryService* history_service =
+-      HistoryServiceFactory::GetForProfile(profile,
+-                                           ServiceAccessType::IMPLICIT_ACCESS);
++      aerie_tab_model::GetHistoryForNavigation(
++          registry.GetNavigationHandle().GetWebContents(),
++          ServiceAccessType::IMPLICIT_ACCESS,
++          registry.GetNavigationHandle().GetURL());
+   if (!history_service) {
+     return;
+   }
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1108,6 +1108,7 @@
+     "//build/config/linux/dbus:buildflags",
+     "//chrome/browser/accessibility",
+     "//chrome/browser/actor",
++    "//chrome/browser/aerie_tab_model:workspace_history_hook",
+     "//chrome/browser/actor:impl",
+     "//chrome/browser/aerie_widevine",
+     "//chrome/browser/ai",

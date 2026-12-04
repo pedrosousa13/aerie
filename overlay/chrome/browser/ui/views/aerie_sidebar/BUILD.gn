@@ -176,6 +176,7 @@ source_set("browser_tests") {
     ":aerie_sidebar",
     "//chrome/browser:browser",
     "//chrome/browser/aerie_tab_model",
+    "//chrome/browser/aerie_tab_model:workspace_history_hook",
     "//chrome/browser/history",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/resource_coordinator",

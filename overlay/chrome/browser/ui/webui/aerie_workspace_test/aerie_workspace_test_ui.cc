@@ -20,12 +20,12 @@
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
-#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/aerie_workspaces/workspace_history.h"
 #include "components/aerie_workspaces/workspace_partition.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
@@ -396,20 +396,40 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
   }
 
   void HandleHistory(const base::ListValue& args) {
+    // The history of that Workspace (issue #345). A Workspace that has not
+    // visited a page has no service, and an empty history.
     BrowserWindowInterface* browser = GetBrowser();
+    std::optional<aerie_workspaces::WorkspaceId> workspace =
+        aerie_workspaces::WorkspaceId::FromString(WorkspaceArg(args, 1));
+    if (!browser || !workspace) {
+      return Fail(args, "bad history");
+    }
     history::HistoryService* history =
-        browser ? HistoryServiceFactory::GetForProfile(
-                      browser->GetProfile(), ServiceAccessType::EXPLICIT_ACCESS)
-                : nullptr;
-    if (!history || WorkspaceArg(args, 1).empty()) {
-      return Fail(args, "no history");
+        aerie_workspaces::WorkspaceHistoryServiceFactory::
+            GetForWorkspaceIfExists(browser->GetProfile(), *workspace);
+    if (!history) {
+      AllowJavascript();
+      ResolveJavascriptCallback(args[0], base::Value(base::ListValue()));
+      return;
+    }
+    // The visit of a page the Bench has just opened is written on the
+    // backend's own sequence: ask after what is queued there.
+    history->FlushForTest(base::BindOnce(
+        &WorkspaceTestHandler::QueryHistory, weak_factory_.GetWeakPtr(),
+        args[0].Clone(), history->AsWeakPtr()));
+  }
+
+  void QueryHistory(base::Value callback_id,
+                    base::WeakPtr<history::HistoryService> history) {
+    if (!history) {
+      return;
     }
     history::QueryOptions options;
     options.max_count = 500;
     history->QueryHistory(
         std::u16string(), options,
         base::BindOnce(&WorkspaceTestHandler::OnHistory,
-                       weak_factory_.GetWeakPtr(), args[0].Clone()),
+                       weak_factory_.GetWeakPtr(), std::move(callback_id)),
         &tracker_);
   }
 
@@ -459,7 +479,7 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
   // dnsCache, setClientCertChoice and clientCertChoice read or write state of
   // the network service that has no API a browser test can reach (a host cache
   // dump, the client certificate choice cache). omnibox would only show the
-  // profile's history until history is split by Workspace. They refuse, so the
+  // profile's index until the omnibox is split by Workspace (the consumers issue). They refuse, so the
   // probes that need them stay expected to fail.
   void HandleNotYet(const base::ListValue& args) {
     Fail(args, "not available yet");
