@@ -46,7 +46,6 @@
 #include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
-#include "url/gurl.h"
 
 namespace aerie_tab_model {
 
