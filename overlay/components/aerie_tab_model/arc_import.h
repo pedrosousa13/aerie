@@ -28,12 +28,22 @@
 namespace aerie_tab_model {
 
 // The limits of the file (issue #171). The size is checked by the caller, before
-// it reads the file.
-inline constexpr size_t kArcMaxFileBytes = 32u * 1024 * 1024;
+// it reads the file, and the read itself is capped at the same value.
+//
+// 8 MiB (issue #278, down from 32 MiB). The parse holds the whole JSON tree in
+// memory, about 16x the file for a file of small values, before any item budget
+// applies; the cap bounds that. Why 8 MiB: the parser reads at most
+// kArcMaxItems (10 000) records, so a larger file brings nothing more. One tab
+// record shaped like Arc's (its id before it, two UUIDs, timestamps and flags,
+// an address of about 100 characters and a title of about 60) is about 600
+// bytes of JSON. 10 000 records at a generous 800 bytes each is about 8 MB, so
+// 8 MiB holds a sidebar at the item budget with room to spare. A real sidebar
+// has hundreds of items, well under 1 MiB.
+inline constexpr size_t kArcMaxFileBytes = 8u * 1024 * 1024;
 inline constexpr size_t kArcMaxSpaces = 100;
-// 2x the file cap: room for the plan of one honest file (text of the file plus
-// the structs) with headroom, while capping the amplification of Spaces that
-// share a container.
+// 2x the file cap (16 MiB): room for the plan of one honest file (text of the
+// file plus the structs, a few hundred bytes per tab) with headroom, while
+// capping the amplification of Spaces that share a container.
 // The most memory the plans of all Spaces may hold together (ApproxBytes, summed
 // by ArcParseResult::PlanBytes). Spaces may name the same container, and each
 // plan holds its own copy (issue #277). A Space that would pass it is dropped

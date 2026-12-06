@@ -35,8 +35,8 @@ namespace aerie_arc_import {
 //                                count}]}
 //     `name` is empty for a Space Arc left without one, and every string is the
 //     file's own text: the page shows it as text and never as markup.
-//     The file is refused before it is read when it is over 32 MiB. It is read and
-//     parsed on a thread-pool sequence, and nothing is written to the profile.
+//     The file is refused before it is read when it is over 8 MiB
+//     (kArcMaxFileBytes). It is read and parsed on a thread-pool sequence, and nothing is written to the profile.
 //
 //   A second choose while the chooser is open (or its file is being read) is
 //   rejected with "busy"; a message with a callback id and the wrong arguments
