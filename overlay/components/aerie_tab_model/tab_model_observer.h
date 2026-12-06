@@ -35,6 +35,15 @@ class TabModelObserver : public base::CheckedObserver {
   virtual void OnFolderRemoved(const FolderRecord& folder) {}
 
   virtual void OnWorkspaceChanged(const Workspace& workspace) {}
+  // Issue #349. A Workspace was added at the end of the list, removed, or the
+  // list was put in a new order.
+  virtual void OnWorkspaceAdded(const Workspace& workspace) {}
+  virtual void OnWorkspaceRemoved(const Workspace& workspace) {}
+  virtual void OnWorkspacesReordered() {}
+  // Window `window` shows Workspace `workspace_id` now. Not followed by
+  // OnModelChanged: the active Workspace is not saved.
+  virtual void OnActiveWorkspaceChanged(WindowId window,
+                                        const std::string& workspace_id) {}
 
   // state.json was read and merged into the model. Records that were in it
   // were not announced one by one: read the model again.

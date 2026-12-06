@@ -40,6 +40,12 @@ class RecordingObserver : public TabModelObserver {
   }
   void OnFolderRemoved(const FolderRecord& folder) override { events.push_back("folder-removed " + folder.id); }
   void OnWorkspaceChanged(const Workspace&) override { events.push_back("workspace-changed"); }
+  void OnWorkspaceAdded(const Workspace& workspace) override { events.push_back("workspace-added " + workspace.id); }
+  void OnWorkspaceRemoved(const Workspace& workspace) override { events.push_back("workspace-removed " + workspace.id); }
+  void OnWorkspacesReordered() override { events.push_back("workspaces-reordered"); }
+  void OnActiveWorkspaceChanged(WindowId window, const std::string& id) override {
+    events.push_back("active " + base::NumberToString(window) + " " + id);
+  }
   void OnModelLoaded() override { events.push_back("loaded"); }
   void OnModelChanged() override { ++changes; }
 
@@ -277,7 +283,7 @@ TEST_F(TabModelTest, CountersOnlyGrow) {
 
 TEST_F(TabModelTest, UpdatingTheWorkspaceStoresColourThemeAndMode) {
   clock_.Advance(base::Seconds(2));
-  model_->UpdateWorkspace([](Workspace& workspace) {
+  model_->UpdateWorkspace(kDefaultWorkspaceId, [](Workspace& workspace) {
     workspace.colour = "#336699";
     workspace.theme = "oled";
     workspace.mode = "dark";
@@ -321,7 +327,9 @@ TEST_F(TabModelTest, ValueRoundTripKeepsEveryField) {
   ASSERT_EQ(parsed.status, LoadStatus::kOk);
   const ModelState& state = *parsed.state;
   EXPECT_EQ(state.next_change, model_->next_change());
-  EXPECT_EQ(state.workspace.colour, "dusk");
+  ASSERT_EQ(state.workspaces.size(), 1u);
+  EXPECT_EQ(state.workspaces[0].colour, "dusk");
+  EXPECT_EQ(state.home_workspace_id, kDefaultWorkspaceId);
   ASSERT_EQ(state.tabs.size(), 1u);
   const TabRecord& read = state.tabs[0];
   const TabRecord& written = *model_->GetTab(id);
@@ -395,7 +403,7 @@ TEST_F(TabModelTest, MergeKeepsStoredRecordsAndPutsThisRunsCountersBehindThem) {
 TEST_F(TabModelTest, MergeUsesTheStoredWorkspace) {
   TabModel earlier(&clock_, base::BindRepeating([](int* n) { return "old-" + base::NumberToString((*n)++); }, &next_id_));
   earlier.MergeLoaded(std::nullopt);
-  earlier.UpdateWorkspace([](Workspace& w) {
+  earlier.UpdateWorkspace(kDefaultWorkspaceId, [](Workspace& w) {
     w.colour = "tide";
     w.theme = "soft";
     w.mode = "system";
@@ -623,7 +631,7 @@ TEST(TabModelParseTest, ABadVersionIsCorrupt) {
 }
 
 TEST(TabModelParseTest, AMissingPartIsCorrupt) {
-  for (const char* key : {"workspace", "tabs", "folders", "changes", "next_change"}) {
+  for (const char* key : {"workspaces", "home_workspace", "tabs", "folders", "changes", "next_change"}) {
     base::DictValue state = ValidState();
     state.Remove(key);
     EXPECT_EQ(ParseState(state).status, LoadStatus::kCorrupt) << key;
@@ -766,6 +774,282 @@ TEST_F(TabModelTest,
   // A Workspace with nothing left removes nothing.
   EXPECT_EQ(0u, model_->RemoveWorkspace("ws-a"));
   EXPECT_EQ(0u, model_->RemoveWorkspace("ws-unknown"));
+}
+
+// Many Workspaces (issue #349).
+
+class TabModelWorkspacesTest : public TabModelTest {
+ protected:
+  std::string AddWorkspace(const std::string& name) {
+    Workspace workspace;
+    workspace.name = name;
+    workspace.colour = "tide";
+    return model_->AddWorkspace(std::move(workspace));
+  }
+
+  std::vector<std::string> Ids() const {
+    std::vector<std::string> ids;
+    for (const Workspace& workspace : model_->workspaces()) {
+      ids.push_back(workspace.id);
+    }
+    return ids;
+  }
+
+  std::string AddTabIn(const std::string& workspace, Section section) {
+    TabRecord tab;
+    tab.workspace_id = workspace;
+    tab.section = section;
+    return model_->AddTab(std::move(tab));
+  }
+};
+
+TEST_F(TabModelWorkspacesTest, AFreshModelListsOnlyTheHomeWorkspace) {
+  EXPECT_EQ(Ids(), std::vector<std::string>{kDefaultWorkspaceId});
+  EXPECT_EQ(model_->home_workspace_id(), kDefaultWorkspaceId);
+  EXPECT_EQ(model_->GetWorkspace(kDefaultWorkspaceId), &model_->workspace());
+  EXPECT_EQ(model_->GetWorkspace("nope"), nullptr);
+}
+
+TEST_F(TabModelWorkspacesTest, AnAddedWorkspaceComesLastIsLoggedAndTold) {
+  model_->MergeLoaded(std::nullopt);
+  observer_.events.clear();
+  observer_.changes = 0;
+  clock_.Advance(base::Seconds(3));
+  const std::string work = AddWorkspace("Work");
+  ASSERT_FALSE(work.empty());
+  EXPECT_EQ(Ids(), (std::vector<std::string>{kDefaultWorkspaceId, work}));
+  const Workspace* added = model_->GetWorkspace(work);
+  ASSERT_TRUE(added);
+  EXPECT_EQ(added->name, "Work");
+  EXPECT_EQ(added->colour, "tide");
+  EXPECT_EQ(added->created, clock_.Now());
+  EXPECT_EQ(model_->change_log().back().kind, RecordKind::kWorkspace);
+  EXPECT_EQ(model_->change_log().back().type, ChangeType::kAdded);
+  EXPECT_EQ(model_->change_log().back().record_id, work);
+  EXPECT_EQ(observer_.events, std::vector<std::string>{"workspace-added " + work});
+  EXPECT_EQ(observer_.changes, 1);
+}
+
+TEST_F(TabModelWorkspacesTest, TheModelRefusesATenthWorkspace) {
+  for (size_t i = 1; i < kMaxWorkspaces; ++i) {
+    EXPECT_FALSE(AddWorkspace("W" + base::NumberToString(i)).empty()) << i;
+  }
+  ASSERT_EQ(model_->workspaces().size(), 9u);
+  observer_.events.clear();
+  EXPECT_TRUE(AddWorkspace("Tenth").empty());
+  EXPECT_EQ(model_->workspaces().size(), 9u);
+  EXPECT_TRUE(observer_.events.empty());
+}
+
+TEST_F(TabModelWorkspacesTest, TheModelCutsANameTo24Characters) {
+  const std::string work = AddWorkspace(std::string(30, 'a'));
+  EXPECT_EQ(model_->GetWorkspace(work)->name, std::string(24, 'a'));
+  // Characters, not bytes: "é" is two bytes.
+  std::string accents;
+  for (int i = 0; i < 30; ++i) {
+    accents += "\xC3\xA9";
+  }
+  ASSERT_TRUE(model_->UpdateWorkspace(work, [&](Workspace& w) { w.name = accents; }));
+  EXPECT_EQ(model_->GetWorkspace(work)->name, accents.substr(0, 48));
+  ASSERT_TRUE(model_->UpdateWorkspace(kDefaultWorkspaceId, [](Workspace& w) {
+    w.name = std::string(25, 'b');
+  }));
+  EXPECT_EQ(model_->workspace().name, std::string(24, 'b'));
+}
+
+TEST_F(TabModelWorkspacesTest, UpdateChangesOneWorkspaceByIdAndKeepsItsIdentity) {
+  const std::string work = AddWorkspace("Work");
+  const base::Time created = model_->GetWorkspace(work)->created;
+  clock_.Advance(base::Seconds(5));
+  observer_.events.clear();
+  EXPECT_TRUE(model_->UpdateWorkspace(work, [](Workspace& w) {
+    w.name = "Job";
+    w.id = "other";
+    w.created = base::Time();
+  }));
+  const Workspace* updated = model_->GetWorkspace(work);
+  ASSERT_TRUE(updated);
+  EXPECT_EQ(updated->name, "Job");
+  EXPECT_EQ(updated->created, created);
+  EXPECT_EQ(updated->modified, clock_.Now());
+  EXPECT_EQ(model_->workspace().name, "Personal");
+  EXPECT_EQ(observer_.events, std::vector<std::string>{"workspace-changed"});
+  EXPECT_FALSE(model_->UpdateWorkspace("unknown", [](Workspace&) {}));
+}
+
+TEST_F(TabModelWorkspacesTest, MoveWorkspacePutsItAtTheIndex) {
+  const std::string a = AddWorkspace("A");
+  const std::string b = AddWorkspace("B");
+  observer_.events.clear();
+  EXPECT_TRUE(model_->MoveWorkspace(b, 0));
+  EXPECT_EQ(Ids(), (std::vector<std::string>{b, kDefaultWorkspaceId, a}));
+  EXPECT_TRUE(model_->MoveWorkspace(b, 99));
+  EXPECT_EQ(Ids(), (std::vector<std::string>{kDefaultWorkspaceId, a, b}));
+  EXPECT_EQ(observer_.events.back(), "workspaces-reordered");
+  EXPECT_FALSE(model_->MoveWorkspace("unknown", 0));
+  // The home Workspace does not change with the order.
+  EXPECT_EQ(model_->home_workspace_id(), kDefaultWorkspaceId);
+}
+
+TEST_F(TabModelWorkspacesTest, EachWindowHasItsOwnActiveWorkspace) {
+  const std::string work = AddWorkspace("Work");
+  EXPECT_EQ(model_->active_workspace_id(1), kDefaultWorkspaceId);
+  observer_.events.clear();
+  const int changes = observer_.changes;
+  EXPECT_TRUE(model_->SetActiveWorkspace(1, work));
+  EXPECT_EQ(model_->active_workspace_id(1), work);
+  EXPECT_EQ(model_->active_workspace_id(2), kDefaultWorkspaceId);
+  EXPECT_TRUE(model_->IsActiveInAnyWindow(work));
+  EXPECT_EQ(observer_.events, std::vector<std::string>{"active 1 " + work});
+  // Not saved, so no OnModelChanged.
+  EXPECT_EQ(observer_.changes, changes);
+  // The same one again, or an unknown one, changes nothing.
+  EXPECT_FALSE(model_->SetActiveWorkspace(1, work));
+  EXPECT_FALSE(model_->SetActiveWorkspace(1, "unknown"));
+  EXPECT_EQ(observer_.events.size(), 1u);
+  model_->ForgetWindow(1);
+  EXPECT_EQ(model_->active_workspace_id(1), kDefaultWorkspaceId);
+  EXPECT_FALSE(model_->IsActiveInAnyWindow(work));
+}
+
+TEST_F(TabModelWorkspacesTest, EachWorkspaceHasItsOwnFavoritesCapPinnedAndToday) {
+  const std::string work = AddWorkspace("Work");
+  for (size_t i = 0; i < kFavoritesCap; ++i) {
+    ASSERT_FALSE(AddTabIn(kDefaultWorkspaceId, Section::kFavorite).empty());
+  }
+  EXPECT_TRUE(AddTabIn(kDefaultWorkspaceId, Section::kFavorite).empty());
+  // The other Workspace has room for twelve of its own.
+  for (size_t i = 0; i < kFavoritesCap; ++i) {
+    ASSERT_FALSE(AddTabIn(work, Section::kFavorite).empty()) << i;
+  }
+  EXPECT_TRUE(AddTabIn(work, Section::kFavorite).empty());
+}
+
+TEST_F(TabModelWorkspacesTest, RemoveDropsTheWorkspaceAndItsRecordsAndMovesItsWindows) {
+  const std::string a = AddWorkspace("A");
+  const std::string b = AddWorkspace("B");
+  const std::string a_tab = AddTabIn(a, Section::kPinned);
+  const std::string b_tab = AddTabIn(b, Section::kToday);
+  ASSERT_TRUE(model_->SetActiveWorkspace(7, a));
+  ASSERT_TRUE(model_->SetActiveWorkspace(8, b));
+  observer_.events.clear();
+
+  EXPECT_EQ(model_->RemoveWorkspace(a), 1u);
+
+  EXPECT_EQ(Ids(), (std::vector<std::string>{kDefaultWorkspaceId, b}));
+  EXPECT_EQ(model_->GetTab(a_tab), nullptr);
+  EXPECT_NE(model_->GetTab(b_tab), nullptr);
+  // Window 7 showed A: it goes to the Workspace before A.
+  EXPECT_EQ(model_->active_workspace_id(7), kDefaultWorkspaceId);
+  EXPECT_EQ(model_->active_workspace_id(8), b);
+  EXPECT_NE(std::ranges::find(observer_.events, "workspace-removed " + a),
+            observer_.events.end());
+  EXPECT_NE(std::ranges::find(observer_.events, "active 7 " + std::string(kDefaultWorkspaceId)),
+            observer_.events.end());
+  EXPECT_EQ(model_->change_log().back().kind, RecordKind::kWorkspace);
+  EXPECT_EQ(model_->change_log().back().type, ChangeType::kRemoved);
+}
+
+TEST_F(TabModelWorkspacesTest, TheHomeWorkspaceKeepsItsRecord) {
+  AddTabIn(kDefaultWorkspaceId, Section::kToday);
+  EXPECT_EQ(model_->RemoveWorkspace(kDefaultWorkspaceId), 1u);
+  EXPECT_EQ(Ids(), std::vector<std::string>{kDefaultWorkspaceId});
+}
+
+TEST_F(TabModelWorkspacesTest, TheListSurvivesTheRoundTripAndTheMerge) {
+  TabModel earlier(&clock_, base::BindRepeating([](int* n) { return "old-" + base::NumberToString((*n)++); }, &next_id_));
+  earlier.MergeLoaded(std::nullopt);
+  Workspace work;
+  work.name = "Work";
+  const std::string work_id = earlier.AddWorkspace(std::move(work));
+  ASSERT_TRUE(earlier.MoveWorkspace(work_id, 0));
+  ParseResult stored = ParseState(earlier.ToValue());
+  ASSERT_EQ(stored.status, LoadStatus::kOk);
+  ASSERT_EQ(stored.state->workspaces.size(), 2u);
+
+  // A window of this run switched to a Workspace the file does not have.
+  const std::string mine = AddWorkspace("Mine");
+  ASSERT_TRUE(model_->SetActiveWorkspace(3, mine));
+  model_->MergeLoaded(std::move(stored.state));
+  EXPECT_EQ(Ids(), (std::vector<std::string>{work_id, kDefaultWorkspaceId}));
+  EXPECT_EQ(model_->home_workspace_id(), kDefaultWorkspaceId);
+  EXPECT_EQ(model_->GetWorkspace(work_id)->name, "Work");
+  EXPECT_EQ(model_->active_workspace_id(3), kDefaultWorkspaceId);
+}
+
+TEST(TabModelWorkspaceParseTest, AVersionOneFileBecomesAListWithItsWorkspaceAsHome) {
+  base::DictValue workspace;
+  workspace.Set("id", "home-1");
+  workspace.Set("created", base::TimeToValue(base::Time::UnixEpoch()));
+  workspace.Set("modified", base::TimeToValue(base::Time::UnixEpoch()));
+  workspace.Set("change", base::Int64ToValue(1));
+  workspace.Set("name", std::string(30, 'n'));
+  workspace.Set("icon", "ring");
+  workspace.Set("colour", "moss");
+  workspace.Set("theme", "default");
+  workspace.Set("mode", "default");
+  base::DictValue v1;
+  v1.Set("version", 1);
+  v1.Set("next_change", base::Int64ToValue(2));
+  v1.Set("workspace", std::move(workspace));
+  v1.Set("tabs", base::ListValue());
+  v1.Set("folders", base::ListValue());
+  v1.Set("changes", base::ListValue());
+
+  ParseResult parsed = ParseState(v1);
+  ASSERT_EQ(parsed.status, LoadStatus::kOk);
+  ASSERT_EQ(parsed.state->workspaces.size(), 1u);
+  EXPECT_EQ(parsed.state->workspaces[0].id, "home-1");
+  EXPECT_EQ(parsed.state->workspaces[0].colour, "moss");
+  // A name from before the cap is cut, not refused.
+  EXPECT_EQ(parsed.state->workspaces[0].name, std::string(24, 'n'));
+  EXPECT_EQ(parsed.state->home_workspace_id, "home-1");
+}
+
+base::DictValue StateWithWorkspaces(size_t count) {
+  TabModel model(base::DefaultClock::GetInstance());
+  model.MergeLoaded(std::nullopt);
+  base::DictValue state = model.ToValue();
+  base::ListValue* list = state.FindList("workspaces");
+  for (size_t i = 1; i < count; ++i) {
+    base::DictValue copy = (*list)[0].GetDict().Clone();
+    copy.Set("id", "extra-" + base::NumberToString(i));
+    list->Append(std::move(copy));
+  }
+  return state;
+}
+
+TEST(TabModelWorkspaceParseTest, NineWorkspacesReadAndTenAreCorrupt) {
+  EXPECT_EQ(ParseState(StateWithWorkspaces(9)).status, LoadStatus::kOk);
+  EXPECT_EQ(ParseState(StateWithWorkspaces(10)).status, LoadStatus::kCorrupt);
+}
+
+TEST(TabModelWorkspaceParseTest, ADamagedListIsCorrupt) {
+  {
+    base::DictValue state = StateWithWorkspaces(1);
+    state.Set("workspaces", base::ListValue());
+    EXPECT_EQ(ParseState(state).status, LoadStatus::kCorrupt) << "empty";
+  }
+  {
+    base::DictValue state = StateWithWorkspaces(1);
+    state.Set("home_workspace", "not-listed");
+    EXPECT_EQ(ParseState(state).status, LoadStatus::kCorrupt) << "home";
+  }
+  {
+    base::DictValue state = StateWithWorkspaces(2);
+    (*state.FindList("workspaces"))[1].GetDict().Set("id", kDefaultWorkspaceId);
+    EXPECT_EQ(ParseState(state).status, LoadStatus::kCorrupt) << "twice";
+  }
+  {
+    base::DictValue state = StateWithWorkspaces(1);
+    (*state.FindList("workspaces"))[0].GetDict().Set("name", std::string(25, 'x'));
+    EXPECT_EQ(ParseState(state).status, LoadStatus::kCorrupt) << "name";
+  }
+  {
+    base::DictValue state = StateWithWorkspaces(1);
+    state.Set("workspaces", "nope");
+    EXPECT_EQ(ParseState(state).status, LoadStatus::kCorrupt) << "type";
+  }
 }
 
 }  // namespace

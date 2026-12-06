@@ -178,12 +178,17 @@ std::vector<TreeRow> ExpandSmartFolders(
     std::string id;
     Section section;
   };
+  // A smart folder lists the tabs of its own Workspace (issue #349), so the
+  // order is of the Workspace of the first smart folder; every row of one
+  // walk is of one Workspace.
   std::optional<std::vector<Ordered>> order;
+  std::string workspace;
   auto ordered = [&]() -> const std::vector<Ordered>& {
     if (!order) {
       order.emplace();
       for (Section s : {Section::kPinned, Section::kToday}) {
-        for (const TreeRow& row : BuildAllRows(model, s, tab_is_listed)) {
+        for (const TreeRow& row :
+             BuildAllRows(model, s, tab_is_listed, workspace)) {
           if (!row.is_folder) {
             order->push_back({row.id, s});
           }
@@ -201,6 +206,9 @@ std::vector<TreeRow> ExpandSmartFolders(
     if (!folder || folder->kind != FolderKind::kSmart) {
       result.push_back(std::move(row));
       continue;
+    }
+    if (workspace.empty()) {
+      workspace = folder->workspace_id;
     }
     const std::set<std::string>& members = index.Members(row.id);
     const size_t count = rules_enabled ? members.size() : 0;

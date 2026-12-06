@@ -177,8 +177,8 @@ class ModelShapeTest(unittest.TestCase):
 
     def test_the_default_workspace_is_personal_dusk_default_default(self):
         text = code(COMPONENT / "tab_model.cc")
-        for line in ('workspace_.name = "Personal";', 'workspace_.colour = "dusk";',
-                     'workspace_.theme = "default";', 'workspace_.mode = "default";'):
+        for line in ('home.name = "Personal";', 'home.colour = "dusk";',
+                     'home.theme = "default";', 'home.mode = "default";'):
             self.assertIn(line, text)
 
     def test_the_theme_mode_and_section_names_are_persisted_values(self):

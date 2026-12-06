@@ -142,6 +142,28 @@ source_set("motion") {
   ]
 }
 
+# The Workspace switch slide of the tab-list panes (issue #349), as data.
+source_set("pane_strip") {
+  sources = [
+    "aerie_sidebar_pane_strip.cc",
+    "aerie_sidebar_pane_strip.h",
+  ]
+  public_deps = [ "//components/aerie_design_tokens:tokens" ]
+}
+
+# The Workspace switcher's next, previous and numbered picks, the
+# single-Workspace rule and the cap (issue #349). No views.
+source_set("workspace_switcher") {
+  sources = [
+    "aerie_workspace_switcher_model.cc",
+    "aerie_workspace_switcher_model.h",
+  ]
+  deps = [
+    "//components/aerie_design_tokens:tokens",
+    "//components/aerie_tab_model",
+  ]
+}
+
 # The keys and the stagger of the Pinned and Today trees with folders (issue #181).
 source_set("tree") {
   sources = [
@@ -225,12 +247,14 @@ source_set("unit_tests") {
     "aerie_sidebar_motion_unittest.cc",
     "aerie_sidebar_move_unittest.cc",
     "aerie_sidebar_palette_unittest.cc",
+    "aerie_sidebar_pane_strip_unittest.cc",
     "aerie_sidebar_peek_unittest.cc",
     "aerie_sidebar_recent_tabs_unittest.cc",
     "aerie_sidebar_selection_unittest.cc",
     "aerie_sidebar_today_list_unittest.cc",
     "aerie_sidebar_tree_unittest.cc",
     "aerie_sidebar_unittest.cc",
+    "aerie_workspace_switcher_model_unittest.cc",
   ]
   deps = [
     ":density",
@@ -243,12 +267,14 @@ source_set("unit_tests") {
     ":motion",
     ":move",
     ":palette",
+    ":pane_strip",
     ":peek",
     ":prefs",
     ":recent_tabs",
     ":selection",
     ":today_list",
     ":tree",
+    ":workspace_switcher",
     "//base",
     "//base/test:test_support",
     "//components/aerie_design_tokens:tokens",

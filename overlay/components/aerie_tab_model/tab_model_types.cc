@@ -8,8 +8,10 @@
 #include <utility>
 
 #include "base/check.h"
-#include "base/notreached.h"
 #include "base/json/values_util.h"
+#include "base/notreached.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -17,8 +19,32 @@ namespace aerie_tab_model {
 
 namespace {
 
+// Version 1 to 2 (issue #349): the one `workspace` record becomes the first
+// entry of `workspaces` and the home Workspace. Its name is cut to the cap, so
+// that a long name given before the cap existed does not make the file corrupt.
+// A file with no `workspace` record is left as it is: the parse finds no
+// `workspaces` list and calls it corrupt.
+void MigrateOneWorkspaceToList(base::DictValue& state) {
+  std::optional<base::Value> workspace = state.Extract("workspace");
+  if (!workspace || !workspace->is_dict()) {
+    return;
+  }
+  base::DictValue& dict = workspace->GetDict();
+  if (const std::string* name = dict.FindString("name")) {
+    dict.Set("name", ClampWorkspaceName(*name));
+  }
+  if (const std::string* id = dict.FindString("id")) {
+    state.Set("home_workspace", *id);
+  }
+  base::ListValue list;
+  list.Append(std::move(*workspace));
+  state.Set("workspaces", std::move(list));
+}
+
 // Steps from version N + 1 to N + 2, oldest first. Version 1 is the first.
-constexpr std::span<const MigrationStep> kMigrations;
+constexpr MigrationStep kMigrationTable[] = {&MigrateOneWorkspaceToList};
+constexpr std::span<const MigrationStep> kMigrations(kMigrationTable);
+static_assert(std::size(kMigrationTable) == kSchemaVersion - 1);
 
 const char* FolderKindToString(FolderKind kind) {
   switch (kind) {
@@ -556,11 +582,45 @@ std::optional<ChangeRecord> ChangeFromValue(const base::DictValue& dict) {
   return change;
 }
 
+std::string ClampWorkspaceName(std::string_view name) {
+  std::string valid;
+  if (!base::IsStringUTF8(name)) {
+    // Replaces what is not UTF-8 with U+FFFD.
+    valid = base::UTF16ToUTF8(base::UTF8ToUTF16(name));
+  } else {
+    valid = std::string(name);
+  }
+  // In valid UTF-8 every character starts with a byte that is not a
+  // continuation byte (10xxxxxx).
+  size_t count = 0;
+  for (size_t i = 0; i < valid.size(); ++i) {
+    if ((static_cast<unsigned char>(valid[i]) & 0xC0) == 0x80) {
+      continue;
+    }
+    if (count == kMaxWorkspaceNameLength) {
+      valid.resize(i);
+      break;
+    }
+    ++count;
+  }
+  return valid;
+}
+
+ModelState::ModelState() = default;
+ModelState::ModelState(ModelState&&) = default;
+ModelState& ModelState::operator=(ModelState&&) = default;
+ModelState::~ModelState() = default;
+
 base::DictValue StateToValue(const ModelState& state) {
   base::DictValue dict;
   dict.Set("version", kSchemaVersion);
   dict.Set("next_change", base::Int64ToValue(state.next_change));
-  dict.Set("workspace", WorkspaceToValue(state.workspace));
+  base::ListValue workspaces;
+  for (const Workspace& workspace : state.workspaces) {
+    workspaces.Append(WorkspaceToValue(workspace));
+  }
+  dict.Set("workspaces", std::move(workspaces));
+  dict.Set("home_workspace", state.home_workspace_id);
   base::ListValue tabs;
   for (const TabRecord& tab : state.tabs) {
     tabs.Append(TabToValue(tab));
@@ -620,22 +680,42 @@ ParseResult ParseState(const base::DictValue& json,
 
   ModelState state;
   std::optional<int64_t> next = base::ValueToInt64(migrated.Find("next_change"));
-  const base::DictValue* workspace = migrated.FindDict("workspace");
+  const base::ListValue* workspaces = migrated.FindList("workspaces");
+  const std::string* home = migrated.FindString("home_workspace");
   const base::ListValue* tabs = migrated.FindList("tabs");
   const base::ListValue* folders = migrated.FindList("folders");
   const base::ListValue* changes = migrated.FindList("changes");
-  if (!next || *next < 1 || !workspace || !tabs || !folders || !changes) {
+  if (!next || *next < 1 || !workspaces || !home || !tabs || !folders ||
+      !changes) {
     return result;
   }
   state.next_change = *next;
 
-  std::set<std::string> ids;
-  std::optional<Workspace> parsed_workspace = WorkspaceFromValue(*workspace);
-  if (!parsed_workspace || parsed_workspace->change >= state.next_change) {
+  // The list is checked whole: 1 to kMaxWorkspaces records, each with a name
+  // within the cap and a non-empty id used once, and the home among them. A
+  // file that breaks any of it is not one this build wrote.
+  if (workspaces->empty() || workspaces->size() > kMaxWorkspaces) {
     return result;
   }
-  ids.insert(parsed_workspace->id);
-  state.workspace = std::move(*parsed_workspace);
+  std::set<std::string> ids;
+  bool home_listed = false;
+  for (const base::Value& item : *workspaces) {
+    const base::DictValue* dict = item.GetIfDict();
+    std::optional<Workspace> workspace =
+        dict ? WorkspaceFromValue(*dict) : std::nullopt;
+    if (!workspace || workspace->id.empty() ||
+        workspace->change >= state.next_change ||
+        ClampWorkspaceName(workspace->name) != workspace->name ||
+        !ids.insert(workspace->id).second) {
+      return result;
+    }
+    home_listed |= workspace->id == *home;
+    state.workspaces.push_back(std::move(*workspace));
+  }
+  if (!home_listed) {
+    return result;
+  }
+  state.home_workspace_id = *home;
 
   for (const base::Value& item : *tabs) {
     const base::DictValue* dict = item.GetIfDict();

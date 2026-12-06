@@ -27,6 +27,9 @@ inline constexpr int kArcMaxPinnedTabsPerWorkspace = 1000;
 inline constexpr size_t kArcMaxImportTextBytes = 1024 * 1024;
 
 struct ArcApplyOptions {
+  // The Workspace the import goes into: the window's active one (issue #349).
+  // Empty: the home Workspace.
+  std::string workspace_id;
   // The name of a folder that Arc left without one (a translated string).
   std::string untitled_folder_name = "Folder";
   // Test seam: the write of record number N (counting from 0) fails, so a test
@@ -49,7 +52,7 @@ struct ArcImportCounts {
   ArcSkipCounts skipped;
 };
 
-// Writes the plan into the Workspace of `model`: the Pinned tree after what is
+// Writes the plan into the Workspace `options.workspace_id` of `model`: the Pinned tree after what is
 // in Pinned already (top level, in order), the Favorites after the ones the
 // Workspace has, up to kFavoritesCap in all. Nothing that exists is changed or
 // moved. A tab is a record with a pinned URL, `sleeping` set and no page: the

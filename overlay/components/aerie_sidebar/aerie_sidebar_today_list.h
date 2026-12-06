@@ -93,6 +93,12 @@ class TodayList : public aerie_tab_model::TabModelObserver {
   // Tab ids, ordered by position, then by id.
   const std::vector<std::string>& rows() const { return rows_; }
 
+  // The Workspace the list shows (issue #349): the window's active one. Empty,
+  // the default, is the home Workspace. A change tells the delegate
+  // OnRowsReset when the rows differ.
+  void SetWorkspace(const std::string& workspace_id);
+  const std::string& workspace_id() const { return workspace_id_; }
+
   // aerie_tab_model::TabModelObserver:
   void OnTabAdded(const aerie_tab_model::TabRecord& tab) override;
   void OnTabChanged(const aerie_tab_model::TabRecord& tab) override;
@@ -111,6 +117,7 @@ class TodayList : public aerie_tab_model::TabModelObserver {
   const raw_ptr<aerie_tab_model::TabModel> model_;
   const raw_ptr<Delegate> delegate_;
   const aerie_tab_model::Section section_;
+  std::string workspace_id_;
   std::vector<std::string> rows_;
 };
 

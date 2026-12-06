@@ -1,0 +1,76 @@
+// Copyright 2026 The Aerie Authors
+// You can use, redistribute, and/or modify this source code under
+// the terms of the GPL-3.0 license that can be found in the LICENSE file.
+
+#include "components/aerie_sidebar/aerie_workspace_switcher_model.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "components/aerie_design_tokens/aerie_tokens.h"
+#include "components/aerie_tab_model/tab_model_types.h"
+
+namespace aerie_sidebar {
+
+WorkspaceSwitcherModel::WorkspaceSwitcherModel(std::vector<std::string> ids,
+                                               std::string active_id)
+    : ids_(std::move(ids)) {
+  active_index_ = std::max(0, IndexOf(active_id));
+}
+
+WorkspaceSwitcherModel::WorkspaceSwitcherModel(const WorkspaceSwitcherModel&) =
+    default;
+WorkspaceSwitcherModel& WorkspaceSwitcherModel::operator=(
+    const WorkspaceSwitcherModel&) = default;
+WorkspaceSwitcherModel::~WorkspaceSwitcherModel() = default;
+
+int WorkspaceSwitcherModel::IndexOf(const std::string& id) const {
+  auto it = std::ranges::find(ids_, id);
+  return it == ids_.end() ? -1 : static_cast<int>(it - ids_.begin());
+}
+
+std::optional<std::string> WorkspaceSwitcherModel::Next() const {
+  if (active_index_ + 1 >= static_cast<int>(ids_.size())) {
+    return std::nullopt;
+  }
+  return ids_[active_index_ + 1];
+}
+
+std::optional<std::string> WorkspaceSwitcherModel::Previous() const {
+  if (active_index_ <= 0) {
+    return std::nullopt;
+  }
+  return ids_[active_index_ - 1];
+}
+
+std::optional<std::string> WorkspaceSwitcherModel::AtNumber(int number) const {
+  const int index = number - 1;
+  if (number < 1 || index >= static_cast<int>(ids_.size()) ||
+      index == active_index_) {
+    return std::nullopt;
+  }
+  return ids_[index];
+}
+
+bool WorkspaceSwitcherModel::ShowsIcons() const {
+  return ids_.size() > 1;
+}
+
+bool WorkspaceSwitcherModel::ShowsMoveToWorkspace() const {
+  return ids_.size() > 1;
+}
+
+bool WorkspaceSwitcherModel::CanCreate() const {
+  return ids_.size() < aerie_tab_model::kMaxWorkspaces;
+}
+
+NewWorkspaceDefaults WorkspaceSwitcherModel::NewDefaults() const {
+  NewWorkspaceDefaults defaults;
+  defaults.number = static_cast<int>(ids_.size()) + 1;
+  defaults.colour =
+      aerie::tokens::kWorkspacePresetIds[ids_.size() %
+                                         aerie::tokens::kWorkspacePresetCount];
+  return defaults;
+}
+
+}  // namespace aerie_sidebar

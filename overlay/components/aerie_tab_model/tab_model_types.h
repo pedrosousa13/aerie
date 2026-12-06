@@ -28,7 +28,10 @@ namespace aerie_tab_model {
 
 // The version of state.json. Bump it, and add a step to the migration table in
 // tab_model_types.cc, when a field changes meaning.
-inline constexpr int kSchemaVersion = 1;
+//
+// Version 2 (issue #349): many Workspaces. The one `workspace` record became
+// the `workspaces` list, and `home_workspace` names the home Workspace.
+inline constexpr int kSchemaVersion = 2;
 
 // How many change records the log keeps. The oldest go first.
 inline constexpr size_t kMaxChangeLogEntries = 1000;
@@ -37,9 +40,25 @@ inline constexpr size_t kMaxChangeLogEntries = 1000;
 // a pref.
 inline constexpr size_t kFavoritesCap = 12;
 
-// The id of the Workspace that a fresh profile gets. M2 has exactly one, so a
+// The id of the Workspace that a fresh profile gets: the home Workspace. A
 // fixed id lets tabs opened before state.json is read name their Workspace.
 inline constexpr char kDefaultWorkspaceId[] = "personal";
+
+// The most Workspaces a profile has (the maintainer, 2026-12-02, issue #349).
+// The model refuses a tenth; a state file that lists more is corrupt.
+inline constexpr size_t kMaxWorkspaces = 9;
+
+// The longest Workspace name, in characters (Unicode code points). The model
+// cuts a longer name; a state file that holds one is corrupt.
+inline constexpr size_t kMaxWorkspaceNameLength = 24;
+
+// A window, as the Tab Model knows it: the value of its SessionID. The model
+// keeps the active Workspace of each window (issue #349) and nothing else.
+using WindowId = int32_t;
+
+// `name` cut to kMaxWorkspaceNameLength characters, never in the middle of a
+// character. Invalid UTF-8 is replaced first.
+std::string ClampWorkspaceName(std::string_view name);
 
 enum class Section { kToday, kPinned, kFavorite };
 enum class FolderKind { kManual, kAuto, kSmart };
@@ -187,7 +206,15 @@ struct ChangeRecord {
 
 // All the model holds, as it is read from or written to state.json.
 struct ModelState {
-  Workspace workspace;
+  ModelState();
+  ModelState(ModelState&&);
+  ModelState& operator=(ModelState&&);
+  ~ModelState();
+
+  // In the user's order. 1 to kMaxWorkspaces of them.
+  std::vector<Workspace> workspaces;
+  // The id of the home Workspace, one of `workspaces`.
+  std::string home_workspace_id;
   std::vector<TabRecord> tabs;
   std::vector<FolderRecord> folders;
   std::vector<ChangeRecord> changes;
@@ -199,14 +226,14 @@ enum class LoadStatus {
   kOk,
   // No state.json yet: a fresh profile.
   kMissing,
-  // Not JSON, wrong shape, or an id used twice.
+  // Not JSON, wrong shape, an id used twice, more than kMaxWorkspaces
+  // Workspaces or a name longer than kMaxWorkspaceNameLength.
   kCorrupt,
   // Written by a newer build.
   kNewerSchema,
 };
 
-// The step at index i turns the JSON of version i + 1 into version i + 2. The
-// table is empty while there is one version.
+// The step at index i turns the JSON of version i + 1 into version i + 2.
 using MigrationStep = void (*)(base::DictValue&);
 
 // Migrates `state` in place from its own `version` field up to `target`, and

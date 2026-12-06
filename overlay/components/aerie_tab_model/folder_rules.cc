@@ -307,7 +307,12 @@ std::optional<AutoFileTarget> FindAutoFileTarget(const TabModel& model,
   }
   // Pinned before Today, each depth first from the top.
   for (Section section : {Section::kPinned, Section::kToday}) {
-    for (const FolderChoice& choice : FolderChoices(model, section)) {
+    // Only folders of the tab's own Workspace (issue #349).
+    const TabRecord* tab = model.GetTab(tab_id);
+    const std::string workspace =
+        tab ? tab->workspace_id : model.home_workspace_id();
+    for (const FolderChoice& choice :
+         FolderChoices(model, section, workspace)) {
       const FolderRecord* folder = model.GetFolder(choice.id);
       if (!folder || !IsAutoFiling(*folder) || !folder->rules) {
         continue;
@@ -357,7 +362,8 @@ bool UndoFiling(TabModel& model, const std::string& tab_id) {
     return false;
   }
   if (!model.MoveTab(tab_id, Section::kToday, std::string(),
-                     FirstPosition(model, Section::kToday, std::string()))) {
+                     FirstPosition(model, Section::kToday, std::string(),
+                                   tab->workspace_id))) {
     return false;
   }
   model.UpdateTab(tab_id, [](TabRecord& record) {

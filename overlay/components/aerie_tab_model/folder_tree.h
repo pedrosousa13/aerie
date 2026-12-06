@@ -88,10 +88,15 @@ struct TreeRow {
 // the ids decide. An archived tab has no row, and `tab_is_listed` can turn
 // away others (the sidebar lists only the tabs the window has). A collapsed
 // folder with nothing listed in it still has its row.
+//
+// Every walk of a section is of one Workspace (issue #349): `workspace_id`, or
+// the home Workspace when it is empty. A walk inside a folder is of the
+// folder's Workspace.
 std::vector<TreeRow> BuildVisibleRows(
     const TabModel& model,
     Section section,
-    base::FunctionRef<bool(const std::string&)> tab_is_listed);
+    base::FunctionRef<bool(const std::string&)> tab_is_listed,
+    std::string_view workspace_id = {});
 
 // A child of a folder (or of the section itself) in order, for moves.
 struct ChildRef {
@@ -106,14 +111,16 @@ std::vector<ChildRef> OrderedChildren(
     Section section,
     const std::string& parent_folder_id,
     bool listed_only,
-    base::FunctionRef<bool(const std::string&)> tab_is_listed);
+    base::FunctionRef<bool(const std::string&)> tab_is_listed,
+    std::string_view workspace_id = {});
 
 // The same walk for every row of the tree, expanded or not. Used where a
 // collapsed folder's tabs still matter (restoring Pinned tabs).
 std::vector<TreeRow> BuildAllRows(
     const TabModel& model,
     Section section,
-    base::FunctionRef<bool(const std::string&)> tab_is_listed);
+    base::FunctionRef<bool(const std::string&)> tab_is_listed,
+    std::string_view workspace_id = {});
 
 // True when `tab_id` is inside `folder_id` or inside a folder of it, at any
 // depth.
@@ -129,13 +136,15 @@ struct FolderChoice {
   std::string name;
 };
 std::vector<FolderChoice> FolderChoices(const TabModel& model,
-                                        Section section);
+                                        Section section,
+                                        std::string_view workspace_id = {});
 
 // The position that puts an item before every child of `parent_folder_id`
 // (empty: of the section itself).
 int FirstPosition(const TabModel& model,
                   Section section,
-                  const std::string& parent_folder_id);
+                  const std::string& parent_folder_id,
+                  std::string_view workspace_id = {});
 
 // --- Edits ---
 
@@ -146,7 +155,8 @@ int FirstPosition(const TabModel& model,
 std::string CreateFolder(TabModel& model,
                          Section section,
                          const std::string& parent_folder_id,
-                         const std::string& name);
+                         const std::string& name,
+                         std::string_view workspace_id = {});
 
 // Writes `expanded` into the record. False for an unknown folder; nothing is
 // written when the value is the same.
