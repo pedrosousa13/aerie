@@ -89,6 +89,8 @@ source_set("aerie_sidebar") {
     "aerie_sidebar_top_row.h",
     "aerie_sidebar_view.cc",
     "aerie_sidebar_view.h",
+    "aerie_workspace_switcher.cc",
+    "aerie_workspace_switcher.h",
   ]
   # The headers include these.
   public_deps = [
@@ -113,6 +115,7 @@ source_set("aerie_sidebar") {
     "//ui/views",
   ]
   deps = [
+    "//base:i18n",
     "//cc/paint",
     "//chrome/app:generated_resources",
     "//chrome/app/vector_icons",
@@ -132,9 +135,11 @@ source_set("aerie_sidebar") {
     "//components/aerie_sidebar:hover_card",
     "//components/aerie_sidebar:layout",
     "//components/aerie_sidebar:motion",
+    "//components/aerie_sidebar:pane_strip",
     "//components/aerie_sidebar:peek",
     "//components/aerie_sidebar:prefs",
     "//components/aerie_sidebar:recent_tabs",
+    "//components/aerie_sidebar:workspace_switcher",
     "//components/aerie_tab_model:prefs",
     "//components/favicon/content",
     "//components/prefs",
@@ -171,8 +176,12 @@ source_set("browser_tests") {
     "aerie_sidebar_sleep_browsertest.cc",
     "aerie_sidebar_smart_browsertest.cc",
     "aerie_sidebar_title_browsertest.cc",
+    "aerie_sidebar_workspaces_browsertest.cc",
   ]
   deps = [
+    "//ui/gfx:animation_scale",
+    "//components/aerie_workspaces:list",
+    "//ui/compositor:test_support",
     ":aerie_sidebar",
     "//chrome/browser:browser",
     "//chrome/browser/aerie_tab_model",
@@ -237,8 +246,10 @@ source_set("interactive_tests") {
     "aerie_sidebar_rename_uitest.cc",
     "aerie_sidebar_selection_uitest.cc",
     "aerie_sidebar_sleep_uitest.cc",
+    "aerie_sidebar_workspaces_uitest.cc",
   ]
   deps = [
+    "//ui/gfx:animation_scale",
     ":aerie_sidebar",
     "//base",
     "//base/test:test_support",

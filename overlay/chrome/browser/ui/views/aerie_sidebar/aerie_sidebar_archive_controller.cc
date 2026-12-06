@@ -242,10 +242,12 @@ AerieSidebarArchiveController::ArchivedRows() const {
 }
 
 std::u16string AerieSidebarArchiveController::WorkspaceName(
-    const std::string&) const {
-  // One Workspace today (M2); the records carry the id for when there are more.
+    const std::string& workspace_id) const {
+  // Each row shows the Workspace its tab came from (issue #349).
   aerie_tab_model::TabModel* model = host_->Model();
-  return model ? base::UTF8ToUTF16(model->workspace().name) : std::u16string();
+  const aerie_tab_model::Workspace* workspace =
+      model ? model->GetWorkspace(workspace_id) : nullptr;
+  return workspace ? base::UTF8ToUTF16(workspace->name) : std::u16string();
 }
 
 std::string AerieSidebarArchiveController::ArchiveAfter() const {

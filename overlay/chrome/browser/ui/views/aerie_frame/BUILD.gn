@@ -57,6 +57,8 @@ source_set("aerie_frame") {
     "//chrome/browser/aerie_tab_model",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/views/frame:browser_frame_view",
+    "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/views/frame:browser_view_header",
     "//chrome/common:constants",
     "//components/aerie_frame:corners",
     "//skia",

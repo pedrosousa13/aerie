@@ -46,7 +46,7 @@ class WorkspaceEraseHost;
 // pool, so profile creation does not wait for the disk, and the model works
 // (empty) until the read is merged. An off-the-record profile gets a model that
 // stays in memory.
-class TabModelService : public KeyedService {
+class TabModelService : public KeyedService, public TabModelObserver {
  public:
   explicit TabModelService(Profile* profile);
   TabModelService(const TabModelService&) = delete;
@@ -78,11 +78,39 @@ class TabModelService : public KeyedService {
   std::optional<base::TimeDelta> archive_after() const;
   std::optional<base::TimeDelta> sleep_after() const;
 
-  // Workspaces (issue #343, ADR 0006). Until the many-Workspaces issue lands
-  // the only Workspace is the one record of the Tab Model.
+  // Workspaces (issues #343 and #349, ADR 0006).
   //
-  // The Workspace that a tab with no source tab opens in. Always a valid id.
+  // The Workspace that a tab with no source tab and no window opens in: the
+  // home Workspace (or the test override). Always a valid id.
   std::string active_workspace_id() const;
+  // The active Workspace of `browser` (issue #349): what its sidebar shows and
+  // what a new tab of the window opens in. Always a valid id; the home
+  // Workspace for a null browser.
+  std::string active_workspace_id(const BrowserWindowInterface* browser) const;
+
+  // Switches `browser` to Workspace `id` (issue #349): the sidebar shows its
+  // lists, and the tab of that Workspace the window used last is selected. A
+  // Workspace with no tab in the window gets a New Tab page, made in its
+  // partition. False, and nothing happens, for an unknown id or the Workspace
+  // that is active already.
+  bool SwitchWorkspace(BrowserWindowInterface* browser, const std::string& id);
+  // The window's active Workspace follows its selected tab: selecting a tab of
+  // another Workspace (Ctrl+Tab, a restored archived tab) switches there.
+  // Called by the sidebar when the selection changes.
+  void FollowSelectedTab(BrowserWindowInterface* browser);
+  // The Workspace of `tab`: its record's, else its partition's. Empty for a
+  // tab in no Workspace.
+  std::string WorkspaceOfTab(tabs::TabInterface* tab) const;
+  // Adds a Workspace with the defaults of "New workspace" until the editor
+  // lands (issue #349): `name` and the preset `colour`. Lists it. Returns its
+  // id, or an empty string at the cap (kMaxWorkspaces).
+  std::string AddWorkspace(const std::string& name, const std::string& colour);
+  // Removes Workspace `id` (issue #349): every window that shows it switches to
+  // its neighbour first, then EraseWorkspaceData closes its tabs and erases
+  // its records, partition, history and grants. `done` runs after the erase.
+  // False, with nothing touched and `done` never run, for the home Workspace
+  // or an unknown one.
+  bool RemoveWorkspace(const std::string& id, base::OnceClosure done);
   // The service for a window that has Workspaces, or null: an off-the-record
   // window, a window that is not a normal browser window (popup, app) and a
   // profile with no Tab Model have none. Every Workspace hook starts here.
@@ -150,6 +178,9 @@ class TabModelService : public KeyedService {
   // KeyedService:
   void Shutdown() override;
 
+  // TabModelObserver:
+  void OnWorkspaceAdded(const Workspace& workspace) override;
+
   // The Workspace of the Tab Model; the default id when its own is damaged. What a
   // call with no tab reads (issue #346).
   std::string home_workspace_id() const;
@@ -164,7 +195,7 @@ class TabModelService : public KeyedService {
 
   // The one place a Workspace is added through: lists it, and the next start
   // must not remove the directory of a Workspace that is back.
-  void OnWorkspaceAdded(const aerie_workspaces::WorkspaceId& workspace_id);
+  void ListWorkspace(const aerie_workspaces::WorkspaceId& workspace_id);
   // Runs once when the Tab Model has been read: lists the Workspaces of a
   // profile that has none listed yet.
   void OnModelLoaded(LoadStatus status);

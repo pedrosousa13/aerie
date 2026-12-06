@@ -4,6 +4,9 @@
 
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 
+#include <algorithm>
+#include <iterator>
+
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/strings/string_split.h"
@@ -22,6 +25,13 @@
 #include "chrome/browser/history/history_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_restore.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/common/webui_url_constants.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/base/window_open_disposition.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "components/aerie_design_tokens/aerie_motion.h"
 #include "components/aerie_tab_model/auto_file_controller.h"
@@ -33,7 +43,10 @@
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/security_principal.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
+#include "url/gurl.h"
 
 namespace aerie_tab_model {
 
@@ -61,6 +74,8 @@ TabModelService::TabModelService(Profile* profile)
                    base::ThreadPool::CreateSequencedTaskRunner(
                        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
                         base::TaskShutdownBehavior::BLOCK_SHUTDOWN})) {
+  // Lists every Workspace the model adds (issue #349, ADR 0006 constraint 7).
+  model_.AddObserver(this);
   // The read runs on the pool; only the merge comes back to this sequence.
   persistence_.Load(base::BindOnce(&TabModelService::OnModelLoaded,
                                    base::Unretained(this)));
@@ -171,7 +186,9 @@ void TabModelService::OnTabChanged(const std::string& record_id,
                         base::UTF16ToUTF8(tab->GetTitle()));
 }
 
-TabModelService::~TabModelService() = default;
+TabModelService::~TabModelService() {
+  model_.RemoveObserver(this);
+}
 
 std::optional<base::TimeDelta> TabModelService::archive_after() const {
   return GetArchiveAfter(*profile_->GetPrefs());
@@ -204,6 +221,135 @@ std::string TabModelService::active_workspace_id() const {
   return home_workspace_id();
 }
 
+std::string TabModelService::active_workspace_id(
+    const BrowserWindowInterface* browser) const {
+#if BUILDFLAG(AERIE_TEST_WORKSPACES)
+  if (!test_active_workspace_.empty()) {
+    return test_active_workspace_;
+  }
+#endif
+  if (!browser) {
+    return home_workspace_id();
+  }
+  // The id came from disk: a damaged one must not name a partition.
+  const std::string& id =
+      model_.active_workspace_id(browser->GetSessionID().id());
+  return aerie_workspaces::IsValidWorkspaceId(id) ? id : home_workspace_id();
+}
+
+std::string TabModelService::WorkspaceOfTab(tabs::TabInterface* tab) const {
+  if (!tab) {
+    return std::string();
+  }
+  if (adapter_) {
+    if (const TabRecord* record =
+            model_.GetTab(adapter_->RecordIdForTab(tab))) {
+      return record->workspace_id;
+    }
+  }
+  content::WebContents* contents = tab->GetContents();
+  if (!contents) {
+    return std::string();
+  }
+  return aerie_workspaces::AerieWorkspacePartition::WorkspaceIdOf(
+             contents->GetSiteInstance()
+                 ->GetSecurityPrincipal()
+                 .GetStoragePartitionConfig())
+      .value_or(std::string());
+}
+
+bool TabModelService::SwitchWorkspace(BrowserWindowInterface* browser,
+                                      const std::string& id) {
+  if (!browser || !model_.GetWorkspace(id) ||
+      !aerie_workspaces::IsValidWorkspaceId(id) ||
+      !model_.SetActiveWorkspace(browser->GetSessionID().id(), id)) {
+    return false;
+  }
+  // The tab of the Workspace that the window used last.
+  TabStripModel* strip = browser->GetTabStripModel();
+  int best = TabStripModel::kNoTab;
+  base::TimeTicks best_time;
+  for (int i = 0; i < strip->count(); ++i) {
+    tabs::TabInterface* tab = strip->GetTabAtIndex(i);
+    if (WorkspaceOfTab(tab) != id) {
+      continue;
+    }
+    const base::TimeTicks used =
+        tab->GetContents() ? tab->GetContents()->GetLastActiveTimeTicks()
+                           : base::TimeTicks();
+    if (best == TabStripModel::kNoTab || used > best_time) {
+      best = i;
+      best_time = used;
+    }
+  }
+  if (best != TabStripModel::kNoTab) {
+    strip->ActivateTabAt(best);
+    return true;
+  }
+  // No tab of the Workspace in this window: a New Tab page in its partition,
+  // as chrome::NewTab makes one (no opener, no referrer).
+  NavigateParams params(browser, GURL(chrome::kChromeUINewTabURL),
+                        ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+  params.disposition = WindowOpenDisposition::kNewForegroundTab;
+  params.storage_partition_config =
+      aerie_workspaces::AerieWorkspacePartition::ConfigFor(profile_, id);
+  Navigate(&params);
+  return true;
+}
+
+void TabModelService::FollowSelectedTab(BrowserWindowInterface* browser) {
+  if (!browser) {
+    return;
+  }
+  const std::string workspace =
+      WorkspaceOfTab(browser->GetTabStripModel()->GetActiveTab());
+  if (workspace.empty() || !model_.GetWorkspace(workspace)) {
+    return;
+  }
+  model_.SetActiveWorkspace(browser->GetSessionID().id(), workspace);
+}
+
+std::string TabModelService::AddWorkspace(const std::string& name,
+                                          const std::string& colour) {
+  Workspace workspace;
+  workspace.name = name;
+  workspace.colour = colour;
+  workspace.icon = "ring";
+  workspace.theme = "default";
+  workspace.mode = "default";
+  // The model enforces the cap and the name length; OnWorkspaceAdded lists it.
+  return model_.AddWorkspace(std::move(workspace));
+}
+
+bool TabModelService::RemoveWorkspace(const std::string& id,
+                                      base::OnceClosure done) {
+  std::optional<WorkspaceId> workspace = WorkspaceId::FromString(id);
+  if (!workspace || id == home_workspace_id() || !model_.GetWorkspace(id)) {
+    return false;
+  }
+  // No window may show the Workspace while it is erased: each one switches to
+  // its neighbour, which selects one of that Workspace's tabs.
+  const std::vector<Workspace>& list = model_.workspaces();
+  auto it = std::ranges::find(list, id, &Workspace::id);
+  const std::string neighbour =
+      it != list.begin() ? std::prev(it)->id
+      : std::next(it) != list.end() ? std::next(it)->id
+                                    : home_workspace_id();
+  for (BrowserWindowInterface* browser : GetAllBrowserWindowInterfaces()) {
+    if (browser->GetProfile() == profile_ &&
+        model_.active_workspace_id(browser->GetSessionID().id()) == id) {
+      SwitchWorkspace(browser, neighbour);
+    }
+  }
+  return EraseWorkspaceData(*workspace, std::move(done));
+}
+
+void TabModelService::OnWorkspaceAdded(const Workspace& workspace) {
+  if (std::optional<WorkspaceId> id = WorkspaceId::FromString(workspace.id)) {
+    ListWorkspace(*id);
+  }
+}
+
 std::string TabModelService::home_workspace_id() const {
   // The id came from disk: a damaged one must not name a partition.
   const std::string& id = model_.workspace().id;
@@ -225,7 +371,7 @@ bool TabModelService::WorkspaceExists(std::string_view id) const {
              .Contains(*workspace);
 }
 
-void TabModelService::OnWorkspaceAdded(const WorkspaceId& workspace_id) {
+void TabModelService::ListWorkspace(const WorkspaceId& workspace_id) {
   // The Workspace is back: a directory that waited to be removed holds its new
   // files now, and the next start must not remove them. Every way to add a
   // Workspace goes through here.
@@ -246,6 +392,14 @@ void TabModelService::OnModelLoaded(LoadStatus status) {
   // clean read seeds it: a missing, corrupt or newer file would seed home only.
   if (!profile_->IsOffTheRecord()) {
     aerie_workspaces::WorkspaceList(profile_->GetPrefs()).Seed(model_, status);
+    // Every Workspace of the Tab Model is listed (issue #349): a Workspace that
+    // has no tab yet still owns its partition.
+    for (const Workspace& workspace : model_.workspaces()) {
+      if (std::optional<WorkspaceId> id =
+              WorkspaceId::FromString(workspace.id)) {
+        ListWorkspace(*id);
+      }
+    }
   }
 }
 
@@ -270,7 +424,8 @@ std::vector<WorkspaceId> TabModelService::UsedWorkspaceIds() const {
 bool TabModelService::IsHomeOrActiveWorkspace(
     const WorkspaceId& workspace_id) const {
   return workspace_id.value() == home_workspace_id() ||
-         workspace_id.value() == active_workspace_id();
+         workspace_id.value() == active_workspace_id() ||
+         model_.IsActiveInAnyWindow(workspace_id.value());
 }
 
 bool TabModelService::EraseWorkspaceData(const WorkspaceId& workspace_id,
@@ -306,7 +461,7 @@ bool TabModelService::AddTestWorkspace(const std::string& id) {
   if (!workspace) {
     return false;
   }
-  OnWorkspaceAdded(*workspace);
+  ListWorkspace(*workspace);
   return true;
 }
 

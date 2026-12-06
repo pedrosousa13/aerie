@@ -110,8 +110,25 @@ const ui::NativeTheme& SidebarLookController::native_theme() const {
 
 aerie::tokens::EffectiveLook SidebarLookController::look() const {
   return aerie_look::ComputeEffectiveLook(
-      *profile_->GetPrefs(), model_ ? &model_->workspace() : nullptr,
-      native_theme(), client_->GetLookWidget());
+      *profile_->GetPrefs(), ActiveWorkspace(), native_theme(),
+      client_->GetLookWidget());
+}
+
+void SidebarLookController::SetWindow(aerie_tab_model::WindowId window) {
+  window_ = window;
+}
+
+const aerie_tab_model::Workspace* SidebarLookController::ActiveWorkspace()
+    const {
+  if (!model_) {
+    return nullptr;
+  }
+  if (!window_) {
+    return &model_->workspace();
+  }
+  const aerie_tab_model::Workspace* active =
+      model_->GetWorkspace(model_->active_workspace_id(*window_));
+  return active ? active : &model_->workspace();
 }
 
 void SidebarLookController::OnWorkspaceChanged() {
@@ -182,8 +199,7 @@ void SidebarLookController::SyncBrowserColorSchemeFromMode() {
 }
 
 void SidebarLookController::Apply(bool notify_client) {
-  const aerie_tab_model::Workspace* workspace =
-      model_ ? &model_->workspace() : nullptr;
+  const aerie_tab_model::Workspace* workspace = ActiveWorkspace();
   const aerie::tokens::EffectiveLook next = look();
   const std::string colour = aerie_look::WorkspaceColour(workspace);
   const bool changed =

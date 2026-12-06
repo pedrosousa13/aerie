@@ -357,6 +357,11 @@ void AerieArcImportHandler::HandleImport(const base::ListValue& args) {
   options.untitled_folder_name =
       l10n_util::GetStringUTF8(IDS_SETTINGS_AERIE_ARC_IMPORT_UNTITLED_FOLDER);
   options.fail_at_record_for_testing = fail_at_record_for_testing_;
+  // The import goes into the Workspace the window of this page shows (issue
+  // #349).
+  options.workspace_id = service->active_workspace_id(
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          web_ui()->GetWebContents()));
   std::optional<aerie_tab_model::ArcImportCounts> counts =
       aerie_tab_model::ApplyArcSpacePlan(*service->model(),
                                          parsed_->spaces[index], options);

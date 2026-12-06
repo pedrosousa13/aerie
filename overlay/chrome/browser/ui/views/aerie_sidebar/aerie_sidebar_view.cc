@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "base/auto_reset.h"
+#include "base/i18n/rtl.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ptr_util.h"
@@ -62,6 +63,7 @@
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_row_view.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_tile_view.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_top_row.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_switcher.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/aerie_tab_model/archive.h"
@@ -73,8 +75,10 @@
 #include "components/aerie_sidebar/aerie_sidebar_drag.h"
 #include "components/aerie_sidebar/aerie_sidebar_layout.h"
 #include "components/aerie_sidebar/aerie_sidebar_motion.h"
+#include "components/aerie_sidebar/aerie_sidebar_pane_strip.h"
 #include "components/aerie_sidebar/aerie_sidebar_prefs.h"
 #include "components/aerie_sidebar/aerie_sidebar_tree.h"
+#include "components/aerie_sidebar/aerie_workspace_switcher_model.h"
 #include "components/aerie_tab_model/folder_behaviour.h"
 #include "components/aerie_tab_model/folder_rules.h"
 #include "components/aerie_tab_model/folder_tree.h"
@@ -92,6 +96,7 @@
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/url_util.h"
+#include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
@@ -112,6 +117,7 @@
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/scroll_view.h"
+#include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/layout/fill_layout.h"
@@ -399,6 +405,62 @@ class AerieSidebarView::SlideObserver : public ui::LayerAnimationObserver {
   base::WeakPtrFactory<SlideObserver> weak_factory_{this};
 };
 
+// Ctrl+Shift+1 to 9 and Ctrl+Shift+[ and ] (docs/sidebar-design.md,
+// "Shortcuts"; the Linux and Windows map, macOS waits for #132). Registered
+// with the window's focus manager, like Ctrl+Tab, so that they work wherever
+// the focus is and while the sidebar is hidden. Mouse back and forward and
+// Alt+Left and Alt+Right are not here: they are page Back and Forward and never
+// switch Workspace.
+class AerieSidebarView::WorkspaceKeys : public ui::AcceleratorTarget {
+ public:
+  explicit WorkspaceKeys(AerieSidebarView* view) : view_(view) {}
+  WorkspaceKeys(const WorkspaceKeys&) = delete;
+  WorkspaceKeys& operator=(const WorkspaceKeys&) = delete;
+  ~WorkspaceKeys() override { Detach(); }
+
+  static std::vector<ui::Accelerator> Accelerators() {
+    constexpr int kFlags = ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN;
+    std::vector<ui::Accelerator> keys;
+    for (int i = 0; i < 9; ++i) {
+      keys.emplace_back(static_cast<ui::KeyboardCode>(ui::VKEY_1 + i), kFlags);
+    }
+    keys.emplace_back(ui::VKEY_OEM_4, kFlags);  // [
+    keys.emplace_back(ui::VKEY_OEM_6, kFlags);  // ]
+    return keys;
+  }
+
+  void Attach(views::FocusManager* focus_manager) {
+    if (!focus_manager || focus_manager_ == focus_manager) {
+      return;
+    }
+    Detach();
+    focus_manager_ = focus_manager;
+    for (const ui::Accelerator& key : Accelerators()) {
+      focus_manager_->RegisterAccelerator(
+          key, ui::AcceleratorManager::kNormalPriority, this);
+    }
+  }
+
+  void Detach() {
+    if (focus_manager_) {
+      focus_manager_->UnregisterAccelerators(this);
+      focus_manager_ = nullptr;
+    }
+  }
+
+  // ui::AcceleratorTarget:
+  bool AcceleratorPressed(const ui::Accelerator& accelerator) override {
+    return view_->OnWorkspaceKey(accelerator);
+  }
+  bool CanHandleAccelerators() const override {
+    return view_->model_ != nullptr;
+  }
+
+ private:
+  const raw_ptr<AerieSidebarView> view_;
+  raw_ptr<views::FocusManager> focus_manager_ = nullptr;
+};
+
 AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
                                    base::RepeatingClosure new_tab)
     : browser_(browser),
@@ -457,8 +519,28 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
   pill_->GetViewAccessibility().SetName(
       l10n_util::GetStringUTF16(IDS_AERIE_SIDEBAR_ADDRESS));
 
+  // The tab-list pane of the Workspace (issue #349): Favorites, Pinned, the
+  // New Tab row and Today. It is what slides when the window switches
+  // Workspace, inside a host that clips it while it does. Both have layers of
+  // their own from the start, so that the pane's pixels are there to keep when
+  // a switch begins.
+  pane_host_ = AddChildView(std::make_unique<views::View>());
+  pane_host_->SetLayoutManager(std::make_unique<views::FillLayout>());
+  pane_host_->SetPaintToLayer();
+  pane_host_->layer()->SetFillsBoundsOpaquely(false);
+  auto pane_view = std::make_unique<views::BoxLayoutView>();
+  pane_view->SetOrientation(views::BoxLayout::Orientation::kVertical);
+  pane_view->SetCrossAxisAlignment(
+      views::BoxLayout::CrossAxisAlignment::kStretch);
+  pane_view->SetBetweenChildSpacing(aerie::tokens::kSpace4);
+  views::BoxLayoutView* pane = pane_host_->AddChildView(std::move(pane_view));
+  pane_ = pane;
+  pane_->SetPaintToLayer();
+  pane_->layer()->SetFillsBoundsOpaquely(false);
+  layout->SetFlexForView(pane_host_, 1);
+
   // Favorites (issue #180): a grid of tiles, hidden while it has none.
-  favorites_grid_ = AddChildView(std::make_unique<AerieSidebarFavoritesGrid>());
+  favorites_grid_ = pane->AddChildView(std::make_unique<AerieSidebarFavoritesGrid>());
   favorites_grid_->SetFocusHandler(base::BindRepeating(
       &AerieSidebarView::FocusTileStop, base::Unretained(this)));
   favorites_grid_->GetViewAccessibility().SetRole(ax::mojom::Role::kGrid);
@@ -468,7 +550,7 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
   favorites_grid_->SetVisible(false);
   // The hairline under Favorites: the drop target for "the end of Favorites"
   // when the grid is empty or not (issue #182).
-  favorites_divider_ = AddChildView(std::make_unique<AerieSidebarSectionDivider>(
+  favorites_divider_ = pane->AddChildView(std::make_unique<AerieSidebarSectionDivider>(
       palette_, l10n_util::GetStringUTF16(IDS_AERIE_SIDEBAR_FAVORITES)));
 
   // Pinned (issue #180): a flat list of rows above the New Tab row. It scrolls
@@ -476,7 +558,7 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
   // Today list off the sidebar.
   constexpr int kPinnedRingRoom = static_cast<int>(
       aerie::tokens::kSizeFocusRingOffset + aerie::tokens::kSizeFocusRingWidth);
-  pinned_scroll_ = AddChildView(std::make_unique<views::ScrollView>(
+  pinned_scroll_ = pane->AddChildView(std::make_unique<views::ScrollView>(
       views::ScrollView::ScrollWithLayers::kDisabled));
   pinned_scroll_->SetBackgroundColor(std::nullopt);
   pinned_scroll_->ClipHeightTo(
@@ -500,11 +582,11 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
   pinned_list_ = pinned_scroll_->SetContents(std::move(pinned));
   pinned_scroll_->SetVisible(false);
   // The hairline under Pinned, above the New Tab row and Today.
-  pinned_divider_ = AddChildView(std::make_unique<AerieSidebarSectionDivider>(
+  pinned_divider_ = pane->AddChildView(std::make_unique<AerieSidebarSectionDivider>(
       palette_, l10n_util::GetStringUTF16(IDS_AERIE_SIDEBAR_PINNED)));
 
   // New Tab row.
-  new_tab_row_ = AddChildView(std::make_unique<views::LabelButton>(
+  new_tab_row_ = pane->AddChildView(std::make_unique<views::LabelButton>(
       base::BindRepeating(
           [](AerieSidebarView* self) { self->new_tab_.Run(); },
           base::Unretained(this)),
@@ -521,7 +603,8 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
   // Today.
   // The heading, and at its end the number of sleeping tabs with an estimate of
   // the memory they freed (issue #179). The estimate's tooltip says it is one.
-  auto* today_header = AddChildView(std::make_unique<views::BoxLayoutView>());
+  auto* today_header =
+      pane->AddChildView(std::make_unique<views::BoxLayoutView>());
   today_header_ = today_header;
   today_header->SetOrientation(views::BoxLayout::Orientation::kHorizontal);
   today_heading_ = today_header->AddChildView(std::make_unique<views::Label>(
@@ -554,7 +637,7 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
   AerieSidebarFocusRing::InstallOnButton(clear_button_, aerie::tokens::kRadiusMd);
   clear_button_->set_context_menu_controller(this);
 
-  scroll_ = AddChildView(std::make_unique<views::ScrollView>(
+  scroll_ = pane->AddChildView(std::make_unique<views::ScrollView>(
       views::ScrollView::ScrollWithLayers::kDisabled));
   scroll_->SetBackgroundColor(std::nullopt);
   // A bounded scroll view sizes its contents to its width; the box layout
@@ -593,7 +676,7 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
   scroll_->set_context_menu_controller(this);
   pinned_scroll_->set_context_menu_controller(this);
   today_header->set_context_menu_controller(this);
-  layout->SetFlexForView(scroll_, 1);
+  pane->SetFlexForView(scroll_, 1);
 
   // The toast: one short message, polite for a screen reader (docs/sidebar-
   // design.md, "Roles and names").
@@ -639,8 +722,18 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
       base::BindRepeating(&AerieSidebarView::UpdateRows,
                           base::Unretained(this)));
 
-  // Bottom bar: a placeholder until the Archive button and the Workspace
-  // switcher come. The toolbar's remaining buttons (extensions, profile, menu)
+  // The Workspace switcher (issue #349): one icon per Workspace and "New
+  // workspace", in a row of its own just above the bottom bar, so that nine
+  // icons fit beside nothing else at the narrowest width.
+  workspace_switcher_ = AddChildView(std::make_unique<AerieWorkspaceSwitcher>(
+      base::BindRepeating(&AerieSidebarView::SwitchToWorkspace,
+                          base::Unretained(this)),
+      base::BindRepeating(&AerieSidebarView::CreateWorkspace,
+                          base::Unretained(this))));
+  workspace_switcher_->SetVisible(model_ != nullptr &&
+                                  !browser_->GetProfile()->IsOffTheRecord());
+
+  // Bottom bar: the Archive button, and the toolbar's remaining buttons. The toolbar's remaining buttons (extensions, profile, menu)
   // sit in it so that they stay reachable.
   bottom_bar_ = AddChildView(std::make_unique<views::View>());
   auto* bottom_layout =
@@ -670,6 +763,7 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
 
   browser_->GetTabStripModel()->AddObserver(this);
 
+  workspace_keys_ = std::make_unique<WorkspaceKeys>(this);
   if (model_) {
     today_list_ = std::make_unique<aerie_sidebar::TodayList>(model_, this);
     favorites_notifier_ = std::make_unique<SectionNotifier>(this);
@@ -678,6 +772,12 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
     pinned_notifier_ = std::make_unique<SectionNotifier>(this);
     pinned_list_model_ = std::make_unique<aerie_sidebar::TodayList>(
         model_, pinned_notifier_.get(), aerie_tab_model::Section::kPinned);
+    // The lists show the window's active Workspace (issue #349).
+    shown_workspace_id_ = ActiveWorkspaceId();
+    for (aerie_sidebar::TodayList* list :
+         {today_list_.get(), favorites_list_.get(), pinned_list_model_.get()}) {
+      list->SetWorkspace(shown_workspace_id_);
+    }
   }
   // The close tooltip of a pinned row names what the setting does now.
   pref_registrar_.Init(browser_->GetProfile()->GetPrefs());
@@ -763,7 +863,10 @@ AerieSidebarView::~AerieSidebarView() {
   if (rename_popover_) {
     rename_popover_->CancelRename();
   }
+  EndPaneSlide();
   if (model_) {
+    // The window is gone: so is its active Workspace (issue #349).
+    model_->ForgetWindow(browser_->GetSessionID().id());
     model_->RemoveObserver(this);
   }
   if (auto_file_) {
@@ -854,6 +957,7 @@ void AerieSidebarView::ShowPeekToast(bool kept_open) {
 void AerieSidebarView::AddedToWidget() {
   views::View::AddedToWidget();
   recent_tabs_->Attach();
+  workspace_keys_->Attach(GetFocusManager());
   // AerieSidebarView -> the content area of the region -> the region.
   if (parent() && parent()->parent()) {
     region_observation_.Observe(parent()->parent());
@@ -876,6 +980,8 @@ void AerieSidebarView::AddedToWidget() {
 
 void AerieSidebarView::RemovedFromWidget() {
   recent_tabs_->Detach();
+  workspace_keys_->Detach();
+  EndPaneSlide();
   hover_card_->Hide();
   region_observation_.Reset();
   if (slide_observer_) {
@@ -1172,8 +1278,9 @@ bool AerieSidebarView::IsPositionInWindowCaption(
 }
 
 aerie_sidebar::SidebarPalette AerieSidebarView::ResolvePalette() const {
+  // The Workspace the window shows gives the colour (issue #349).
   const aerie_tab_model::Workspace* workspace =
-      model_ ? &model_->workspace() : nullptr;
+      model_ ? model_->GetWorkspace(ActiveWorkspaceId()) : nullptr;
   // The constructor asks before the view is in a window, and View::
   // GetNativeTheme() then reports the fall-through to the global theme with
   // DumpWithoutCrashing() (issue #247).
@@ -1236,6 +1343,7 @@ void AerieSidebarView::ApplyPalette() {
   toast_undo_->SetEnabledTextColors(palette_.text);
   toast_dont_file_->SetEnabledTextColors(palette_.text);
   clear_button_->SetEnabledTextColors(palette_.text_muted);
+  UpdateWorkspaceSwitcher();
   // The favicon of a tab without one is drawn in the muted text colour.
   UpdateRows();
 }
@@ -1251,6 +1359,15 @@ void AerieSidebarView::OnWorkspaceChanged(const aerie_tab_model::Workspace&) {
 }
 
 void AerieSidebarView::OnModelLoaded() {
+  // The stored Workspaces replaced the fresh one: the lists follow the
+  // window's active Workspace as read.
+  if (model_ && today_list_) {
+    shown_workspace_id_ = ActiveWorkspaceId();
+    for (aerie_sidebar::TodayList* list :
+         {today_list_.get(), favorites_list_.get(), pinned_list_model_.get()}) {
+      list->SetWorkspace(shown_workspace_id_);
+    }
+  }
   smart_all_dirty_ = true;
   ScheduleSync();
   ApplyPalette();
@@ -1323,7 +1440,8 @@ std::vector<aerie_tab_model::TreeRow> AerieSidebarView::WantedRows(
     return FindTab(id) != nullptr;
   };
   std::vector<aerie_tab_model::TreeRow> rows =
-      aerie_tab_model::BuildVisibleRows(*model_, section, listed);
+      aerie_tab_model::BuildVisibleRows(*model_, section, listed,
+                                        ActiveWorkspaceId());
   // Smart folders (issue #140) show tabs that are not their children in the
   // model.
   if (smart_index_.HasSmartFolders()) {
@@ -2409,7 +2527,9 @@ gfx::Rect AerieSidebarView::TodayTopSlot() const {
 bool AerieSidebarView::CanAnimateRows() const {
   // No animation before the window is interactive, and none while a session
   // comes back: those rows appear as they are.
-  return GetWidget() && GetWidget()->IsVisible() &&
+  // Nor while the window switches Workspace (issue #349): the new pane slides
+  // in whole, and only the two panes move.
+  return GetWidget() && GetWidget()->IsVisible() && !switching_workspace_ &&
          !SessionRestore::IsRestoring(browser_->GetProfile());
 }
 
@@ -3095,7 +3215,8 @@ std::string AerieSidebarView::CreateFolderIn(
   }
   const std::string id = aerie_tab_model::CreateFolder(
       *model_, section, parent_folder_id,
-      l10n_util::GetStringUTF8(IDS_AERIE_SIDEBAR_NEW_FOLDER));
+      l10n_util::GetStringUTF8(IDS_AERIE_SIDEBAR_NEW_FOLDER),
+      ActiveWorkspaceId());
   if (!id.empty()) {
     RenameNewFolderSoon(id);
   }
@@ -3366,7 +3487,8 @@ void AerieSidebarView::ShowRowContextMenu(
     options.move_out.shown = in_folder;
     options.stop_rule.shown = record->filed_by.has_value();
     for (const aerie_tab_model::FolderChoice& choice :
-         aerie_tab_model::FolderChoices(*model_, section)) {
+         aerie_tab_model::FolderChoices(*model_, section,
+                                        record->workspace_id)) {
       if (choice.id == record->parent) {
         continue;
       }
@@ -3742,7 +3864,8 @@ void AerieSidebarView::ClearToday(bool close_only) {
   auto listed = [this](const std::string& id) { return FindTab(id) != nullptr; };
   std::vector<ClearedTab> tabs;
   for (const aerie_tab_model::TreeRow& row : aerie_tab_model::BuildAllRows(
-           *model_, aerie_tab_model::Section::kToday, listed)) {
+           *model_, aerie_tab_model::Section::kToday, listed,
+           ActiveWorkspaceId())) {
     if (row.is_folder || row.smart_member) {
       continue;
     }
@@ -4309,7 +4432,8 @@ void AerieSidebarView::ShowSelectionContextMenu(
       options.move_to_new_folder.tooltip = TooDeepTooltip();
     }
     for (const aerie_tab_model::FolderChoice& choice :
-         aerie_tab_model::FolderChoices(*model_, *section)) {
+         aerie_tab_model::FolderChoices(*model_, *section,
+                                        ActiveWorkspaceId())) {
       AerieSidebarContextMenu::MoveTarget target;
       target.folder_id = choice.id;
       target.label = std::u16string(choice.level > 1 ? 2 * (choice.level - 1) : 0,
@@ -4493,6 +4617,14 @@ void AerieSidebarView::OnTabStripModelChanged(
     ScheduleSync();
   }
   if (selection.active_tab_changed()) {
+    // The window shows the Workspace of the tab it selects (issue #349): a tab
+    // of another Workspace (Ctrl+Tab, a link, a restored tab) switches there.
+    if (auto* service = aerie_tab_model::TabModelServiceFactory::GetForProfile(
+            browser_->GetProfile());
+        service && model_ && browser_->GetType() ==
+                                 BrowserWindowInterface::TYPE_NORMAL) {
+      service->FollowSelectedTab(browser_);
+    }
     UpdateRows();
     UpdateTabStop();
   }
@@ -4502,6 +4634,237 @@ void AerieSidebarView::OnTabChangedAt(tabs::TabInterface* tab,
                                       TabChangeType change_type) {
   UpdateSmartTab(tab);
   UpdateRows();
+}
+
+// Workspaces (issue #349) -----------------------------------------------------
+
+std::string AerieSidebarView::ActiveWorkspaceId() const {
+  if (!model_) {
+    return std::string();
+  }
+  return model_->active_workspace_id(browser_->GetSessionID().id());
+}
+
+void AerieSidebarView::SwitchToWorkspace(const std::string& id) {
+  auto* service = aerie_tab_model::TabModelServiceFactory::GetForProfile(
+      browser_->GetProfile());
+  if (service) {
+    service->SwitchWorkspace(browser_, id);
+  }
+}
+
+void AerieSidebarView::CreateWorkspace() {
+  auto* service = aerie_tab_model::TabModelServiceFactory::GetForProfile(
+      browser_->GetProfile());
+  if (!service || !model_) {
+    return;
+  }
+  std::vector<std::string> ids;
+  for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
+    ids.push_back(workspace.id);
+  }
+  const aerie_sidebar::WorkspaceSwitcherModel switcher(std::move(ids),
+                                                       ActiveWorkspaceId());
+  if (!switcher.CanCreate()) {
+    return;
+  }
+  // Until the editor lands (docs/sidebar-design.md, "Switcher"): "Workspace N"
+  // in the next preset, and the window goes there.
+  const aerie_sidebar::NewWorkspaceDefaults defaults = switcher.NewDefaults();
+  const std::string id = service->AddWorkspace(
+      l10n_util::GetStringFUTF8(IDS_AERIE_WORKSPACE_DEFAULT_NAME,
+                                base::NumberToString16(defaults.number)),
+      defaults.colour);
+  if (!id.empty()) {
+    SwitchToWorkspace(id);
+  }
+}
+
+bool AerieSidebarView::OnWorkspaceKey(const ui::Accelerator& accelerator) {
+  if (!model_) {
+    return false;
+  }
+  std::vector<std::string> ids;
+  for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
+    ids.push_back(workspace.id);
+  }
+  const aerie_sidebar::WorkspaceSwitcherModel switcher(std::move(ids),
+                                                       ActiveWorkspaceId());
+  std::optional<std::string> target;
+  const ui::KeyboardCode key = accelerator.key_code();
+  if (key == ui::VKEY_OEM_4) {
+    target = switcher.Previous();
+  } else if (key == ui::VKEY_OEM_6) {
+    target = switcher.Next();
+  } else if (key >= ui::VKEY_1 && key <= ui::VKEY_9) {
+    target = switcher.AtNumber(key - ui::VKEY_1 + 1);
+  }
+  if (target) {
+    SwitchToWorkspace(*target);
+  }
+  // The key is the switcher's even at the last Workspace: there is no
+  // wrap-around, and nothing else gets it.
+  return true;
+}
+
+void AerieSidebarView::UpdateWorkspaceSwitcher() {
+  if (!workspace_switcher_ || !model_) {
+    return;
+  }
+  std::vector<std::string> ids;
+  for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
+    ids.push_back(workspace.id);
+  }
+  const aerie_sidebar::WorkspaceSwitcherModel switcher(ids,
+                                                       ActiveWorkspaceId());
+  // Each icon in its own Workspace accent: the colour of the Workspace drawn in
+  // the theme and mode the window has now.
+  const ui::NativeTheme& native_theme =
+      GetWidget() ? *GetNativeTheme()
+                  : *ui::NativeTheme::GetInstanceForNativeUi();
+  std::vector<AerieWorkspaceSwitcher::Entry> entries;
+  for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
+    const aerie::tokens::EffectiveLook look = aerie_look::ComputeEffectiveLook(
+        *browser_->GetProfile()->GetPrefs(), &workspace, native_theme,
+        GetWidget());
+    AerieWorkspaceSwitcher::Entry entry;
+    entry.id = workspace.id;
+    entry.name = base::UTF8ToUTF16(workspace.name);
+    entry.accent = aerie_sidebar::ResolveSidebarPalette(
+                       look.theme, look.mode,
+                       aerie_look::WorkspaceColour(&workspace))
+                       .accent;
+    entries.push_back(std::move(entry));
+  }
+  workspace_switcher_->Update(entries, ActiveWorkspaceId(),
+                              switcher.ShowsIcons(), switcher.CanCreate(),
+                              palette_);
+}
+
+void AerieSidebarView::OnWorkspaceAdded(const aerie_tab_model::Workspace&) {
+  UpdateWorkspaceSwitcher();
+}
+
+void AerieSidebarView::OnWorkspaceRemoved(const aerie_tab_model::Workspace&) {
+  UpdateWorkspaceSwitcher();
+}
+
+void AerieSidebarView::OnWorkspacesReordered() {
+  UpdateWorkspaceSwitcher();
+}
+
+void AerieSidebarView::OnActiveWorkspaceChanged(
+    aerie_tab_model::WindowId window,
+    const std::string& workspace_id) {
+  if (!model_ || window != browser_->GetSessionID().id() ||
+      workspace_id == shown_workspace_id_) {
+    return;
+  }
+  // The direction follows the Workspace order, as the strip is drawn: mirrored
+  // in a right-to-left window.
+  std::vector<std::string> ids;
+  for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
+    ids.push_back(workspace.id);
+  }
+  const aerie_sidebar::WorkspaceSwitcherModel order(ids, workspace_id);
+  const int direction = aerie_sidebar::StripDirection(
+      order.IndexOf(shown_workspace_id_), order.IndexOf(workspace_id),
+      base::i18n::IsRTL());
+  // The outgoing pane's pixels are kept before the lists change.
+  const bool slide = BeginPaneSlide();
+  shown_workspace_id_ = workspace_id;
+  {
+    base::AutoReset<bool> switching(&switching_workspace_, true);
+    for (aerie_sidebar::TodayList* list :
+         {today_list_.get(), favorites_list_.get(), pinned_list_model_.get()}) {
+      list->SetWorkspace(workspace_id);
+    }
+    // At once, not on the next task: the incoming pane is whole when it
+    // starts to move.
+    sync_pending_ = false;
+    SyncAll(/*allow_flip=*/false);
+  }
+  ApplyPalette();
+  if (slide) {
+    RunPaneSlide(direction);
+  }
+  if (const aerie_tab_model::Workspace* shown =
+          model_->GetWorkspace(workspace_id)) {
+    GetViewAccessibility().AnnounceText(l10n_util::GetStringFUTF16(
+        IDS_AERIE_WORKSPACE_SWITCHED, base::UTF8ToUTF16(shown->name)));
+  }
+}
+
+bool AerieSidebarView::BeginPaneSlide() {
+  EndPaneSlide();
+  if (!pane_ || !pane_->layer() || !pane_host_->layer() || !GetWidget() ||
+      !GetWidget()->IsVisible() || pane_->width() <= 0 ||
+      SessionRestore::IsRestoring(browser_->GetProfile())) {
+    return false;
+  }
+  // The pane's layer is handed over with the pixels it has; the pane gets a
+  // fresh layer, painted with the incoming Workspace. The old one stays above
+  // it, in the same place (ui::LayerOwner::RecreateLayer).
+  outgoing_pane_ = pane_->RecreateLayer();
+  if (!outgoing_pane_) {
+    return false;
+  }
+  pane_host_->layer()->SetMasksToBounds(true);
+  pane_->SchedulePaint();
+  return true;
+}
+
+void AerieSidebarView::RunPaneSlide(int direction) {
+  if (!outgoing_pane_ || !pane_->layer()) {
+    EndPaneSlide();
+    return;
+  }
+  const PrefService* prefs = browser_->GetProfile()->GetPrefs();
+  const bool reduced = aerie::motion::ShouldReduceMotion(prefs);
+  const aerie_sidebar::PaneStripMotion plan =
+      aerie_sidebar::WorkspaceSwitchMotion(pane_->width(), direction, reduced);
+  if (!plan.animate_transform && !plan.animate_opacity) {
+    EndPaneSlide();
+    return;
+  }
+  aerie::motion::LayerMotion out;
+  aerie::motion::LayerMotion in;
+  if (plan.animate_transform) {
+    // The strip: both panes move one pane width, and nothing else moves.
+    gfx::Transform out_to;
+    out_to.Translate(plan.outgoing_to_x, 0);
+    out.transform = out_to;
+    gfx::Transform in_from;
+    in_from.Translate(plan.incoming_from_x, 0);
+    pane_->layer()->SetTransform(in_from);
+    in.transform = gfx::Transform();
+  } else {
+    // Reduced motion: a crossfade, nothing moves.
+    out.opacity = plan.outgoing_to_opacity;
+    pane_->layer()->SetOpacity(plan.incoming_from_opacity);
+    in.opacity = 1.f;
+  }
+  pane_out_motion_ = aerie::motion::AnimateLayer(
+      outgoing_pane_.get(), out, plan.duration, plan.easing, prefs);
+  pane_in_motion_ = aerie::motion::AnimateLayer(
+      pane_->layer(), in, plan.duration, plan.easing, prefs);
+  pane_slide_timer_.Start(
+      FROM_HERE, base::Milliseconds(plan.duration_ms),
+      base::BindOnce(&AerieSidebarView::EndPaneSlide, base::Unretained(this)));
+}
+
+void AerieSidebarView::EndPaneSlide() {
+  pane_slide_timer_.Stop();
+  pane_out_motion_.Abort();
+  pane_in_motion_.Abort();
+  if (pane_ && pane_->layer()) {
+    pane_->layer()->SetTransform(gfx::Transform());
+    pane_->layer()->SetOpacity(1.f);
+  }
+  if (pane_host_ && pane_host_->layer()) {
+    pane_host_->layer()->SetMasksToBounds(false);
+  }
+  outgoing_pane_.reset();
 }
 
 BEGIN_METADATA(AerieSidebarView)

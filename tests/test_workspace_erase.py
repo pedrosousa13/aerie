@@ -24,6 +24,9 @@ ERASE_ALLOWED = {
     "overlay/chrome/browser/aerie_tab_model/workspace_erase_host.h",
     "overlay/chrome/browser/aerie_tab_model/workspace_erase_host.cc",
     "overlay/components/aerie_tab_model/tab_model_prefs.h",  # a comment
+    "overlay/components/aerie_tab_model/tab_model.h",  # a comment (issue #349, RemoveWorkspace)
+    # Issue #349: TabModelService::RemoveWorkspace, the browser UI's way in, is tested here.
+    "overlay/chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_workspaces_browsertest.cc",
     "overlay/components/aerie_workspaces/workspace_eraser.h",
     "overlay/components/aerie_workspaces/workspace_eraser.cc",
     "overlay/components/aerie_workspaces/workspace_eraser_unittest.cc",
