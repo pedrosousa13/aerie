@@ -27,7 +27,9 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/color/aerie/aerie_color_mixer.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/aerie_frame/frame_tint_view.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_view.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_switcher.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -44,6 +46,8 @@
 #include "content/public/test/browser_test_utils.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "ui/base/accelerators/accelerator.h"
+#include "ui/color/color_id.h"
+#include "ui/color/color_provider.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animation_element.h"
 #include "ui/compositor/layer_animator.h"
@@ -281,6 +285,40 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   EXPECT_EQ(sidebar()->ActiveWorkspaceId(), b);
   EXPECT_TRUE(CtrlShift(ui::VKEY_1));
   EXPECT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+}
+
+// The frame tint and the focus ring of the address field (the mixer's accent)
+// follow the window's active Workspace at once (docs/sidebar-design.md
+// "Switching"): a switch by shortcut to a Workspace of another colour paints
+// the frame in that colour, and back.
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       FrameAndAccentFollowTheActiveWorkspace) {
+  FrameTintView* tint = browser_view()->frame_tint_view_for_testing();
+  ASSERT_TRUE(tint);
+  ASSERT_EQ(model()->workspace().colour, "dusk");
+  const std::string work = AddWorkspace("Work");
+  ASSERT_EQ(model()->GetWorkspace(work)->colour, "tide");
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+  EXPECT_EQ(tint->inputs_for_testing().colour, "dusk");
+  EXPECT_EQ(aerie_color::GetActiveLook().colour, "dusk");
+  const SkColor dusk_ring = browser_view()->GetColorProvider()->GetColor(
+      ui::kColorFocusableBorderFocused);
+
+  EXPECT_TRUE(CtrlShift(ui::VKEY_2));
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), work);
+  EXPECT_EQ(tint->inputs_for_testing().colour, "tide");
+  EXPECT_EQ(aerie_color::GetActiveLook().colour, "tide");
+  EXPECT_NE(browser_view()->GetColorProvider()->GetColor(
+                ui::kColorFocusableBorderFocused),
+            dusk_ring);
+
+  EXPECT_TRUE(CtrlShift(ui::VKEY_1));
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+  EXPECT_EQ(tint->inputs_for_testing().colour, "dusk");
+  EXPECT_EQ(aerie_color::GetActiveLook().colour, "dusk");
+  EXPECT_EQ(browser_view()->GetColorProvider()->GetColor(
+                ui::kColorFocusableBorderFocused),
+            dusk_ring);
 }
 
 // Mouse back and forward and Alt+Left and Alt+Right are page Back and

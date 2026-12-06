@@ -179,6 +179,8 @@ source_set("browser_tests") {
     "aerie_sidebar_workspaces_browsertest.cc",
   ]
   deps = [
+    "//chrome/browser/ui/color/aerie:mixer",
+    "//chrome/browser/ui/views/aerie_frame",
     "//ui/gfx:animation_scale",
     "//components/aerie_workspaces:list",
     "//ui/compositor:test_support",
