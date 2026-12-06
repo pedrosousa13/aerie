@@ -4,6 +4,8 @@
 
 #include "components/aerie_tab_model/arc_import.h"
 
+#include <algorithm>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -362,10 +364,10 @@ TEST(ArcImportParserTest, ASpaceListPastTheCapIsCut) {
 }
 
 TEST(ArcImportParserTest, ManySpacesOverOneContainerDoNotCopyItManyTimes) {
-  // One container of 3000 tabs with long addresses, and 100 Spaces that all
-  // name it (issue #277).
+  // One container of 750 tabs with long addresses (about 6 MB, under the file
+  // cap), and 100 Spaces that all name it (issue #277).
   base::ListValue items;
-  AppendBigContainer(&items, "p", 3000);
+  AppendBigContainer(&items, "p", 750);
   base::Value file = MakeFile(std::move(items), NSpaceList(100, "p"));
   std::optional<std::string> json = base::WriteJson(file);
   ASSERT_TRUE(json.has_value());
@@ -376,7 +378,7 @@ TEST(ArcImportParserTest, ManySpacesOverOneContainerDoNotCopyItManyTimes) {
   EXPECT_LE(result.PlanBytes(), kArcMaxPlanBytes);
   ASSERT_GE(result.spaces.size(), 1u);
   EXPECT_LT(result.spaces.size(), 100u);
-  EXPECT_EQ(result.spaces[0].PinnedTabCount(), 3000);
+  EXPECT_EQ(result.spaces[0].PinnedTabCount(), 750);
   // Every Space that is not kept is counted.
   EXPECT_EQ(static_cast<size_t>(
                 Count(result.file_skipped, ArcSkipReason::kTooMany)),
@@ -384,10 +386,10 @@ TEST(ArcImportParserTest, ManySpacesOverOneContainerDoNotCopyItManyTimes) {
 }
 
 TEST(ArcImportParserTest, ASpaceOverTheByteBudgetDropsEveryLaterSpaceToo) {
-  // Two Spaces fit (about 25 MB each); the third does not; the fourth names
+  // Two Spaces fit (about 6 MB each); the third does not; the fourth names
   // another, small container and would fit, but is dropped too.
   base::ListValue items;
-  AppendBigContainer(&items, "p", 3000);
+  AppendBigContainer(&items, "p", 750);
   items.Append(TabItem("small", "q", "https://example.com/small"));
   items.Append(FolderItem("q", "", {"small"}));
   base::ListValue spaces = NSpaceList(3, "p");
@@ -544,8 +546,85 @@ TEST(ArcImportParserTest, TitlesAreCleanedAndCut) {
   EXPECT_EQ(SanitizeArcTitle(fits), fits);
 }
 
+namespace {
+
+// One tab record shaped like Arc's own: upper-case UUIDs for the id and its
+// parent, Arc's timestamps and flags, an address of about 100 characters and a
+// title of about 60. About 600 bytes of JSON with its id before it.
+base::DictValue RealShapedTab(int i, const std::string& parent) {
+  const std::string n = base::NumberToString(i);
+  const std::string pad(8 - std::min<size_t>(8, n.size()), '0');
+  base::DictValue tab;
+  tab.Set("savedURL", base::StrCat({"https://www.example.com/some/path/to/a/",
+                                    "page?with=query&and=more-", pad, n,
+                                    "-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}));
+  tab.Set("savedTitle", base::StrCat({"A page title of a typical length ", n,
+                                      " - Example"}));
+  tab.Set("timeLastActiveAt", 741234567.123456);
+  tab.Set("savedMuteStatus", "allowAudio");
+  tab.Set("activeTabBeforeCreationID", "3F2504E0-4F89-11D3-9A0C-0305E82C3301");
+  base::DictValue data;
+  data.Set("tab", std::move(tab));
+  base::DictValue item;
+  item.Set("id", base::StrCat({"6B29FC40-CA47-1067-B31D-", pad, n, "0000"}));
+  item.Set("parentID", parent);
+  item.Set("childrenIds", base::ListValue());
+  item.Set("title", base::Value());
+  item.Set("createdAt", 741234567.123456);
+  item.Set("isUnread", false);
+  item.Set("originatingDevice", "9C5B94B1-35AD-49BB-B118-8E8FC24ABF80");
+  item.Set("data", std::move(data));
+  return item;
+}
+
+}  // namespace
+
+TEST(ArcImportParserTest, ALargeRealShapedSidebarFitsUnderTheFileCap) {
+  // 9000 tabs in 90 folders of 100, in one Space: far more than a real
+  // sidebar, close to the item budget. Written as JSON, it must fit under the
+  // file cap and still parse into records (issue #278).
+  constexpr int kFolders = 90;
+  constexpr int kTabsPerFolder = 100;
+  const std::string root = "E621E1F8-C36C-495A-93FC-0C247A3E6E5F";
+  base::ListValue items;
+  std::vector<std::string> folder_ids;
+  for (int f = 0; f < kFolders; ++f) {
+    const std::string folder_id = base::StrCat(
+        {"A1B2C3D4-0000-4000-8000-", base::NumberToString(100000000000 + f)});
+    folder_ids.push_back(folder_id);
+    std::vector<std::string> tab_ids;
+    for (int t = 0; t < kTabsPerFolder; ++t) {
+      base::DictValue tab = RealShapedTab(f * kTabsPerFolder + t, folder_id);
+      const std::string id = *tab.FindString("id");
+      tab_ids.push_back(id);
+      items.Append(id);
+      items.Append(std::move(tab));
+    }
+    items.Append(folder_id);
+    items.Append(FolderItem(folder_id, root, tab_ids));
+  }
+  items.Append(root);
+  items.Append(FolderItem(root, "", folder_ids));
+  std::optional<std::string> json =
+      base::WriteJson(MakeFile(std::move(items), OneSpaceList(root)));
+  ASSERT_TRUE(json.has_value());
+  EXPECT_GT(json->size(), 4u * 1024 * 1024);
+  EXPECT_LE(json->size(), kArcMaxFileBytes);
+
+  std::optional<base::Value> value = ParseUntrustedJson(*json);
+  ASSERT_TRUE(value.has_value());
+  ArcParseResult result = ParseArcSidebar(*value);
+  ASSERT_FALSE(result.error.has_value());
+  ASSERT_EQ(result.spaces.size(), 1u);
+  EXPECT_EQ(result.spaces[0].PinnedTabCount(), kFolders * kTabsPerFolder);
+  EXPECT_EQ(Count(result.file_skipped, ArcSkipReason::kTooMany), 0);
+  EXPECT_LE(result.PlanBytes(), kArcMaxPlanBytes);
+}
+
 TEST(ArcImportParserTest, TheLimitsAreTheOnesInTheIssue) {
-  EXPECT_EQ(kArcMaxFileBytes, 32u * 1024 * 1024);
+  // Issue #278: 8 MiB, down from 32 MiB.
+  EXPECT_EQ(kArcMaxFileBytes, 8u * 1024 * 1024);
+  EXPECT_EQ(kArcMaxPlanBytes, 16u * 1024 * 1024);
   EXPECT_EQ(kArcMaxSpaces, 100u);
   EXPECT_EQ(kArcMaxItems, 10'000u);
   EXPECT_EQ(kArcMaxDepth, 32);

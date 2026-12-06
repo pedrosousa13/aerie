@@ -6,7 +6,7 @@ Issue #171. The element, settings-aerie-arc-import-row, is a Lit element in the 
 (chrome/browser/resources/settings/people_page/aerie_arc_import_row.*). It sits under the
 "Import bookmarks and settings" row of the People page. A click asks AerieArcImportHandler
 (overlay, chrome/browser/ui/webui/aerie_arc_import), a plain message handler on chrome://settings
-only, to open the system file chooser on a .json file, to read it (at most 32 MiB) and to parse it
+only, to open the system file chooser on a .json file, to read it (at most 8 MiB) and to parse it
 on a thread-pool sequence. The dialog lets the user pick one Space and shows what was added and
 what was left out. The page can name no path. The import writes records to the Tab Model and makes
 unloaded tabs; it loads nothing. The strings are in the overlay's aerie_arc_import_strings.grdp,

@@ -59,8 +59,15 @@ class DocumentTest(unittest.TestCase):
         self.assertRegex(DOC, r"https://github\.com/pauljoda/Crest/blob/[0-9a-f]{40}/")
 
     def test_it_names_the_limits_of_the_issue(self):
-        for text in ("32 MiB", "| Spaces | 100", "10 000", "| Depth of the item tree | 32", "1024"):
+        for text in ("| File size | 8 MiB", "| Spaces | 100", "10 000", "| Depth of the item tree | 32", "1024"):
             self.assertIn(text, DOC)
+
+    def test_no_32_mib_file_cap_is_left(self):
+        # Issue #278 lowered the file cap from 32 MiB to 8 MiB.
+        self.assertNotIn("32 MiB", DOC)
+        self.assertNotIn("64 MiB", DOC)
+        strings = (HANDLER_DIR / "aerie_arc_import_strings.grdp").read_text(encoding="utf-8")
+        self.assertIn("That file is over 8 MB.", strings)
 
     def test_it_says_where_json_is_parsed_and_why(self):
         self.assertIn("ParseUntrustedJson", DOC)
@@ -70,7 +77,7 @@ class DocumentTest(unittest.TestCase):
 class LimitsTest(unittest.TestCase):
     def test_the_header_holds_the_limits_of_the_issue(self):
         header = (COMPONENT / "arc_import.h").read_text(encoding="utf-8")
-        self.assertIn("kArcMaxFileBytes = 32u * 1024 * 1024", header)
+        self.assertIn("kArcMaxFileBytes = 8u * 1024 * 1024", header)
         self.assertIn("kArcMaxSpaces = 100", header)
         self.assertIn("kArcMaxItems = 10'000", header)
         self.assertIn("kArcMaxDepth = 32", header)

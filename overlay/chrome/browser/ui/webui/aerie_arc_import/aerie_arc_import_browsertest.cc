@@ -43,6 +43,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/aerie_tab_model/arc_import.h"
 #include "components/aerie_tab_model/folder_tree.h"
@@ -54,6 +55,7 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_web_ui.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
@@ -728,7 +730,8 @@ IN_PROC_BROWSER_TEST_F(AerieArcImportBrowserTest, EveryMalformedCallWithAnIdIsRe
   EXPECT_EQ(factory_->GetLastDialog(), nullptr);
 }
 
-IN_PROC_BROWSER_TEST_F(AerieArcImportBrowserTest, AFileOver32MiBIsRefused) {
+IN_PROC_BROWSER_TEST_F(AerieArcImportBrowserTest,
+                       AFileOverTheSizeCapIsRefusedBeforeItIsRead) {
   const base::FilePath path = temp_dir_.GetPath().AppendASCII("big.json");
   {
     base::File file(path, base::File::FLAG_CREATE | base::File::FLAG_WRITE);
@@ -741,6 +744,16 @@ IN_PROC_BROWSER_TEST_F(AerieArcImportBrowserTest, AFileOver32MiBIsRefused) {
   EXPECT_EQ(*answer.FindString("status"), "error");
   EXPECT_EQ(*answer.FindString("error"), "too_large");
   EXPECT_EQ(Take(), before);
+  // The page shows this sentence for "too_large": it names the cap in force
+  // (issue #278).
+  const std::string message =
+      l10n_util::GetStringUTF8(IDS_SETTINGS_AERIE_ARC_IMPORT_ERROR_TOO_LARGE);
+  EXPECT_NE(message.find(base::StrCat(
+                {" ", base::NumberToString(aerie_tab_model::kArcMaxFileBytes /
+                                           (1024 * 1024)),
+                 " MB"})),
+            std::string::npos)
+      << message;
 }
 
 IN_PROC_BROWSER_TEST_F(AerieArcImportBrowserTest, ACanceledChooserChangesNothing) {

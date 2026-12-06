@@ -79,15 +79,15 @@ Hand-written, in `overlay/components/aerie_tab_model/testdata/arc/`. The unit te
 | `missing_keys` | Items and no Space |
 | `not_an_object`, `no_containers` | JSON that is not an Arc sidebar |
 
-The files that are too big to keep in a repository are made by the tests: more than 10 000 items, a tree 40 levels deep, 101 Spaces, a loop in `childrenIds`, an Easel, JSON nested 100 000 levels, and a sparse file one byte over 32 MiB.
+The files that are too big to keep in a repository are made by the tests: more than 10 000 items, a tree 40 levels deep, 101 Spaces, a loop in `childrenIds`, an Easel, JSON nested 100 000 levels, and a sparse file one byte over 8 MiB.
 
 ## Limits (the file is untrusted)
 
 | Limit | Value | When it is passed |
 | --- | --- | --- |
-| File size | 32 MiB | Refused before reading |
+| File size | 8 MiB (issue #278) | Refused before reading, with the "over 8 MB" error. The parse holds the whole JSON tree in memory, about 16x the file for a file of small values, before any item budget applies; this cap bounds it. The parser reads at most 10 000 items, so a larger file brings nothing more. One tab record shaped like Arc's is about 600 bytes of JSON; 10 000 at a generous 800 bytes is about 8 MB. A real sidebar has hundreds of items, well under 1 MiB |
 | Spaces | 100 | The rest are not read; the result says "too many" |
-| Plan memory (all Spaces together) | 64 MiB | Spaces may name one container, and each plan holds its own copy. The first Space that would pass the budget is dropped whole, with every Space after it, and they are counted as "too many" (issue #277). The picker lists the Spaces that were kept |
+| Plan memory (all Spaces together) | 16 MiB (2x the file size) | Spaces may name one container, and each plan holds its own copy. The first Space that would pass the budget is dropped whole, with every Space after it, and they are counted as "too many" (issue #277). The picker lists the Spaces that were kept |
 | Items (entries of every `items` list) | 10 000 | The rest are not read; counted as "too many" |
 | Depth of the item tree | 32 | Items below it are skipped, counted as "too deep" |
 | Folder levels | 5 (the Tab Model's own limit) | A folder below level 5 is merged into its level-5 parent; its tabs stay |
@@ -122,7 +122,7 @@ A summary: how many tabs, folders and Favorites came in and how many custom name
 
 ## Security notes
 
-- The file is read only after its size is known to be at most 32 MiB, and the read itself is capped again.
+- The file is read only after its size is known to be at most 8 MiB, and the read itself is capped again.
 - Parsing is done on a thread-pool sequence, never on the UI thread, with a depth limit of 64. **Chromium 157 has no JSON parser in `data_decoder`** (`services/data_decoder` has an XML, a structured-headers, an image and a gzip service, and `ParseJsonIsolated` is gone; JSON parsing is the memory-safe Rust `base::JSONReader`). The issue asks for an out-of-process parse; there is none to call. The call is in one function, `ParseUntrustedJson` (`arc_import_json.cc`), so a later isolated parser replaces one line. See the open question in the pull request.
 - The result of the parse is a plan of plain data. Nothing from the file is evaluated, and no path in the file is opened.
 - No network request: the import adds records to the Tab Model, and `PinnedTabsController` makes each tab with `kDeferUntilActivation` (a discarded tab). The Bench check `zero_traffic` covers this.
