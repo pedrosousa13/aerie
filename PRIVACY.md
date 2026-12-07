@@ -18,6 +18,7 @@ policies.
 | Only after you turn on Widevine (protected video) | `update.googleapis.com`, then `edgedl.me.gvt1.com` (Google's download host, the first one named in the reply) | An update check that names only the Widevine component, then the download of the component. Off by default. |
 | Only after you set an extension proxy in Settings | The https address you entered | Extension downloads and update checks. Not set by default. |
 | Only after you turn on secure DNS | The DNS provider you chose | Your DNS queries. Off by default. |
+| Only after you turn on preloading and Allow speculative connections in Settings | Sites you may visit next, and your DNS server | A connection or a DNS lookup made before you click, so the site and your DNS server learn earlier that you may visit it. Off by default. |
 | Only after you turn on search suggestions | Your search engine (DuckDuckGo by default) | What you type in the address bar, as you type. Off by default. |
 
 The phishing and malware lists ship inside the browser. Aerie checks pages

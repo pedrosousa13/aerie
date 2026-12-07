@@ -1,0 +1,142 @@
+Aerie-Purpose: Register the "Allow speculative connections" profile pref (off by default), let the Settings page read and write it, and send it to every network context of the profile when it is made and when the pref changes (issue #281).
+Aerie-Upstream-Area: chrome/browser/net/profile_network_context_service.{h,cc}, chrome/browser/chrome_content_browser_client.cc (RegisterProfilePrefs), chrome/browser/extensions/api/settings_private/prefs_util.cc (allowlist), chrome/browser/BUILD.gn
+Aerie-Kind: hook
+
+The pref is aerie_network::prefs::kAllowSpeculativeConnections
+(chrome/browser/aerie_network, overlay), registered with no sync flag. It has
+no chrome.privacy mapping and no policy. The settingsPrivate allowlist line
+lets the hardening page's toggle write it; settingsPrivate is open to
+chrome://settings and to allowlisted component extensions only, never to a web
+page or an extension the user installs. The name is a string literal there; a
+test compares the two.
+
+ProfileNetworkContextService copies the pref into NetworkContextParams when it
+configures a network context and, on a change, calls
+SetAerieAllowSpeculativeConnections on every loaded storage partition of the
+profile, the way it handles enable_referrers (patches/network/0004). Workspace
+partitions are storage partitions of the profile, so they follow too.
+
+It sits at the end of the series because many earlier patches edit these
+files.
+
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1300,6 +1300,7 @@
+     "//chrome/browser/vr",
+     "//components/aerie_fingerprint",
+     "//components/aerie_fonts:prefs",
++    "//chrome/browser/aerie_network:prefs",
+     "//chrome/browser/vr:chrome_xr_integration_client",
+     "//chrome/browser/webapps",
+     "//chrome/browser/webauthn",
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -252,6 +252,7 @@
+ #include "chrome/common/webui_url_constants.h"
+ #include "components/aerie_adblock/browser/aerie_adblock_hook.h"
+ #include "components/aerie_fonts/fonts_prefs.h"
++#include "chrome/browser/aerie_network/speculative_connections_prefs.h"
+ #include "chrome/common/webui_url_utils.h"
+ #include "chrome/installer/util/google_update_settings.h"
+ #include "components/actor/core/actor_features.h"
+@@ -1654,6 +1655,7 @@
+   registry->RegisterBooleanPref(prefs::kEnableHyperlinkAuditing, false);
+   registry->RegisterBooleanPref(prefs::kHeliumNoiseEnabled, true);
+   aerie_fonts::RegisterProfilePrefs(registry);
++  aerie_network::prefs::RegisterProfilePrefs(registry);
+   // Register user prefs for mapping SitePerProcess and IsolateOrigins in
+   // user policy in addition to the same named ones in Local State (which are
+   // used for mapping the command-line flags).
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -480,6 +480,11 @@
+   // Aerie: restrict the fonts a page can match to an allowlist (issue #117).
+   // The name is aerie_fonts::kRestrictFonts; a test compares the two.
+   (*s_allowlist)["aerie.fonts.restrict"] = settings_api::PrefType::kBoolean;
++  // Aerie: allow speculative connections (issue #281), for the hardening
++  // page's toggle. The name is aerie_network::prefs::
++  // kAllowSpeculativeConnections; a test compares the two.
++  (*s_allowlist)["aerie.network.allow_speculative_connections"] =
++      settings_api::PrefType::kBoolean;
+   // Aerie: the in-app reduced-motion setting, "system" or "on" (issue #174).
+   // The name is aerie::motion::kReduceMotionPref; a test compares the two.
+   (*s_allowlist)["aerie.motion.reduce"] = settings_api::PrefType::kString;
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -33,6 +33,7 @@
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
++#include "chrome/browser/aerie_network/speculative_connections_prefs.h"
+ #include "chrome/browser/browser_features.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/content_settings/cookie_settings_factory.h"
+@@ -534,6 +535,12 @@
+       prefs::kEnableReferrers, profile_prefs,
+       base::BindRepeating(&ProfileNetworkContextService::UpdateReferrersEnabled,
+                           base::Unretained(this)));
++  // Aerie (#281): the user's "Allow speculative connections" switch.
++  aerie_allow_speculative_connections_.Init(
++      aerie_network::prefs::kAllowSpeculativeConnections, profile_prefs,
++      base::BindRepeating(
++          &ProfileNetworkContextService::UpdateAerieSpeculativeConnections,
++          base::Unretained(this)));
+   cookie_settings_ = CookieSettingsFactory::GetForProfile(profile);
+   cookie_settings_observation_.Observe(cookie_settings_.get());
+ 
+@@ -727,6 +734,17 @@
+       });
+ }
+ 
++// Aerie (#281): tell every loaded network context of this profile, Workspace
++// partitions included. Only the browser process holds a NetworkContext.
++void ProfileNetworkContextService::UpdateAerieSpeculativeConnections() {
++  const bool allow = aerie_allow_speculative_connections_.GetValue();
++  profile_->ForEachLoadedStoragePartition(
++      [&](content::StoragePartition* storage_partition) {
++        storage_partition->GetNetworkContext()
++            ->SetAerieAllowSpeculativeConnections(allow);
++      });
++}
++
+ network::mojom::CTPolicyPtr ProfileNetworkContextService::GetCTPolicy() {
+   auto* prefs = profile_->GetPrefs();
+   const base::ListValue& ct_excluded =
+@@ -1354,6 +1372,8 @@
+ 
+   network_context_params->accept_language = ComputeAcceptLanguage();
+   network_context_params->enable_referrers = enable_referrers_.GetValue();
++  network_context_params->aerie_allow_speculative_connections =
++      aerie_allow_speculative_connections_.GetValue();
+ 
+   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+   if (command_line->HasSwitch(embedder_support::kShortReportingDelay)) {
+@@ -1684,6 +1704,7 @@
+ 
+   pref_change_registrar_.RemoveAll();
+   enable_referrers_.Destroy();
++  aerie_allow_speculative_connections_.Destroy();
+   pref_accept_language_.Destroy();
+   quic_allowed_.Destroy();
+ 
+--- a/chrome/browser/net/profile_network_context_service.h
++++ b/chrome/browser/net/profile_network_context_service.h
+@@ -175,6 +175,10 @@
+ 
+   void UpdateReferrersEnabled();
+ 
++  // Aerie (#281): sends the "Allow speculative connections" pref to the
++  // profile's network contexts.
++  void UpdateAerieSpeculativeConnections();
++
+   // Gets the current CTPolicy from preferences.
+   network::mojom::CTPolicyPtr GetCTPolicy();
+ 
+@@ -258,6 +262,7 @@
+   BooleanPrefMember quic_allowed_;
+   StringPrefMember pref_accept_language_;
+   BooleanPrefMember enable_referrers_;
++  BooleanPrefMember aerie_allow_speculative_connections_;
+   PrefChangeRegistrar pref_change_registrar_;
+   StringPrefMember profile_key_exchange_compliance_;
+   StringPrefMember profile_tls13_cipher_compliance_;
