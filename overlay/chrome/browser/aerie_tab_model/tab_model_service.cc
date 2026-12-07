@@ -351,7 +351,7 @@ void TabModelService::OnWorkspaceAdded(const Workspace& workspace) {
 
 std::string TabModelService::home_workspace_id() const {
   // The id came from disk: a damaged one must not name a partition.
-  const std::string& id = model_.workspace().id;
+  const std::string& id = model_.home_workspace().id;
   return aerie_workspaces::IsValidWorkspaceId(id) ? id : kDefaultWorkspaceId;
 }
 

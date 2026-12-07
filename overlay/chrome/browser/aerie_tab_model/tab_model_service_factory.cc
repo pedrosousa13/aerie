@@ -20,7 +20,7 @@ namespace {
 std::string HomeWorkspaceOf(content::BrowserContext* context) {
   TabModelService* service = TabModelServiceFactory::GetForProfile(
       Profile::FromBrowserContext(context));
-  return service ? service->model()->workspace().id : std::string();
+  return service ? service->model()->home_workspace().id : std::string();
 }
 
 }  // namespace

@@ -367,7 +367,7 @@ class AerieWorkspaceHistoryConsumersBrowserTest
   }
 
   // The home Workspace: the Tab Model's own.
-  std::string HomeId() { return service_->model()->workspace().id; }
+  std::string HomeId() { return service_->model()->home_workspace().id; }
 
   content::WebContents* OpenUrlIn(const std::string& workspace,
                                   const GURL& url) {

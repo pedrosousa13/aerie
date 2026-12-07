@@ -38,10 +38,10 @@ inline constexpr char kNotAllowedInWorkspaceError[] =
     "This extension is not allowed in all Workspaces.";
 
 // Where the extensions code asks which Workspace is the home Workspace of a
-// profile (TabModel::workspace().id). The Tab Model service registers it once,
-// at startup; the extensions code does not depend on the Tab Model. With none
-// registered, or an empty answer, no Workspace is home and the policy fails
-// closed for every Workspace.
+// profile (TabModel::home_workspace().id). The Tab Model service registers it
+// once, at startup; the extensions code does not depend on the Tab Model. With
+// none registered, or an empty answer, no Workspace is home and the policy
+// fails closed for every Workspace.
 using HomeWorkspaceProvider = std::string (*)(content::BrowserContext*);
 void SetHomeWorkspaceProvider(HomeWorkspaceProvider provider);
 

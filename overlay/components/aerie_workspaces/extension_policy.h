@@ -22,9 +22,8 @@ struct ExtensionWorkspaceFacts {
   // The user turned on "Allow in all Workspaces" for this extension (issue
   // #347). Off for every extension that has no explicit allow.
   bool allowed_in_all_workspaces = false;
-  // The id of the Tab Model's home Workspace (TabModel::workspace().id, the
-  // model's one Workspace; "Personal" by default). Any extension runs there
-  // with no setting. Empty when the Tab Model cannot be reached (no service):
+  // The id of the Tab Model's home Workspace (TabModel::home_workspace().id;
+  // "Personal" by default). Any extension runs there with no setting. Empty when the Tab Model cannot be reached (no service):
   // then no Workspace is home, and the policy fails closed.
   std::string home_workspace_id;
 };

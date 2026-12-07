@@ -225,7 +225,7 @@ class AerieSidebarArchiveBrowserTest : public InProcessBrowserTest {
                           const std::string& url,
                           base::Time when) {
     aerie_tab_model::TabRecord tab;
-    tab.workspace_id = model()->workspace().id;
+    tab.workspace_id = model()->home_workspace().id;
     tab.section = aerie_tab_model::Section::kToday;
     tab.archived_at = when;
     aerie_tab_model::ArchiveData data;
@@ -350,7 +350,7 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarArchiveBrowserTest,
   EXPECT_EQ(rows[2]->title(), u"Last week page");
   EXPECT_EQ(rows[3]->title(), u"Earlier page");
   const std::u16string workspace =
-      base::UTF8ToUTF16(model()->workspace().name);
+      base::UTF8ToUTF16(model()->home_workspace().name);
   for (auto* row : rows) {
     EXPECT_EQ(row->workspace(), workspace);
     EXPECT_NE(NameOf(row).find(base::UTF16ToUTF8(workspace)),

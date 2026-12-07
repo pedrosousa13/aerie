@@ -295,7 +295,7 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
                        FrameAndAccentFollowTheActiveWorkspace) {
   FrameTintView* tint = browser_view()->frame_tint_view_for_testing();
   ASSERT_TRUE(tint);
-  ASSERT_EQ(model()->workspace().colour, "dusk");
+  ASSERT_EQ(model()->home_workspace().colour, "dusk");
   const std::string work = AddWorkspace("Work");
   ASSERT_EQ(model()->GetWorkspace(work)->colour, "tide");
   ASSERT_EQ(sidebar()->ActiveWorkspaceId(), home_);

@@ -69,7 +69,7 @@ class TabModelPersistenceTest : public testing::Test {
 
 TEST_F(TabModelPersistenceTest, AFreshProfileGetsItsWorkspaceAndKeepsItAcrossARestart) {
   EXPECT_EQ(Session([](TabModel& model) {
-              EXPECT_EQ(model.workspace().name, "Personal");
+              EXPECT_EQ(model.home_workspace().name, "Personal");
               model.UpdateWorkspace(kDefaultWorkspaceId, [](Workspace& w) {
                 w.colour = "#336699";
                 w.theme = "oled";
@@ -80,11 +80,11 @@ TEST_F(TabModelPersistenceTest, AFreshProfileGetsItsWorkspaceAndKeepsItAcrossARe
   EXPECT_TRUE(base::PathExists(path_));
 
   EXPECT_EQ(Session([](TabModel& model) {
-              EXPECT_EQ(model.workspace().id, kDefaultWorkspaceId);
-              EXPECT_EQ(model.workspace().name, "Personal");
-              EXPECT_EQ(model.workspace().colour, "#336699");
-              EXPECT_EQ(model.workspace().theme, "oled");
-              EXPECT_EQ(model.workspace().mode, "dark");
+              EXPECT_EQ(model.home_workspace().id, kDefaultWorkspaceId);
+              EXPECT_EQ(model.home_workspace().name, "Personal");
+              EXPECT_EQ(model.home_workspace().colour, "#336699");
+              EXPECT_EQ(model.home_workspace().theme, "oled");
+              EXPECT_EQ(model.home_workspace().mode, "dark");
             }),
             LoadStatus::kOk);
 }
@@ -257,7 +257,7 @@ TEST_F(TabModelPersistenceTest, ACorruptFileStartsEmptyAndIsKept) {
   WriteRaw("{ this is not json");
   EXPECT_EQ(Session([](TabModel& model) {
               EXPECT_TRUE(model.tabs().empty());
-              EXPECT_EQ(model.workspace().name, "Personal");
+              EXPECT_EQ(model.home_workspace().name, "Personal");
             }),
             LoadStatus::kCorrupt);
   std::string bad;
@@ -469,8 +469,8 @@ TEST_F(TabModelPersistenceTest, AVersionOneFileMigratesItsPersonalWorkspaceAndIs
   EXPECT_EQ(Session([](TabModel& model) {
               ASSERT_EQ(model.workspaces().size(), 1u);
               EXPECT_EQ(model.home_workspace_id(), "personal");
-              EXPECT_EQ(model.workspace().name, "Personal");
-              EXPECT_EQ(model.workspace().colour, "moss");
+              EXPECT_EQ(model.home_workspace().name, "Personal");
+              EXPECT_EQ(model.home_workspace().colour, "moss");
               ASSERT_TRUE(model.GetTab("t1"));
               EXPECT_EQ(model.GetTab("t1")->workspace_id, "personal");
               Workspace work;
@@ -503,7 +503,7 @@ TEST_F(TabModelPersistenceTest, AnOversizeWorkspaceListGoesToTheBadFile) {
   WriteRaw(text);
   EXPECT_EQ(Session([](TabModel& model) {
               EXPECT_EQ(model.workspaces().size(), 1u);
-              EXPECT_EQ(model.workspace().name, "Personal");
+              EXPECT_EQ(model.home_workspace().name, "Personal");
             }),
             LoadStatus::kCorrupt);
   std::string bad;

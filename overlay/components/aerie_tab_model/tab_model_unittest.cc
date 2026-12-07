@@ -93,7 +93,7 @@ class TabModelTest : public testing::Test {
 };
 
 TEST_F(TabModelTest, FreshModelHasOnePersonalWorkspace) {
-  const Workspace& workspace = model_->workspace();
+  const Workspace& workspace = model_->home_workspace();
   EXPECT_EQ(workspace.id, kDefaultWorkspaceId);
   EXPECT_EQ(workspace.name, "Personal");
   EXPECT_EQ(workspace.colour, "dusk");
@@ -110,7 +110,7 @@ TEST_F(TabModelTest, CreatingTheWorkspaceIsLoggedWhenNothingIsStored) {
   EXPECT_EQ(change.type, ChangeType::kAdded);
   EXPECT_EQ(change.kind, RecordKind::kWorkspace);
   EXPECT_EQ(change.record_id, kDefaultWorkspaceId);
-  EXPECT_EQ(model_->workspace().change, change.counter);
+  EXPECT_EQ(model_->home_workspace().change, change.counter);
   EXPECT_EQ(observer_.events, std::vector<std::string>{"loaded"});
 }
 
@@ -289,11 +289,11 @@ TEST_F(TabModelTest, UpdatingTheWorkspaceStoresColourThemeAndMode) {
     workspace.mode = "dark";
     workspace.id = "changed";
   });
-  EXPECT_EQ(model_->workspace().id, kDefaultWorkspaceId);
-  EXPECT_EQ(model_->workspace().colour, "#336699");
-  EXPECT_EQ(model_->workspace().theme, "oled");
-  EXPECT_EQ(model_->workspace().mode, "dark");
-  EXPECT_EQ(model_->workspace().modified, clock_.Now());
+  EXPECT_EQ(model_->home_workspace().id, kDefaultWorkspaceId);
+  EXPECT_EQ(model_->home_workspace().colour, "#336699");
+  EXPECT_EQ(model_->home_workspace().theme, "oled");
+  EXPECT_EQ(model_->home_workspace().mode, "dark");
+  EXPECT_EQ(model_->home_workspace().modified, clock_.Now());
   EXPECT_EQ(observer_.events.back(), "workspace-changed");
 }
 
@@ -411,9 +411,9 @@ TEST_F(TabModelTest, MergeUsesTheStoredWorkspace) {
   ParseResult stored = ParseState(earlier.ToValue());
   ASSERT_EQ(stored.status, LoadStatus::kOk);
   model_->MergeLoaded(std::move(stored.state));
-  EXPECT_EQ(model_->workspace().colour, "tide");
-  EXPECT_EQ(model_->workspace().theme, "soft");
-  EXPECT_EQ(model_->workspace().mode, "system");
+  EXPECT_EQ(model_->home_workspace().colour, "tide");
+  EXPECT_EQ(model_->home_workspace().theme, "soft");
+  EXPECT_EQ(model_->home_workspace().mode, "system");
 }
 
 // The join with session restore (issue #223).
@@ -806,7 +806,8 @@ class TabModelWorkspacesTest : public TabModelTest {
 TEST_F(TabModelWorkspacesTest, AFreshModelListsOnlyTheHomeWorkspace) {
   EXPECT_EQ(Ids(), std::vector<std::string>{kDefaultWorkspaceId});
   EXPECT_EQ(model_->home_workspace_id(), kDefaultWorkspaceId);
-  EXPECT_EQ(model_->GetWorkspace(kDefaultWorkspaceId), &model_->workspace());
+  EXPECT_EQ(model_->GetWorkspace(kDefaultWorkspaceId),
+            &model_->home_workspace());
   EXPECT_EQ(model_->GetWorkspace("nope"), nullptr);
 }
 
@@ -854,7 +855,7 @@ TEST_F(TabModelWorkspacesTest, TheModelCutsANameTo24Characters) {
   ASSERT_TRUE(model_->UpdateWorkspace(kDefaultWorkspaceId, [](Workspace& w) {
     w.name = std::string(25, 'b');
   }));
-  EXPECT_EQ(model_->workspace().name, std::string(24, 'b'));
+  EXPECT_EQ(model_->home_workspace().name, std::string(24, 'b'));
 }
 
 TEST_F(TabModelWorkspacesTest, UpdateChangesOneWorkspaceByIdAndKeepsItsIdentity) {
@@ -872,7 +873,7 @@ TEST_F(TabModelWorkspacesTest, UpdateChangesOneWorkspaceByIdAndKeepsItsIdentity)
   EXPECT_EQ(updated->name, "Job");
   EXPECT_EQ(updated->created, created);
   EXPECT_EQ(updated->modified, clock_.Now());
-  EXPECT_EQ(model_->workspace().name, "Personal");
+  EXPECT_EQ(model_->home_workspace().name, "Personal");
   EXPECT_EQ(observer_.events, std::vector<std::string>{"workspace-changed"});
   EXPECT_FALSE(model_->UpdateWorkspace("unknown", [](Workspace&) {}));
 }

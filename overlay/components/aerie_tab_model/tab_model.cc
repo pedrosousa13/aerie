@@ -131,7 +131,7 @@ bool TabModel::PlacementIsValid(const std::string& workspace_id,
   return true;
 }
 
-const Workspace& TabModel::workspace() const {
+const Workspace& TabModel::home_workspace() const {
   const Workspace* home = GetWorkspace(home_workspace_id_);
   CHECK(home);
   return *home;

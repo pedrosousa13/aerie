@@ -56,7 +56,7 @@ class TabModel {
   const std::vector<Workspace>& workspaces() const { return workspaces_; }
   // The home Workspace. It is never removed. What runs extensions with no
   // setting and what a call with no tab reads (ADR 0006, D3).
-  const Workspace& workspace() const;
+  const Workspace& home_workspace() const;
   const std::string& home_workspace_id() const { return home_workspace_id_; }
   // Null for an unknown id.
   const Workspace* GetWorkspace(const std::string& id) const;

@@ -124,11 +124,11 @@ const aerie_tab_model::Workspace* SidebarLookController::ActiveWorkspace()
     return nullptr;
   }
   if (!window_) {
-    return &model_->workspace();
+    return &model_->home_workspace();
   }
   const aerie_tab_model::Workspace* active =
       model_->GetWorkspace(model_->active_workspace_id(*window_));
-  return active ? active : &model_->workspace();
+  return active ? active : &model_->home_workspace();
 }
 
 void SidebarLookController::OnWorkspaceChanged() {

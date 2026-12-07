@@ -301,7 +301,7 @@ class WhereThePolicyAppliesTest(unittest.TestCase):
         self.assertIn("#345", header)
         adr = next((REPO / "docs/adr").glob("0006-*.md")).read_text(encoding="utf-8")
         self.assertEqual(adr.count("Amended 2026-12-03 (#347)"), 2)
-        self.assertIn("TabModel::workspace().id", adr)
+        self.assertIn("TabModel::home_workspace().id", adr)
 
     def test_page_capture_and_tab_capture_ask_the_same_policy(self):
         page = added_lines_of(CAPTURE_PATCH, "chrome/browser/extensions/api/page_capture/page_capture_api.cc")
@@ -326,7 +326,7 @@ class WhereThePolicyAppliesTest(unittest.TestCase):
     def test_the_tab_model_registers_the_home_workspace_for_the_policy(self):
         factory = (OVERLAY / "chrome/browser/aerie_tab_model/tab_model_service_factory.cc").read_text(encoding="utf-8")
         self.assertIn("SetHomeWorkspaceProvider(", factory)
-        self.assertIn("model()->workspace().id", factory)
+        self.assertIn("model()->home_workspace().id", factory)
         helper = HELPER.read_text(encoding="utf-8")
         # the one place the facts are built asks the provider; nothing else does
         self.assertEqual(helper.count("g_home_workspace_provider("), 1)
