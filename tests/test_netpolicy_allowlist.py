@@ -38,6 +38,11 @@ DOC_SAMPLE = """# x
 | --- | --- |
 | `predictive_preconnect` | a preconnect the predictor guessed |
 <!-- request-policy:speculative:end -->
+<!-- request-policy:refused:begin -->
+| Annotation | Why |
+| --- | --- |
+| `activation_beacon` | a report, not a connection ahead of a click |
+<!-- request-policy:refused:end -->
 """
 
 
@@ -48,6 +53,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(table.user, ["navigation_url_loader"])
         self.assertEqual(table.site, ["reporting"])
         self.assertEqual(table.speculative, ["predictive_preconnect"])
+        self.assertEqual(table.refused, ["activation_beacon"])
 
     def test_a_doc_without_the_markers_is_an_error(self):
         with self.assertRaises(model.PolicyDocError):
@@ -77,6 +83,10 @@ class ParseTest(unittest.TestCase):
         # A speculative annotation is opened only by the switch (#281), never by a row of another table.
         with self.assertRaises(model.PolicyDocError):
             model.parse_doc(DOC_SAMPLE.replace("| `predictive_preconnect` |", "| `reporting` |"))
+        # A refused annotation is in no table that allows it.
+        for allowed in ("update_client", "navigation_url_loader", "reporting", "predictive_preconnect"):
+            with self.assertRaises(model.PolicyDocError, msg=allowed):
+                model.parse_doc(DOC_SAMPLE.replace("| `activation_beacon` |", f"| `{allowed}` |"))
 
 
 class RenderTest(unittest.TestCase):
@@ -89,6 +99,8 @@ class RenderTest(unittest.TestCase):
         self.assertIn('{"reporting"}', text)
         self.assertIn("kSpeculativeAnnotations", text)
         self.assertIn('{"predictive_preconnect"}', text)
+        self.assertIn("kRefusedAnnotations", text)
+        self.assertIn('{"activation_beacon"}', text)
         self.assertIn("kSiteDirectedAnnotations", text)
         self.assertIn("Do not edit", text)
 
@@ -123,6 +135,13 @@ class RepoTest(unittest.TestCase):
         table = model.parse_doc(DOC.read_text(encoding="utf-8"))
         self.assertEqual(sorted(table.speculative), ["network_hints_preconnect", "predictive_preconnect",
                                                      "predictive_prefetch", "search_engine_preconnect"])
+
+    def test_the_refused_table_names_the_features_aerie_refuses(self):
+        # Issue #281: the unit test loops over this table with the switch on; each must stay refused.
+        table = model.parse_doc(DOC.read_text(encoding="utf-8"))
+        for name in ("preload_activation_beacon", "extension_manifest_fetcher", "extension_crx_fetcher",
+                     "content_hash_verification_job", "dns_transaction"):
+            self.assertIn(name, table.refused)
 
     def test_a_host_added_to_the_doc_only_fails_the_check(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,7 +180,8 @@ class AnnotationNamesTest(unittest.TestCase):
     cannot turn a row into dead text (issue #257, review B3)."""
 
     XML = '<annotations><item id="update_client" hash_code="1"/><item id="reporting" hash_code="2"/>' \
-          '<item id="navigation_url_loader" hash_code="3"/><item id="predictive_preconnect" hash_code="4"/></annotations>'
+          '<item id="navigation_url_loader" hash_code="3"/><item id="predictive_preconnect" hash_code="4"/>' \
+          '<item id="activation_beacon" hash_code="5"/></annotations>'
 
     def test_known_names_pass(self):
         table = model.parse_doc(DOC_SAMPLE.replace("list_download", "aerie_list"))

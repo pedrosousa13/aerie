@@ -93,6 +93,34 @@ class IsolationTest(unittest.TestCase):
         self.assertIn("->SetAerieAllowSpeculativeConnections(allow);", browser)
         self.assertIn("ForEachLoadedStoragePartition", browser)
 
+    def test_only_dns_prefetch_and_the_four_annotations_open(self):
+        # Review of #281: a preconnect with no annotation is not opened by the switch, and a lookup counts as
+        # DNS prefetch only with is_speculative and the purpose kPreconnect (content::ResolveHostClientImpl).
+        added = added_lines(NETWORK_PATCH)
+        self.assertNotIn("is_speculative = true", added)
+        self.assertIn("facts.is_dns_prefetch =", added)
+        self.assertIn("optional_parameters->is_speculative &&", added)
+        self.assertIn("mojom::ResolveHostParameters::Purpose::kPreconnect", added)
+        self.assertIn("ResolveHostClientImpl", added)
+
+    def test_the_network_context_builds_the_choices_in_one_place(self):
+        added = added_lines(NETWORK_PATCH)
+        self.assertIn("aerie_network::UserChoices GetAerieUserChoices() const;", added)
+        self.assertEqual(added.count("GetAerieUserChoices()"), 5)  # declaration, definition, three calls
+        self.assertEqual(added.count(".allow_speculative_connections ="), 1)
+        self.assertNotIn("aerie_network::UserChoices choices;", added)
+
+    def test_the_browser_side_names_follow_upstream(self):
+        browser = added_lines(BROWSER_PATCH)
+        self.assertIn("void UpdateAerieAllowSpeculativeConnections();", browser)
+        self.assertNotIn("UpdateAerieSpeculativeConnections", browser)
+
+    def test_the_pref_registration_does_not_lean_on_a_helium_patch(self):
+        # CONTRIBUTING.md, Helium dependency ledger: no Helium-added line as hunk context.
+        text = BROWSER_PATCH.read_text(encoding="utf-8")
+        for helium_line in ("kHeliumNoiseEnabled", "kEnableHyperlinkAuditing"):
+            self.assertNotIn(helium_line, text)
+
     def test_both_patches_are_in_the_series(self):
         series = (REPO / "patches" / "series").read_text(encoding="utf-8").splitlines()
         net = series.index("network/0004-let-the-user-allow-speculative-connections-in-the-network-context.patch")

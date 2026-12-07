@@ -139,7 +139,7 @@ Verdict DecideConnection(const RequestFacts& facts,
   if (HasUsableAnnotation(facts.annotation_hash)) {
     return Decide(facts, choices);
   }
-  if (facts.is_speculative && choices.allow_speculative_connections) {
+  if (facts.is_dns_prefetch && choices.allow_speculative_connections) {
     return Verdict::kAllow;
   }
   return IsListedForAnyAnnotation(facts.url.host())

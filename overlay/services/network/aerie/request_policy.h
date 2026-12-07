@@ -65,12 +65,17 @@ RequestOrigin ClassifyFactory(const std::optional<FactoryFacts>& factory);
 
 struct RequestFacts {
   RequestOrigin origin = RequestOrigin::kUnknown;
-  // The connection is made ahead of a click (issue #281): a preconnect (every
-  // NetworkContext::PreconnectSockets call is one) or a name lookup whose
-  // caller set ResolveHostParameters::is_speculative (DNS prefetch). Set by
-  // the network service from the call it handles, never from a page. A URL
-  // request is never marked: it is speculative only by its annotation.
-  bool is_speculative = false;
+  // The call is a DNS prefetch (issue #281): a NetworkContext::ResolveHost
+  // whose ResolveHostParameters have is_speculative set and the purpose
+  // kPreconnect. In a Chrome build only content::ResolveHostClientImpl
+  // (content/browser/preloading/resolve_host_client_impl.cc) sets them, for
+  // PreconnectManagerImpl::PreresolveUrl: the loading predictor's omnibox and
+  // navigation hints, and NetworkHintsHandlerImpl::PrefetchDNS for a page's
+  // DNS hints. NetworkContext is a browser-process interface, so no page or
+  // extension can set it. A lookup has no annotation; with an annotation this
+  // flag is ignored. A preconnect and a URL request are never marked: they are
+  // speculative only by their annotation.
+  bool is_dns_prefetch = false;
   // The unique id hash of the traffic annotation. Empty, or the hash of
   // "missing", "undefined" or the uninitialised value, counts as no
   // annotation.
@@ -86,8 +91,8 @@ struct UserChoices {
   // "Allow speculative connections" (pref
   // aerie.network.allow_speculative_connections, off by default). On, it
   // allows the speculative annotations of docs/network-endpoints.md (c), and a
-  // speculative connection with no annotation, for any host. It opens nothing
-  // else.
+  // DNS prefetch (RequestFacts::is_dns_prefetch), for any host. It opens
+  // nothing else: not a preconnect with no annotation, not any other lookup.
   bool allow_speculative_connections = false;
 };
 
@@ -115,7 +120,7 @@ Verdict Decide(const RequestFacts& facts,
 
 // Decides a preconnect or a name lookup that the browser asks the network
 // context for. With a usable annotation it is Decide(). Without one (a lookup
-// has none), a speculative connection is allowed while
+// has none), a DNS prefetch is allowed while
 // |choices.allow_speculative_connections|; otherwise the host decides:
 // allowed only if some row names it.
 Verdict DecideConnection(const RequestFacts& facts,

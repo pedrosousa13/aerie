@@ -9,6 +9,8 @@ The doc holds three marked tables:
   the user installed, never by Google or Chromium code ("trusted by annotation"). Any host.
 * speculative: ``| `annotation` | why |``. A connection or prefetch the browser makes ahead of a click.
   Refused, unless the user turns on "Allow speculative connections" in Settings (issue #281); then any host.
+* refused: ``| `annotation` | why |``. Not an allowlist: the policy refuses these anyway. Named so that the
+  unit test can check that the speculative switch opens none of them (issue #281).
 
 One annotation is in exactly one table. Everything else a browser-process request does is refused
 (services/network/aerie, issue #257).
@@ -42,6 +44,7 @@ class PolicyTable:
     user: list[str]
     site: list[str]
     speculative: list[str] = field(default_factory=list)
+    refused: list[str] = field(default_factory=list)
     # Why each (annotation, host) row is allowed, as written in the doc.
     reasons: dict[tuple[str, str], str] = field(default_factory=dict)
 
@@ -134,14 +137,15 @@ def parse_doc(text: str) -> PolicyTable:
         raise PolicyDocError("the hosts table is empty")
     user, site = _directed(text, "user"), _directed(text, "site")
     speculative = _directed(text, "speculative")
+    refused = _directed(text, "refused")
     seen: dict[str, str] = {}
     for group, names in (("hosts", sorted({a for a, _ in hosts})), ("user", user), ("site", site),
-                         ("speculative", speculative)):
+                         ("speculative", speculative), ("refused", refused)):
         for name in names:
             if name in seen:
                 raise PolicyDocError(f"annotation {name!r} is in both the {seen[name]} and the {group} table")
             seen[name] = group
-    return PolicyTable(hosts, user, site, speculative, reasons)
+    return PolicyTable(hosts, user, site, speculative, refused, reasons)
 
 
 def render(table: PolicyTable) -> str:
@@ -178,12 +182,22 @@ def render(table: PolicyTable) -> str:
         "constexpr DirectedAnnotation kSpeculativeAnnotations[] = {",
     ]
     out += [f'    {{"{a}"}},' for a in table.speculative]
+    out += [
+        "};",
+        "",
+        "// Refused: the policy refuses an annotation with no row anyway, so it does",
+        "// not read this list. The unit test loops over it to check that the",
+        "// speculative switch opens none of them.",
+        "[[maybe_unused]] constexpr DirectedAnnotation kRefusedAnnotations[] = {",
+    ]
+    out += [f'    {{"{a}"}},' for a in table.refused]
     out += ["};", ""]
     return "\n".join(out)
 
 
 def table_annotations(table: PolicyTable) -> list[str]:
-    return sorted({a for a, _ in table.hosts} | set(table.user) | set(table.site) | set(table.speculative))
+    return sorted({a for a, _ in table.hosts} | set(table.user) | set(table.site) | set(table.speculative)
+                  | set(table.refused))
 
 
 def overlay_annotation_text(repo: Path) -> str:

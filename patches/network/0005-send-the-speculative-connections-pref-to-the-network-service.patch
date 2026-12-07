@@ -39,14 +39,15 @@ files.
  #include "chrome/common/webui_url_utils.h"
  #include "chrome/installer/util/google_update_settings.h"
  #include "components/actor/core/actor_features.h"
-@@ -1654,6 +1655,7 @@
-   registry->RegisterBooleanPref(prefs::kEnableHyperlinkAuditing, false);
-   registry->RegisterBooleanPref(prefs::kHeliumNoiseEnabled, true);
-   aerie_fonts::RegisterProfilePrefs(registry);
-+  aerie_network::prefs::RegisterProfilePrefs(registry);
-   // Register user prefs for mapping SitePerProcess and IsolateOrigins in
-   // user policy in addition to the same named ones in Local State (which are
+@@ -1659,6 +1660,8 @@
    // used for mapping the command-line flags).
+   registry->RegisterStringPref(prefs::kIsolateOrigins, std::string());
+   registry->RegisterBooleanPref(prefs::kSitePerProcess, false);
++  // Aerie (#281): "Allow speculative connections", off by default.
++  aerie_network::prefs::RegisterProfilePrefs(registry);
+   registry->RegisterListPref(
+       site_isolation::prefs::kUserTriggeredIsolatedOrigins);
+   registry->RegisterDictionaryPref(
 --- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
 +++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
 @@ -480,6 +480,11 @@
@@ -78,9 +79,9 @@ files.
 +  // Aerie (#281): the user's "Allow speculative connections" switch.
 +  aerie_allow_speculative_connections_.Init(
 +      aerie_network::prefs::kAllowSpeculativeConnections, profile_prefs,
-+      base::BindRepeating(
-+          &ProfileNetworkContextService::UpdateAerieSpeculativeConnections,
-+          base::Unretained(this)));
++      base::BindRepeating(&ProfileNetworkContextService::
++                              UpdateAerieAllowSpeculativeConnections,
++                          base::Unretained(this)));
    cookie_settings_ = CookieSettingsFactory::GetForProfile(profile);
    cookie_settings_observation_.Observe(cookie_settings_.get());
  
@@ -90,7 +91,7 @@ files.
  
 +// Aerie (#281): tell every loaded network context of this profile, Workspace
 +// partitions included. Only the browser process holds a NetworkContext.
-+void ProfileNetworkContextService::UpdateAerieSpeculativeConnections() {
++void ProfileNetworkContextService::UpdateAerieAllowSpeculativeConnections() {
 +  const bool allow = aerie_allow_speculative_connections_.GetValue();
 +  profile_->ForEachLoadedStoragePartition(
 +      [&](content::StoragePartition* storage_partition) {
@@ -127,7 +128,7 @@ files.
  
 +  // Aerie (#281): sends the "Allow speculative connections" pref to the
 +  // profile's network contexts.
-+  void UpdateAerieSpeculativeConnections();
++  void UpdateAerieAllowSpeculativeConnections();
 +
    // Gets the current CTPolicy from preferences.
    network::mojom::CTPolicyPtr GetCTPolicy();

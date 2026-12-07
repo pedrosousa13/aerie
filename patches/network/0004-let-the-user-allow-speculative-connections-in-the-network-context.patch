@@ -7,11 +7,16 @@ Issue #281. NetworkContextParams gets aerie_allow_speculative_connections
 the same shape as enable_referrers and SetEnableReferrers. Only the browser
 process holds a NetworkContext remote, so no renderer, page or extension can
 set it. The network context keeps the value and hands it to the request policy
-as aerie_network::UserChoices:
+as aerie_network::UserChoices (NetworkContext::GetAerieUserChoices, used at all
+three call sites):
 
-- PreconnectSockets: every preconnect is speculative (is_speculative).
-- ResolveHost: a lookup whose caller set ResolveHostParameters::is_speculative
-  is DNS prefetch (is_speculative); any other lookup is judged as before.
+- PreconnectSockets: the annotation decides (predictive_preconnect,
+  network_hints_preconnect, search_engine_preconnect). A preconnect with no
+  annotation stays judged by host.
+- ResolveHost: a lookup with ResolveHostParameters::is_speculative and the
+  purpose kPreconnect is DNS prefetch (is_dns_prefetch). In a Chrome build
+  only content::ResolveHostClientImpl sets both. Any other lookup is judged as
+  before.
 - OnBeforeURLRequest: the annotation decides (predictive_prefetch).
 
 With the value false the policy decides exactly as before. See
@@ -44,7 +49,18 @@ docs/network-endpoints.md, "(c) Speculative".
    // TODO(rsleevi): Remove this once Chrome-specific policies are moved out
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
-@@ -362,6 +362,7 @@
+@@ -121,6 +121,10 @@
+ class DomainReliabilityMonitor;
+ }  // namespace domain_reliability
+ 
++namespace aerie_network {
++struct UserChoices;
++}  // namespace aerie_network
++
+ namespace url_matcher {
+ class URLMatcher;
+ }
+@@ -362,6 +366,7 @@
        std::vector<mojom::MatchedNetworkConditionsPtr> conditions) override;
    void SetAcceptLanguage(const std::string& new_accept_language) override;
    void SetEnableReferrers(bool enable_referrers) override;
@@ -52,21 +68,19 @@ docs/network-endpoints.md, "(c) Speculative".
  #if BUILDFLAG(IS_CT_SUPPORTED)
    void SetCTPolicy(mojom::CTPolicyPtr ct_policy) override;
    void MaybeEnqueueSCTReport(
-@@ -768,6 +769,13 @@
+@@ -768,6 +773,11 @@
    }
    bool are_trust_tokens_blocked() const { return block_trust_tokens_; }
  
-+  // Aerie (#281): whether the user allows speculative connections, for the
-+  // request policy. Set by the browser process only (params and
-+  // SetAerieAllowSpeculativeConnections).
-+  bool aerie_allow_speculative_connections() const {
-+    return aerie_allow_speculative_connections_;
-+  }
++  // Aerie (#281): the user's choices for the request policy. Set by the
++  // browser process only (params and SetAerieAllowSpeculativeConnections).
++  // Every call of the policy in the network context takes them from here.
++  aerie_network::UserChoices GetAerieUserChoices() const;
 +
    WebBundleManager& GetWebBundleManager() { return web_bundle_manager_; }
  
    SharedDictionaryManager* GetSharedDictionaryManager() {
-@@ -1186,6 +1194,10 @@
+@@ -1186,6 +1196,10 @@
    // according to the spec.
    bool acam_preflight_spec_conformant_ = true;
  
@@ -88,7 +102,7 @@ docs/network-endpoints.md, "(c) Speculative".
  
    if (params_ && params_->http_cache_file_operations_factory) {
      http_cache_file_operations_factory_ =
-@@ -2012,6 +2014,10 @@
+@@ -2012,6 +2014,15 @@
    user_agent_settings_->set_accept_language(new_accept_language);
  }
  
@@ -96,61 +110,67 @@ docs/network-endpoints.md, "(c) Speculative".
 +  aerie_allow_speculative_connections_ = allow;
 +}
 +
++aerie_network::UserChoices NetworkContext::GetAerieUserChoices() const {
++  return {.allow_speculative_connections =
++              aerie_allow_speculative_connections_};
++}
++
  void NetworkContext::SetEnableReferrers(bool enable_referrers) {
    // This may only be called on NetworkContexts created with the constructor
    // that calls MakeURLRequestContext().
-@@ -2283,12 +2289,18 @@
+@@ -2283,12 +2294,24 @@
                   : host->get_scheme_host_port().GetURL();
    // Aerie (#257): a name lookup the browser asks for (DNS prefetch) is
    // judged by host, as browser traffic. A refusal answers the client at once.
-+  // Aerie (#281): a lookup its caller marks speculative is DNS prefetch, which
-+  // the user may allow.
++  // Aerie (#281): DNS prefetch, which the user may allow, is a lookup marked
++  // is_speculative with the purpose kPreconnect. In a Chrome build only
++  // content::ResolveHostClientImpl (content/browser/preloading/
++  // resolve_host_client_impl.cc) sets both, for
++  // PreconnectManagerImpl::PreresolveUrl: the loading predictor's omnibox and
++  // navigation hints, and NetworkHintsHandlerImpl::PrefetchDNS for a page's
++  // DNS hints. Only the browser process holds a NetworkContext; a renderer's
++  // mojom::HostResolver does not come through here.
    {
      aerie_network::RequestFacts facts;
      facts.origin = aerie_network::RequestOrigin::kBrowserProcess;
      facts.url = url;
-+    facts.is_speculative =
-+        optional_parameters && optional_parameters->is_speculative;
++    facts.is_dns_prefetch =
++        optional_parameters && optional_parameters->is_speculative &&
++        optional_parameters->purpose ==
++            mojom::ResolveHostParameters::Purpose::kPreconnect;
      const aerie_network::Verdict verdict =
 -        aerie_network::DecideConnection(facts);
-+        aerie_network::DecideConnection(
-+            facts, {.allow_speculative_connections =
-+                        aerie_allow_speculative_connections_});
++        aerie_network::DecideConnection(facts, GetAerieUserChoices());
      if (aerie_network::IsRefusal(verdict)) {
        aerie_network::RecordRefusal(verdict, url);
        mojo::Remote<mojom::ResolveHostClient> refused_client(
-@@ -2626,13 +2638,17 @@
+@@ -2626,13 +2653,15 @@
          connection_change_observer_client) {
    // Aerie (#257): the browser asks for this connection on its own, so the
    // request policy judges it. With no annotation it is judged by host.
-+  // Aerie (#281): every preconnect is speculative; the user may allow those.
++  // Aerie (#281): the user may allow the speculative annotations; a
++  // preconnect with no annotation stays judged by host.
    {
      aerie_network::RequestFacts facts;
      facts.origin = aerie_network::RequestOrigin::kBrowserProcess;
      facts.annotation_hash = traffic_annotation.unique_id_hash_code;
      facts.url = original_url;
-+    facts.is_speculative = true;
      const aerie_network::Verdict verdict =
 -        aerie_network::DecideConnection(facts);
-+        aerie_network::DecideConnection(
-+            facts, {.allow_speculative_connections =
-+                        aerie_allow_speculative_connections_});
++        aerie_network::DecideConnection(facts, GetAerieUserChoices());
      if (aerie_network::IsRefusal(verdict)) {
        aerie_network::RecordRefusal(verdict, original_url);
        return;
 --- a/services/network/network_service_network_delegate.cc
 +++ b/services/network/network_service_network_delegate.cc
-@@ -130,7 +130,12 @@
+@@ -130,7 +130,9 @@
            params.request_initiator_origin_lock.has_value();
      }
      facts.origin = aerie_network::ClassifyFactory(factory);
 -    const aerie_network::Verdict verdict = aerie_network::Decide(facts);
 +    // Aerie (#281): the user may allow the speculative annotations.
-+    aerie_network::UserChoices choices;
-+    choices.allow_speculative_connections =
-+        network_context_->aerie_allow_speculative_connections();
 +    const aerie_network::Verdict verdict =
-+        aerie_network::Decide(facts, choices);
++        aerie_network::Decide(facts, network_context_->GetAerieUserChoices());
      if (aerie_network::IsRefusal(verdict)) {
        aerie_network::RecordRefusal(verdict, facts.url);
        return net::ERR_BLOCKED_BY_ADMINISTRATOR;
