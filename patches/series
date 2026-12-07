@@ -18,6 +18,7 @@ crash/0002-keep-crash-reports-on-the-device.patch
 network/0001-secure-dns-off-by-default.patch
 network/0002-refuse-browser-requests-not-on-the-allowlist.patch
 network/0003-judge-preconnect-and-name-lookups.patch
+network/0004-let-the-user-allow-speculative-connections-in-the-network-context.patch
 search/0001-trim-the-search-engine-list.patch
 
 # Hardening defaults (#12). 0004 is generated: ./aerie hardening generate
@@ -274,3 +275,6 @@ workspaces/0032-tell-the-top-sites-of-the-tab-workspace-about-its-commits.patch
 workspaces/0033-make-the-new-tab-page-tiles-of-a-workspace-tab-from-its-top-sites.patch
 workspaces/0034-answer-chrome-topsites-with-the-top-sites-of-the-calling-tab-workspace.patch
 workspaces/0035-write-the-search-terms-of-a-workspace-visit-in-its-history.patch
+
+# Allow speculative connections (#281): the profile pref, its Settings allowlist line, and ProfileNetworkContextService sending it to the network contexts. Last, because many patches above edit these files.
+network/0005-send-the-speculative-connections-pref-to-the-network-service.patch

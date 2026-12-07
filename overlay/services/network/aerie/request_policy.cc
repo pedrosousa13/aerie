@@ -30,7 +30,8 @@ struct DirectedAnnotation {
   Annotation annotation;
 };
 
-// kAllowedHosts, kUserDirectedAnnotations and kSiteDirectedAnnotations,
+// kAllowedHosts, kUserDirectedAnnotations, kSiteDirectedAnnotations and
+// kSpeculativeAnnotations,
 // generated from docs/network-endpoints.md. Do not add a row here by hand.
 #include "services/network/aerie/request_allowlist.inc"
 
@@ -104,7 +105,7 @@ RequestOrigin ClassifyFactory(const std::optional<FactoryFacts>& factory) {
   return RequestOrigin::kBrowserProcess;
 }
 
-Verdict Decide(const RequestFacts& facts) {
+Verdict Decide(const RequestFacts& facts, const UserChoices& choices) {
   if (facts.origin == RequestOrigin::kRenderer) {
     return Verdict::kAllow;
   }
@@ -120,10 +121,15 @@ Verdict Decide(const RequestFacts& facts) {
       IsIn(kSiteDirectedAnnotations, hash) || IsListedFor(hash, url.host())) {
     return Verdict::kAllow;
   }
+  if (choices.allow_speculative_connections &&
+      IsIn(kSpeculativeAnnotations, hash)) {
+    return Verdict::kAllow;
+  }
   return Verdict::kRefusedUnlistedHost;
 }
 
-Verdict DecideConnection(const RequestFacts& facts) {
+Verdict DecideConnection(const RequestFacts& facts,
+                         const UserChoices& choices) {
   if (facts.origin == RequestOrigin::kRenderer) {
     return Verdict::kAllow;
   }
@@ -131,7 +137,10 @@ Verdict DecideConnection(const RequestFacts& facts) {
     return Verdict::kAllow;
   }
   if (HasUsableAnnotation(facts.annotation_hash)) {
-    return Decide(facts);
+    return Decide(facts, choices);
+  }
+  if (facts.is_dns_prefetch && choices.allow_speculative_connections) {
+    return Verdict::kAllow;
   }
   return IsListedForAnyAnnotation(facts.url.host())
              ? Verdict::kAllow

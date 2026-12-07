@@ -162,14 +162,18 @@ A judged request is then decided by its traffic annotation:
 1. No usable annotation (missing, `undefined`, or never set): refused.
 2. An annotation in the "user" or the "site" table below: allowed for any host.
 3. An annotation with a row in the host table: allowed to that host and its subdomains, on label boundaries.
-4. Anything else, including an annotation a later Chromium adds: refused.
+4. An annotation in the "speculative" table (c): refused, unless the user turned on "Allow speculative
+   connections"; then allowed for any host.
+5. Anything else, including an annotation a later Chromium adds: refused.
 
 A preconnect or lookup with no annotation (the lookup API has none) is judged by host as browser traffic:
-allowed only when some row of the host table names the host. So speculative connections and DNS prefetch are
-refused for every ordinary site. That costs a little page-load speed and is the intended trade: the browser
+allowed only when some row of the host table names the host. The one exception is DNS prefetch, which the
+switch in (c) opens. So speculative connections and DNS prefetch are refused for every ordinary site, unless
+the user turns on that switch. That costs a little page-load speed and is the intended trade: the browser
 does not resolve or connect to a name that nobody asked for.
 
-No pref and no extension changes these tables: they are compiled in and generated from this page by
+No pref and no extension changes these tables. One pref, the user's speculative connections switch (c), opens
+the speculative group and nothing else. The tables are compiled in and generated from this page by
 `./aerie netpolicy generate`. A test fails when the generated file differs from this page, and
 `./aerie netpolicy check --tree <source>` (also a source gate in `./aerie patches gates`) fails when an
 annotation name does not exist in the pinned source or in Aerie's overlay. Add a host by adding a row here, in
@@ -268,25 +272,81 @@ host a site did not already pick.
 | `downloads_api_run_async` | A download an extension the user installed asked for |
 <!-- request-policy:site:end -->
 
-### (c) Refused
+### (c) Speculative: refused unless the user allows them
+
+Connections and prefetches that the browser makes ahead of a click: nobody asked for the destination yet.
+They are refused by default. Settings > Privacy and security > Security hardening has a switch, "Allow
+speculative connections" (pref `aerie.network.allow_speculative_connections`, off by default, issue #281).
+When the user turns it on, these annotations are allowed for any host, and so is DNS prefetch: a name
+lookup that the browser's preconnect code makes ahead of a preconnect or for a page's DNS hint. Such a lookup
+has no annotation; the network service knows it by `ResolveHostParameters` with `is_speculative` set and the
+purpose `kPreconnect`. In a Chrome build only `content::ResolveHostClientImpl`
+(`content/browser/preloading/resolve_host_client_impl.cc`) sets these, for `PreconnectManagerImpl::PreresolveUrl`
+(the loading predictor's omnibox and navigation hints, and `NetworkHintsHandlerImpl::PrefetchDNS` for a page's
+DNS hints). `NetworkContext::ResolveHost` is a browser-process interface: no page or extension can call it or
+set the flag. A renderer's own `mojom::HostResolver` does not reach this check (see "Limits").
+
+Nothing else changes. A preconnect with no annotation stays judged by host, even with the switch on: every
+preconnect from the four features above carries its annotation. The unannotated preconnects of a Chrome build
+are not among them: the navigation's own preconnect (`NavigationRequest::NavigationRequest`, to the address
+the navigation then loads anyway) and the sign-in capabilities fetch
+(`AccountFetcherFactoryGaia::PrepareForFetchingAccountCapabilities`). A request with no annotation, a lookup
+that is not DNS prefetch and every other annotation are decided as before.
+
+The browser only makes these connections while preloading is on: the "No prefetch or preloading" row must be
+set to "Standard preloading" or "Extended preloading". Its default is "Off", so with Aerie's defaults the
+switch changes nothing until preloading is turned on too.
+
+The cost: sites, and the DNS server, learn earlier that the user may visit them, even when the user never
+does.
+
+<!-- request-policy:speculative:begin -->
+| Annotation | Why |
+| --- | --- |
+| `predictive_prefetch` | The loading predictor fetches the resources it expects a page to need, as the navigation starts |
+| `predictive_preconnect` | The loading predictor connects to the hosts it expects a page, or an address typed in the omnibox, to use |
+| `network_hints_preconnect` | A page's `<link rel=preconnect>` and DNS hints, opened by the browser |
+| `search_engine_preconnect` | A connection kept open to the default search engine, for the omnibox |
+<!-- request-policy:speculative:end -->
+
+How the switch reaches the network service: the pref is a profile pref that only Settings can change
+(`chrome.settingsPrivate`, which only the Settings page and allowlisted component extensions can call; no
+`chrome.privacy` mapping, no policy, not synced). `ProfileNetworkContextService` copies it into
+`NetworkContextParams` when a network context is made and calls `NetworkContext::SetAerieAllowSpeculativeConnections`
+when it changes. Only the browser process holds a `NetworkContext`; no page or extension can call it.
+
+### (d) Refused
 
 Everything else, among them these browser features that Chromium would run on its own and that Aerie
-therefore refuses (a refused feature is acceptable here):
+therefore refuses (a refused feature is acceptable here). This table is not an allowlist: the policy refuses
+an annotation with no row anyway. It is generated too, so that the unit test can check that the speculative
+switch opens none of them.
 
-- `predictive_prefetch`, `predictive_preconnect`, `network_hints_preconnect`, `search_engine_preconnect`,
-  `preload_activation_beacon`: speculative loading. Nobody asked for the destination.
-- `dns_transaction`, `ssl_name_mismatch_lookup`: name lookups, not URL requests; handled as above.
-- `well_known_path_that_should_not_exist`, `pdf_plugin_placeholder`: no Aerie feature needs them.
-- `blink_resource_loader`, `blink_extension_resource_loader`, `blink_fetch_later_manager`, `favicon_loader`:
-  renderer annotations. A renderer's request is skipped, so they need no row; the same annotation on a
-  browser request is a bug and is refused.
+<!-- request-policy:refused:begin -->
+| Annotation | Why |
+| --- | --- |
+| `preload_activation_beacon` | A report to a site that a prefetched or prerendered page was used. It is not a connection made ahead of a click, so the speculative switch does not open it |
+| `dns_transaction` | A name lookup, not a URL request; handled as above |
+| `ssl_name_mismatch_lookup` | A name lookup, not a URL request; handled as above |
+| `well_known_path_that_should_not_exist` | No Aerie feature needs it |
+| `pdf_plugin_placeholder` | No Aerie feature needs it |
+| `blink_resource_loader` | A renderer annotation: a renderer's request is skipped, and the same annotation on a browser request is a bug |
+| `blink_extension_resource_loader` | A renderer annotation, as above |
+| `blink_fetch_later_manager` | A renderer annotation, as above |
+| `favicon_loader` | A renderer annotation, as above |
+| `extension_manifest_fetcher` | Extension update check; see "Extension updates and installs" below |
+| `extension_crx_fetcher` | Extension download; see "Extension updates and installs" below |
+| `content_hash_verification_job` | Extension content hashes; see "Extension updates and installs" below |
+<!-- request-policy:refused:end -->
 
 ### Extension updates and installs (decision for the maintainer)
 
 `extension_manifest_fetcher`, `extension_crx_fetcher` and `content_hash_verification_job` are **refused**
-(group c). They cannot be called "the user's extension proxy": Aerie rewrites only the Web Store update URL to
+(group d). They cannot be called "the user's extension proxy": Aerie rewrites only the Web Store update URL to
 the proxy (`ExtensionManagement::GetEffectiveUpdateUrl`); an extension with its own `update_url` in its
-manifest is fetched at that address, whoever runs it. The proxy is a pref, and no pref may widen the policy.
+manifest is fetched at that address, whoever runs it. The proxy is a pref, and no pref can add a host or
+an annotation to the policy's tables. The one pref the policy reads, the user's speculative switch (c), only
+turns on the fixed speculative group; it cannot open these fetchers or any other annotation.
 Until the maintainer decides (options in the report of #257), extensions from the Web Store do not update or
 install through the browser, which matches the state today: no proxy domain is built in (#19).
 
