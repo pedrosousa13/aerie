@@ -981,7 +981,11 @@ A release build (`./aerie build --release`, `aerie_test_workspaces = false`) has
 in the test double. A development build has them, behind no switch, and the test page is their only caller. The
 `preload` probe reads the profile's state through `preloadState`: whether preloading is on (`IsSomePreloadingEnabled`)
 and whether preconnect is allowed (`IsPreconnectAllowed`; the loading predictor always uses the default partition, so
-it must not be allowed).
+it must not be allowed). Since issue #281 a second switch stands behind the preloading option: "Allow speculative
+connections" (`aerie.network.allow_speculative_connections`, off by default), which the request policy in the network
+service follows for preconnect, DNS prefetch and predictive prefetch. The probe judges the defaults, where both are off;
+it reads the preloading option only, because that option decides whether the loading predictor may preconnect at all, and
+`hardening_pref_defaults` checks the switch's default.
 
 **What a Workspace costs (issue #348).** Measured on the development build of 2026-12-04 (Chromium 158, Linux, Xvfb,
 headed, software compositing) with `prototypes/workspaces/measure/measure.py` (`--only memory --modes ...`, 3 runs of
@@ -990,18 +994,23 @@ The script is a prototype driver, not a Bench check; the numbers are not gated.
 
 | What | Result | Bar |
 | --- | --- | --- |
-| Memory per extra empty Workspace, `about:blank` tab, no history service yet | 9.0 MB (8.9 to 9.0 over three runs) | under 10 MB: met |
-| Memory per extra Workspace, one visited blank page (the Workspace has its history service) | **11.8 MB** (11.8 to 11.8) | under 10 MB: **not met** |
-| The same visited page, five tabs in one Workspace (a tab with no Workspace overhead) | 10.2 MB (10.0 to 10.3) | for comparison |
-| Workspace overhead (the two rows above) | 1.6 MB: 1.0 MB in the browser process, 0.4 MB in the network service | |
+| Workspace overhead: memory per extra Workspace with one visited page, less the same page as a tab in one Workspace | **1.6 MB**: 1.0 MB in the browser process, 0.4 MB in the network service, 0.2 MB other | under 10 MB: met |
+| Memory per extra empty Workspace, `about:blank` tab, no history service yet | 9.0 MB (8.9 to 9.0 over three runs) | for comparison |
+| Memory per extra Workspace, one visited blank page (the Workspace has its history service) | 11.8 MB (11.8 to 11.8) | for comparison |
+| The same visited page, five tabs in one Workspace (the tab's own renderer, no Workspace overhead) | 10.2 MB (10.0 to 10.3) | for comparison |
 | A tab at `about:blank` (renderer only) in one Workspace | 8.3 MB | for comparison |
 | Switch between two Workspaces' tabs, median | **1.8 ms** (p95 3.8 ms, 60 switches) | 100 ms: met |
 
 The switch is a tab activation (`workspaceTest.activate`) measured to the shown page's first animation frame, as
 in the train 8 report: the build has no Workspace switcher that hides and shows tabs yet, so this is the cost the
-Workspace adds to a tab switch, which is none. The memory miss is not Workspace code: of the 11.8 MB, 10.2 MB is the
-tab's own renderer process (one per site and Workspace, ADR 0006 constraint 10) and 1.6 MB is the Workspace's network
-context, partition and history service. See `prototypes/workspaces/REPORT.md`, "Follow-up".
+Workspace adds to a tab switch, which is none.
+
+The memory bar of issue #348, "under 10 MB per empty Workspace", applies to the Workspace's own overhead, not to
+the page's renderer (the maintainer's decision on #348). Of the 11.8 MB that a Workspace with one visited page
+costs, 10.2 MB is the tab's own renderer process, which ADR 0006 makes one per site and Workspace on purpose
+(constraint 10: a shared process would be a leak), and 1.6 MB is the Workspace: its partition, network context and
+history service. Workspace code cannot shrink the renderer. Discarding or hibernating the tabs of a background
+Workspace, which would, is issue #363. See `prototypes/workspaces/REPORT.md`, "Follow-up: issue #348".
 
 The `sockets` probe reads the NetLog's source dependencies (URL request, stream job, socket). The parser is tested
 on synthetic logs and was checked by hand against one real NetLog from a Bench run (that log is not kept in the repo); it has not seen a log with two

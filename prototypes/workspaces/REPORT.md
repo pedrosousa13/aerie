@@ -222,9 +222,13 @@ history service, and since #346 its own omnibox index, shortcuts, Top Sites and 
 | Login page, each in a new Workspace | 425.9 | 445.6 | 455.5 | 466.6 | 478.0 | 490.3 MB | 12.9 MB per Workspace |
 | Login page, all in one Workspace | 425.4 | 445.6 | 454.2 | 462.7 | 471.4 | 481.5 MB | 11.2 MB per tab |
 
-- **The 10 MB bar for an empty Workspace holds only before the first visit.** An `about:blank` tab makes no history
-  service (a navigation that starts makes none; `about:blank` is not recorded) and costs 9.0 MB. The first recorded
-  visit adds the history service and its consumers: 11.8 MB with a blank http page. #345 measured about 10.3 MB.
+- **The 10 MB bar is met: it applies to the Workspace's own overhead, 1.6 MB.** The maintainer chose this reading on
+  #348: the bar is for what a Workspace adds (browser +1.0 MB, network service +0.4 MB, 0.2 MB other), not for the
+  page's renderer, which ADR 0006 gives each site in each Workspace (about 10.2 MB here). An `about:blank` tab makes no
+  history service (a navigation that starts makes none; `about:blank` is not recorded) and costs 9.0 MB in all. The first
+  recorded visit adds the history service and its consumers: 11.8 MB in all with a blank http page, of which 10.2 MB is
+  the renderer. #345 measured about 10.3 MB. Cutting the renderer cost by discarding or hibernating the tabs of a
+  background Workspace is #363.
 - **What dominates.** Per Workspace, by process (PSS delta over five Workspaces against five tabs in one Workspace): the
   renderer 12.5 MB in both, so the renderer is the same; browser process +1.0 MB (history service, its backend thread and
   databases, the consumers, the partition state); network service +0.4 MB (a network context with its own host cache,
