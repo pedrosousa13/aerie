@@ -325,5 +325,19 @@ class NoColourLiteralTest(unittest.TestCase):
         self.assertEqual(users, ["aerie_sidebar_palette.cc"])
 
 
+class WorkspaceSwitcherStringsTest(unittest.TestCase):
+    """Issue #349: every user-facing string of the Workspace switcher comes from a grd. The shortcut in an icon's
+    tooltip is the accelerator's own text (Chromium's grd names the keys), not a literal such as "Ctrl+Shift+"."""
+
+    SWITCHER = VIEWS / "aerie_workspace_switcher.cc"
+
+    def test_no_text_literal_in_the_switcher(self):
+        code = "\n".join(l for l in self.SWITCHER.read_text().splitlines() if not l.lstrip().startswith("//"))
+        self.assertEqual(re.findall(r'u"[^"]*[A-Za-z][^"]*"', code), [])
+
+    def test_the_tooltip_shortcut_is_the_accelerator_text(self):
+        self.assertIn("GetShortcutText()", self.SWITCHER.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

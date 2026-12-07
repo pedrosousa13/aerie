@@ -7,7 +7,6 @@
 #include <utility>
 
 #include "base/i18n/case_conversion.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "cc/paint/paint_flags.h"
 #include "chrome/app/vector_icons/vector_icons.h"
@@ -15,9 +14,11 @@
 #include "chrome/grit/generated_resources.h"
 #include "components/aerie_design_tokens/aerie_tokens.h"
 #include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/base/accelerators/accelerator.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
+#include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/color_utils.h"
@@ -159,13 +160,17 @@ void AerieWorkspaceSwitcher::Update(
             base::Unretained(this), entry.id),
         entry, entry.id == active_id, palette));
   }
-  // Each icon names its shortcut in its tooltip: Ctrl+Shift+1 to 9 by order.
-  int number = 1;
+  // Each icon names its shortcut in its tooltip: Ctrl+Shift+1 to 9 by order,
+  // in the accelerator's own text, so the key names come from a grd.
+  int index = 0;
   for (views::View* child : icons_->children()) {
     auto* button = static_cast<IconButton*>(child);
+    const ui::Accelerator shortcut(
+        static_cast<ui::KeyboardCode>(ui::VKEY_1 + index++),
+        ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN);
     button->SetTooltipText(l10n_util::GetStringFUTF16(
         IDS_AERIE_WORKSPACE_BUTTON_TOOLTIP, button->GetTooltipText(),
-        u"Ctrl+Shift+" + base::NumberToString16(number++)));
+        shortcut.GetShortcutText()));
   }
   // The single-Workspace rule (docs/sidebar-design.md, "Switcher").
   icons_->SetVisible(show_icons);
