@@ -139,7 +139,7 @@
     {
       "id": "speculative_connections",
       "title": "Allow speculative connections",
-      "summary": "Off by default. When you turn it on, Aerie may connect to a site, and look up its address, before you click a link to it, so the page opens a little sooner. This covers preconnect and DNS prefetch (from the address bar, from links and from hints in a page) and predictive prefetch. It has an effect only while preloading is on (the row above). While it is off, Aerie refuses these connections even when preloading is on.",
+      "summary": "Off by default. When you turn it on, Aerie may connect to a site, and look up its address, before you click a link to it, so the page opens a little sooner. This covers preconnect and DNS prefetch (from the address bar, from links and from hints in a page) and predictive prefetch. It has an effect only when the “No prefetch or preloading” row is set to “Standard preloading” or “Extended preloading”, not to its default, “Off”. While it is off, Aerie refuses these connections even when preloading is on.",
       "default": "Off.",
       "provided_by": "aerie",
       "default_set_in": [

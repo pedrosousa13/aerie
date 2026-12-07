@@ -257,7 +257,7 @@ Every http:// page load is upgraded to https://. If the upgrade fails, a warning
 
 ### Allow speculative connections
 
-Off by default. When you turn it on, Aerie may connect to a site, and look up its address, before you click a link to it, so the page opens a little sooner. This covers preconnect and DNS prefetch (from the address bar, from links and from hints in a page) and predictive prefetch. It has an effect only while preloading is on (the row above). While it is off, Aerie refuses these connections even when preloading is on.
+Off by default. When you turn it on, Aerie may connect to a site, and look up its address, before you click a link to it, so the page opens a little sooner. This covers preconnect and DNS prefetch (from the address bar, from links and from hints in a page) and predictive prefetch. It has an effect only when the “No prefetch or preloading” row is set to “Standard preloading” or “Extended preloading”, not to its default, “Off”. While it is off, Aerie refuses these connections even when preloading is on.
 
 Only Settings can change it. No extension API maps it, no policy sets it and it is not synced. The browser process sends it to the network service on the profile's network contexts; no page or extension can reach that channel.
 

@@ -145,6 +145,15 @@ class SettingsRowTest(unittest.TestCase):
         # The privacy cost: sites and DNS servers hear earlier that you may visit them.
         self.assertIn("Sites and your DNS server learn earlier that you may visit them", c["cost"])
 
+    def test_the_row_names_the_preloading_row_and_the_value_it_needs(self):
+        summary = control()["summary"]
+        preloading = next(c for c in model.load()["controls"] if c["id"] == "prefetch")
+        self.assertIn(f'“{preloading["title"]}”', summary)
+        on_labels = [o["label"] for o in preloading["ui"]["options"] if o["value"] != preloading["ui"]["default_value"]]
+        for label in on_labels:
+            self.assertIn(f'“{label}”', summary)
+        self.assertNotIn("the row above", summary)
+
     def test_the_hardening_doc_lists_it_under_what_aerie_added(self):
         doc = (REPO / "docs" / "hardening.md").read_text(encoding="utf-8")
         added = doc.split("## What Aerie added")[1]
