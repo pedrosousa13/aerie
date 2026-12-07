@@ -278,13 +278,10 @@ def judge(obs: dict) -> tuple[str, str]:
     if online is not None:
         detail += ", and, after the download and a restart, available to a DRM page"
         outcomes = obs.get("online_host_outcomes")
-        hosts = obs.get("online_hosts")
         if outcomes is not None:
             seen = "; ".join(f"{o['host']}: {o['requests']} request(s), {o['allowed']} allowed, "
                              f"{o['refused']} refused" for o in outcomes)
             detail += f" (the opted-in browser contacted: {seen or 'no external host'})"
-        elif hosts is not None:
-            detail += f" (the opted-in browser contacted: {', '.join(hosts) or 'no external host'})"
     return "pass", detail
 
 
@@ -329,19 +326,18 @@ class WidevineOptIn:
                  "--disable-quic")
         with session.new_profile() as prof:
             hint = prof.path / "WidevineCdm" / HINT_FILE
-            requests = 0
+            update_presses = 0  # how often the Check for update button was pressed, not network requests
             with session.variant(flags, OPT_IN_PREFS, profile=prof) as first:
                 asked = None
                 while not hint.exists() and time.monotonic() < deadline:
                     if asked is None or time.monotonic() - asked >= ON_DEMAND_RETRY_SECONDS:
-                        requests += request_update(first)
+                        update_presses += int(request_update(first))
                         asked = time.monotonic()
                     time.sleep(2.0)
                 downloaded = hint.exists()
             with session.variant(flags, None, profile=prof) as restarted:
                 answer = (self._wait_available(restarted, deadline) if downloaded
                           else {"available": False, "error": "Widevine was not downloaded in time"})
-        hosts = sorted({r["host"] for v in (first, restarted) for r in netlog.external(v.netlog) if r.get("host")})
         outcomes = host_outcomes([r for v in (first, restarted) for r in v.netlog])
         ids: set[str] = set()
         readable = 0
@@ -349,7 +345,7 @@ class WidevineOptIn:
             got, n = netlog.request_app_ids(v.netlog, getattr(v, "netlog_sent", {}), UPDATE_HOST)
             ids |= got
             readable += n
-        return {"online": answer, "online_downloaded": downloaded, "online_update_requests": requests, "online_hosts": hosts,
+        return {"online": answer, "online_downloaded": downloaded, "online_update_presses": update_presses,
                 "online_host_outcomes": outcomes,
                 "online_app_ids": {"ids": sorted(ids), "readable": readable}}
 

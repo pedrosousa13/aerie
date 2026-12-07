@@ -320,7 +320,6 @@ class HostOutcomesTest(unittest.TestCase):
 
     def test_the_pass_detail_names_each_host_with_its_count_and_outcome(self):
         o = {"main": dict(FRESH_OK), "control": dict(CONTROL_OK), "online": {"available": True},
-             "online_hosts": ["dl.google.com", "update.googleapis.com"],
              "online_host_outcomes": [{"host": "dl.google.com", "requests": 3, "allowed": 2, "refused": 1},
                                       {"host": "update.googleapis.com", "requests": 2, "allowed": 2, "refused": 0}]}
         status, detail = wv.judge(o)
@@ -441,9 +440,11 @@ class ObserveTest(unittest.TestCase):
         self.assertTrue(obs["online_downloaded"])
         # the opted-in launch asks for Widevine on demand, as the Check for update button does: Google
         # throttles a background check ("noupdate", "bandwidth limit") but serves an on-demand one
-        self.assertEqual(obs["online_update_requests"], 1)
+        self.assertEqual(obs["online_update_presses"], 1)
+        self.assertIs(type(obs["online_update_presses"]), int)
         self.assertIn("chrome://components", control.navigated)
-        self.assertEqual(obs["online_hosts"], ["edgedl.me.gvt1.com", "update.googleapis.com"])
+        # the host list lives in the outcomes only
+        self.assertNotIn("online_hosts", obs)
         # one variant session stands in for both launches, so each request is counted twice
         self.assertEqual(obs["online_host_outcomes"],
                          [{"host": "edgedl.me.gvt1.com", "requests": 2, "allowed": 2, "refused": 0},

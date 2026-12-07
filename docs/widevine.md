@@ -51,8 +51,10 @@ pinned hash changes.
 ## Network
 
 Off: no Widevine request. On: `update.googleapis.com` (the update check and pings name only the Widevine
-component, never the CRLSet or any other component) and the download host in the update reply. Playing
-protected video also contacts the license server of the site, as it does in any browser; that is the site's
+component, never the CRLSet or any other component) and `edgedl.me.gvt1.com`, the download host (the
+first URL in the update reply). The reply also names `dl.google.com` and `www.google.com` as fallback download
+URLs, and the request policy refuses them: if the first URL fails, the download waits for the next update check.
+Playing protected video also contacts the license server of the site, as it does in any browser; that is the site's
 traffic, not Aerie's.
 See `docs/network-endpoints.md`. The zero-traffic Bench run never opts in.
 
