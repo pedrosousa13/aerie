@@ -55,10 +55,11 @@ The window is a frame with the page in a rounded card on top of it.
 | Pinned | A tree of pinned tabs and folders. Persists across restarts (story 53). |
 | Divider and "New Tab" row | A row that opens the command bar (Ctrl+T). |
 | Today | A tree of unpinned tabs and folders. Auto-archive applies here. The header shows the sleeping count and an estimate of memory freed on hover. A "Clear" button at the end of the header archives every unpinned tab of Today (see "Clear, as built (#266)"); Alt+click or "Close all" in its menu closes them instead. |
-| Media card | Above the bottom bar, only while a tab of the Workspace plays audio or video (see "Media card, as built (#263)"). |
-| Bottom bar | The Archive button, the Workspace switcher (one icon per Workspace), and "New workspace". |
+| Media card | Above the Workspace switcher, only while a tab of the Workspace plays audio or video (see "Media card, as built (#263)"). |
+| Workspace switcher | A row of its own just above the bottom bar: one icon per Workspace, then "New workspace" (maintainer, 2026-12-07; see "Many Workspaces, as built (#349)"). |
+| Bottom bar | The Archive button and the toolbar's buttons. |
 
-The tab area scrolls. The top row, address pill and bottom bar stay fixed.
+The tab area scrolls. The top row, address pill, Workspace switcher and bottom bar stay fixed.
 
 ### Rows and tiles
 
@@ -372,7 +373,7 @@ A Workspace has its own name, icon, colour, theme and mode override, Favorites, 
 
 ### Switcher
 
-One icon per Workspace in the bottom bar, as a radio group. The selected icon has a ring in the Workspace accent. "New workspace" follows the icons. The mockup has a Workspace menu on the icon (see `horizontal.html?open=wsmenu`). Its items are not specified here beyond Edit.
+One icon per Workspace in a row of its own just above the bottom bar, as a radio group. The row is not in the bottom bar because nine icons, the Archive button and the toolbar's buttons do not fit in the 260 px sidebar (maintainer, 2026-12-07). The selected icon has a ring in the Workspace accent. "New workspace" follows the icons. The mockup has a Workspace menu on the icon (see `horizontal.html?open=wsmenu`). Its items are not specified here beyond Edit.
 
 **Single-Workspace rule.** With one Workspace, the switcher icons are hidden. Only "New workspace" shows, and "Move to workspace" is hidden from tab menus.
 
@@ -524,7 +525,7 @@ The Guard button's name reads "Guard: N blocked on this page".
 
 ### Focus order
 
-Top row buttons, address pill, Favorites, Pinned, New Tab, Today, bottom bar (Archive, Workspace switcher, New workspace), then the page card. Each tree and the switcher is one tab stop with a roving tabindex. Arrow keys move inside. The mockup shows the order with `?focus=1`.
+Top row buttons, address pill, Favorites, Pinned, New Tab, Today, Workspace switcher (the icons, then New workspace), bottom bar (Archive and the toolbar's buttons), then the page card. Each tree and the switcher is one tab stop with a roving tabindex. Arrow keys move inside. The mockup shows the order with `?focus=1`.
 
 F6 moves focus between the sidebar and the page. With the sidebar auto-hidden, F6 peeks it open, and it stays open while focus is inside.
 
@@ -553,7 +554,7 @@ F6 moves focus between the sidebar and the page. With the sidebar auto-hidden, F
 | Right-click, Menu key | Tab context menu. |
 | Esc | Close the command bar, menu or popover. On a row while rows are selected: clear the selection. |
 
-On macOS, Cmd replaces Ctrl where the platform expects it. The exact macOS map is an open point.
+On macOS, Cmd replaces Ctrl where the platform expects it. The macOS map is not set: the Linux and Windows map above is built first, and the macOS map waits for #132.
 
 Mouse: drag rows to reorder or move between Today, Pinned, folders and Favorites. Middle-click closes a tab. Drag the sidebar's inner edge to resize. With the sidebar hidden, move to the outer screen edge to peek.
 
