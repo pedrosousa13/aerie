@@ -17,6 +17,7 @@ page and the Bench checks, so the three cannot drift apart.
 | Partitioned storage | Always on. | Chromium | Read-only | `hardening_storage_partitioning` |
 | WebRTC IP leak protection | Default public interface only. | Helium | Dropdown | `hardening_webrtc` |
 | No prefetch or preloading | Off. | ungoogled-chromium (through Helium) | Dropdown | `hardening_prefetch` |
+| Allow speculative connections | Off. | Aerie | Toggle | `hardening_pref_defaults`, `hardening_settings_page` |
 | Strict site isolation | Always on. | Chromium | Read-only | `hardening_site_isolation` |
 | JavaScript JIT per site | On for every site. | Chromium | Link to site settings | `hardening_js_optimizer` |
 | Fingerprinting protection | On. | Helium | Toggle | `hardening_fingerprinting`, `hardening_fingerprinting_site`, `hardening_fingerprinting_worker`, `hardening_fingerprinting_popup`, `hardening_fingerprinting_gpu`, `hardening_fingerprinting_readpixels`, `hardening_fingerprinting_screen`, `hardening_fingerprinting_textmetrics`, `hardening_device_memory`, `hardening_fingerprinting_media_devices`, `hardening_fingerprinting_keyboard_layout` |
@@ -86,6 +87,8 @@ Speculative loads are off: link prefetch, prerender, preconnect, DNS prefetch an
 Data Saver and Battery Saver also turn link prefetch and renderer DNS prefetch off, even when the setting is not Off (the check runs IsSomePreloadingEnabled with should_ignore_saver_modes=false).
 
 A change of the setting reaches open tabs only when their WebPreferences are next recomputed (reload or restart).
+
+Even with preloading on, the request policy refuses preconnect, DNS prefetch and predictive prefetch until Allow speculative connections (the next row) is on.
 
 - Default: Off.
 - Default provided by: ungoogled-chromium (through Helium)
@@ -251,6 +254,33 @@ Every http:// page load is upgraded to https://. If the upgrade fails, a warning
 - Settings row: Dropdown
 - Cost: Sites and devices that only speak http (router and NAS admin pages, printers, old intranet apps, captive portals) show a warning page first. The exception is one click and lasts 15 days from the last visit.
 - Bench checks: `hardening_https_only`, `hardening_localhost_dev`, `hardening_http_exception`
+
+### Allow speculative connections
+
+Off by default. When you turn it on, Aerie may connect to a site, and look up its address, before you click a link to it, so the page opens a little sooner. This covers preconnect and DNS prefetch (from the address bar, from links and from hints in a page) and predictive prefetch. It has an effect only when the “No prefetch or preloading” row is set to “Standard preloading” or “Extended preloading”, not to its default, “Off”. While it is off, Aerie refuses these connections even when preloading is on.
+
+Only Settings can change it. No extension API maps it, no policy sets it and it is not synced. The browser process sends it to the network service on the profile's network contexts; no page or extension can reach that channel.
+
+Turning it on allows only the speculative connections listed in docs/network-endpoints.md, section (c). Every other request the request policy refuses stays refused.
+
+- Default: Off.
+- Default provided by: Aerie
+- Where the default is set:
+  - overlay/chrome/browser/aerie_network/speculative_connections_prefs.cc: aerie.network.allow_speculative_connections is registered as a profile pref with default false
+  - overlay/services/network/aerie/request_policy.cc: the request policy refuses speculative connections unless the network context says the user allows them (UserChoices, fail-closed)
+- Upstream code:
+  - services/network/network_context.cc (PreconnectSockets, ResolveHost)
+  - services/network/network_service_network_delegate.cc (OnBeforeURLRequest)
+  - `chrome/browser/net/profile_network_context_service.cc`
+- Preference: `aerie.network.allow_speculative_connections` (default `false`)
+- Aerie patches:
+  - `patches/network/0002-refuse-browser-requests-not-on-the-allowlist.patch`
+  - `patches/network/0003-judge-preconnect-and-name-lookups.patch`
+  - `patches/network/0004-let-the-user-allow-speculative-connections-in-the-network-context.patch`
+  - `patches/network/0005-send-the-speculative-connections-pref-to-the-network-service.patch`
+- Settings row: Toggle
+- Cost: Sites and your DNS server learn earlier that you may visit them, even when you never do. Leave it off unless you want pages to open a little sooner.
+- Bench checks: `hardening_pref_defaults`, `hardening_settings_page`
 
 ### Restrict fonts
 

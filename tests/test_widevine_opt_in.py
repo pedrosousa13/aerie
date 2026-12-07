@@ -287,6 +287,47 @@ class NetlogTest(unittest.TestCase):
         self.assertEqual(out.status, "pass")
 
 
+class HostOutcomesTest(unittest.TestCase):
+    """The hosts the opted-in browser reached, as the request policy judged each hop (#280)."""
+
+    @staticmethod
+    def rec(*urls, net_error=None, external=True):
+        from urllib.parse import urlsplit
+        return {"host": urlsplit(urls[0]).hostname, "url": urls[0], "urls": list(urls),
+                "net_error": net_error, "external": external}
+
+    def test_counts_requests_per_host_and_marks_them_allowed(self):
+        got = wv.host_outcomes([self.rec("https://update.googleapis.com/service/update2/json"),
+                                self.rec("https://update.googleapis.com/service/update2/json"),
+                                self.rec("http://localhost:1/x", external=False)])
+        self.assertEqual(got, [{"host": "update.googleapis.com", "requests": 2, "allowed": 2, "refused": 0}])
+
+    def test_every_redirect_hop_is_a_request_to_its_own_host(self):
+        got = wv.host_outcomes([self.rec("https://redirector.gvt1.com/edgedl/a.crx",
+                                         "https://r1---sn-abc.gvt1.com/edgedl/a.crx")])
+        self.assertEqual(got, [{"host": "r1---sn-abc.gvt1.com", "requests": 1, "allowed": 1, "refused": 0},
+                               {"host": "redirector.gvt1.com", "requests": 1, "allowed": 1, "refused": 0}])
+
+    def test_a_policy_refusal_marks_only_the_last_hop_refused(self):
+        got = wv.host_outcomes([self.rec("https://dl.google.com/a.crx", "https://x.gvt1.com/a.crx", net_error=-22),
+                                self.rec("https://dl.google.com/b.crx", net_error=-22)])
+        self.assertEqual(got, [{"host": "dl.google.com", "requests": 2, "allowed": 1, "refused": 1},
+                               {"host": "x.gvt1.com", "requests": 1, "allowed": 0, "refused": 1}])
+
+    def test_another_net_error_is_not_a_policy_refusal(self):
+        got = wv.host_outcomes([self.rec("https://dl.google.com/a.crx", net_error=-105)])
+        self.assertEqual(got, [{"host": "dl.google.com", "requests": 1, "allowed": 1, "refused": 0}])
+
+    def test_the_pass_detail_names_each_host_with_its_count_and_outcome(self):
+        o = {"main": dict(FRESH_OK), "control": dict(CONTROL_OK), "online": {"available": True},
+             "online_host_outcomes": [{"host": "dl.google.com", "requests": 3, "allowed": 2, "refused": 1},
+                                      {"host": "update.googleapis.com", "requests": 2, "allowed": 2, "refused": 0}]}
+        status, detail = wv.judge(o)
+        self.assertEqual(status, "pass")
+        self.assertIn("dl.google.com: 3 request(s), 2 allowed, 1 refused", detail)
+        self.assertIn("update.googleapis.com: 2 request(s), 2 allowed, 0 refused", detail)
+
+
 def checks_result(ns):
     from aerie_bench.session import CheckResult
     return CheckResult(ns.name, ns.status, ns.detail, data=ns.data)
@@ -309,7 +350,10 @@ class ScriptedSession:
         return {"error": None}
 
     def evaluate(self, expression, await_promise=False, user_gesture=False):
-        return self.answers.pop(0)
+        answer = self.answers.pop(0)
+        if "button-check-update" in expression and answer and getattr(self, "on_check_update", None):
+            self.on_check_update()
+        return answer
 
     def wait_for(self, expression, timeout=15.0, interval=0.25):
         return True
@@ -330,10 +374,11 @@ class ScriptedSession:
         self.variants.append(prefs)
         self.variant_flags = getattr(self, "variant_flags", []) + [tuple(extra_flags)]
         if profile is not None and self.variant_session is not None and len(self.variants) == 4:
-            # the first online launch "downloads" Widevine: the installer writes the hint file
-            hint = profile.path / "WidevineCdm"
-            hint.mkdir(exist_ok=True)
-            (hint / wv.HINT_FILE).write_text("{}")
+            # the first online launch "downloads" Widevine once Check for update is pressed: the installer
+            # writes the hint file
+            self.variant_session.on_check_update = lambda: (
+                (profile.path / "WidevineCdm").mkdir(exist_ok=True),
+                (profile.path / "WidevineCdm" / wv.HINT_FILE).write_text("{}"))
         outer = self
 
         class Ctx:
@@ -383,7 +428,7 @@ class ObserveTest(unittest.TestCase):
     def test_online_option_restarts_after_the_download_and_asks_for_widevine(self):
         main = ScriptedSession([{"available": False}, "CRLSet"])
         control = ScriptedSession(["Widevine", False, None, True, "Widevine", False, True, "Widevine",
-                                   {"available": False}, {"available": True}])
+                                   True, {"available": False}, {"available": True}])
         control.netlog = [self.rec("update.googleapis.com"), self.rec("edgedl.me.gvt1.com"),
                           self.rec("update.googleapis.com"), {"host": "localhost", "external": False}]
         control.netlog[0]["sockets"] = [5]
@@ -393,7 +438,17 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual(obs["online_app_ids"], {"ids": [wv.WIDEVINE_APP_ID], "readable": 2})
         self.assertEqual(obs["online"], {"available": True})
         self.assertTrue(obs["online_downloaded"])
-        self.assertEqual(obs["online_hosts"], ["edgedl.me.gvt1.com", "update.googleapis.com"])
+        # the opted-in launch asks for Widevine on demand, as the Check for update button does: Google
+        # throttles a background check ("noupdate", "bandwidth limit") but serves an on-demand one
+        self.assertEqual(obs["online_update_presses"], 1)
+        self.assertIs(type(obs["online_update_presses"]), int)
+        self.assertIn("chrome://components", control.navigated)
+        # the host list lives in the outcomes only
+        self.assertNotIn("online_hosts", obs)
+        # one variant session stands in for both launches, so each request is counted twice
+        self.assertEqual(obs["online_host_outcomes"],
+                         [{"host": "edgedl.me.gvt1.com", "requests": 2, "allowed": 2, "refused": 0},
+                          {"host": "update.googleapis.com", "requests": 4, "allowed": 4, "refused": 0}])
         # control launch, toggle launch, then the online launch (opted in), then its restart (prefs kept in the profile)
         self.assertEqual(len(main.variants), 5)
         self.assertIsNone(main.variants[4])
@@ -405,7 +460,8 @@ class ObserveTest(unittest.TestCase):
 
     def test_online_option_reports_a_download_that_never_finished(self):
         main = ScriptedSession([{"available": False}, "CRLSet"])
-        main.variant_session = ScriptedSession(["Widevine", False, None, True, "Widevine", False, True, "Widevine"])
+        main.variant_session = ScriptedSession(["Widevine", False, None, True, "Widevine", False, True, "Widevine"]
+                                               + [False] * 50)
         main.variant_session.netlog = []
         main.variant = lambda *a, **k: _NullCtx(main.variant_session)  # never writes the hint
         obs = self.check(online_seconds=0.1).observe(main)

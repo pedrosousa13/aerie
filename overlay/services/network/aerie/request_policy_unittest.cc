@@ -5,6 +5,8 @@
 #include "services/network/aerie/request_policy.h"
 
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "base/test/metrics/histogram_tester.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
@@ -192,8 +194,9 @@ TEST(AerieRequestPolicyTest, OnlyTheNetworkSchemesAreJudged) {
 // --- No pref, no extension -----------------------------------------------------
 
 TEST(AerieRequestPolicyTest, TheDecisionTakesNothingButTheRequestFacts) {
-  // Decide() is a pure function of RequestFacts and the tables compiled in. Nothing a pref, a
-  // header or a page can set is in RequestFacts, so none can widen the list.
+  // Decide() is a pure function of RequestFacts, the user's choices and the tables compiled in.
+  // Nothing a header or a page can set is in either, so none can widen the list. The one choice,
+  // the speculative switch, is tested below.
   RequestFacts a = Facts(RequestOrigin::kBrowserProcess, Hash("some_new_chromium_fetch"), "https://x.example/");
   EXPECT_EQ(Decide(a), Decide(a));
   EXPECT_EQ(Verdict::kRefusedUnlistedHost, Decide(a));
@@ -284,6 +287,174 @@ TEST(AerieRequestPolicyTest, ADirectedAnnotationOpensAPreconnectLikeARequest) {
   EXPECT_EQ(Verdict::kAllow,
             DecideConnection(Facts(RequestOrigin::kBrowserProcess, Hash("navigation_url_loader"),
                                    "https://typed-by-user.example/")));
+}
+
+// --- The speculative connections switch (#281) -----------------------------
+
+// The tables of docs/network-endpoints.md, the same generated file the policy compiles in, so the
+// tests below loop over every annotation the policy knows.
+using Annotation = net::internal::StringLiteralToHash;
+struct AllowedHost {
+  Annotation annotation;
+  std::string_view host;
+};
+struct DirectedAnnotation {
+  Annotation annotation;
+};
+#include "services/network/aerie/request_allowlist.inc"
+
+// Hosts that no row of the host table names: a speculative connection may go anywhere.
+constexpr const char* kSpeculativeUrls[] = {"https://news.example/", "https://www.google.com/",
+                                            "http://203.0.113.9/"};
+
+UserChoices SpeculativeAllowed() {
+  UserChoices choices;
+  choices.allow_speculative_connections = true;
+  return choices;
+}
+
+// A name lookup the browser's preconnect code makes ahead of a preconnect or for a page's DNS hint.
+// It has no annotation.
+RequestFacts DnsPrefetch(const char* url) {
+  RequestFacts facts = Facts(RequestOrigin::kBrowserProcess, std::nullopt, url);
+  facts.is_dns_prefetch = true;
+  return facts;
+}
+
+// The speculative annotations of docs/network-endpoints.md, table (c). The switch opens these and
+// nothing else.
+std::vector<int32_t> SpeculativeAnnotations() {
+  return {Hash("predictive_prefetch"), Hash("predictive_preconnect"), Hash("network_hints_preconnect"),
+          Hash("search_engine_preconnect")};
+}
+
+TEST(AerieRequestPolicyTest, TheSpeculativeTableIsTheFourAnnotations) {
+  std::vector<int32_t> table;
+  for (const DirectedAnnotation& row : kSpeculativeAnnotations) {
+    table.push_back(row.annotation.hash_value);
+  }
+  EXPECT_EQ(SpeculativeAnnotations(), table);
+}
+
+TEST(AerieRequestPolicyTest, TheSwitchIsOffByDefault) {
+  EXPECT_FALSE(UserChoices().allow_speculative_connections);
+}
+
+TEST(AerieRequestPolicyTest, WithTheSwitchOffSpeculativeConnectionsAreRefused) {
+  for (const UserChoices& off : {UserChoices(), UserChoices{.allow_speculative_connections = false}}) {
+    for (const char* url : kSpeculativeUrls) {
+      for (const int32_t annotation : SpeculativeAnnotations()) {
+        EXPECT_EQ(Verdict::kRefusedUnlistedHost,
+                  Decide(Facts(RequestOrigin::kBrowserProcess, annotation, url), off))
+            << annotation << " " << url;
+        EXPECT_EQ(Verdict::kRefusedUnlistedHost,
+                  DecideConnection(Facts(RequestOrigin::kBrowserProcess, annotation, url), off))
+            << annotation << " " << url;
+      }
+      EXPECT_EQ(Verdict::kRefusedUnlistedHost, DecideConnection(DnsPrefetch(url), off)) << url;
+    }
+  }
+}
+
+TEST(AerieRequestPolicyTest, WithTheSwitchOnSpeculativeConnectionsAreAllowedToAnyHost) {
+  for (const char* url : kSpeculativeUrls) {
+    for (const int32_t annotation : SpeculativeAnnotations()) {
+      // predictive_prefetch is a URL request; the others are preconnects.
+      EXPECT_EQ(Verdict::kAllow,
+                Decide(Facts(RequestOrigin::kBrowserProcess, annotation, url), SpeculativeAllowed()))
+          << annotation << " " << url;
+      EXPECT_EQ(Verdict::kAllow,
+                DecideConnection(Facts(RequestOrigin::kBrowserProcess, annotation, url), SpeculativeAllowed()))
+          << annotation << " " << url;
+    }
+    EXPECT_EQ(Verdict::kAllow, DecideConnection(DnsPrefetch(url), SpeculativeAllowed())) << url;
+  }
+}
+
+TEST(AerieRequestPolicyTest, WithTheSwitchOnAPreconnectWithNoAnnotationIsStillJudgedByHost) {
+  // Every preconnect of the four speculative features carries its annotation. One with none (the
+  // navigation's own preconnect, the sign-in capabilities fetch) is not opened by the switch.
+  const UserChoices on = SpeculativeAllowed();
+  for (const char* url : kSpeculativeUrls) {
+    EXPECT_EQ(Verdict::kRefusedUnlistedHost,
+              DecideConnection(Facts(RequestOrigin::kBrowserProcess, std::nullopt, url), on))
+        << url;
+    EXPECT_EQ(Verdict::kRefusedUnlistedHost,
+              DecideConnection(Facts(RequestOrigin::kBrowserProcess,
+                                     net::internal::TRAFFIC_ANNOTATION_UNINITIALIZED, url),
+                               on))
+        << url;
+  }
+  EXPECT_EQ(Verdict::kAllow,
+            DecideConnection(Facts(RequestOrigin::kBrowserProcess, std::nullopt, "https://easylist.to/"), on));
+}
+
+TEST(AerieRequestPolicyTest, WithTheSwitchOnEveryRefusedAnnotationStaysRefused) {
+  const UserChoices on = SpeculativeAllowed();
+  const char* url = "https://telemetry.example/collect";
+  std::vector<int32_t> refused;
+  for (const DirectedAnnotation& row : kRefusedAnnotations) {
+    refused.push_back(row.annotation.hash_value);
+  }
+  // An annotation a later Chromium adds is in no table.
+  refused.push_back(Hash("some_new_chromium_fetch"));
+  for (const int32_t annotation : refused) {
+    for (const auto origin : {RequestOrigin::kBrowserProcess, RequestOrigin::kUnknown}) {
+      RequestFacts facts = Facts(origin, annotation, url);
+      EXPECT_EQ(Verdict::kRefusedUnlistedHost, Decide(facts, on)) << annotation;
+      EXPECT_EQ(Verdict::kRefusedUnlistedHost, DecideConnection(facts, on)) << annotation;
+      // A lookup flag does not open an annotation either.
+      facts.is_dns_prefetch = true;
+      EXPECT_EQ(Verdict::kRefusedUnlistedHost, DecideConnection(facts, on)) << annotation;
+    }
+  }
+}
+
+TEST(AerieRequestPolicyTest, WithTheSwitchOnEveryHostRowStaysOnItsHosts) {
+  // A host row's annotation reaches only its hosts, switch on or off.
+  const UserChoices on = SpeculativeAllowed();
+  for (const AllowedHost& row : kAllowedHosts) {
+    const int32_t annotation = row.annotation.hash_value;
+    for (const char* url : kSpeculativeUrls) {
+      EXPECT_EQ(Verdict::kRefusedUnlistedHost, Decide(Facts(RequestOrigin::kBrowserProcess, annotation, url), on))
+          << row.host << " " << url;
+      EXPECT_EQ(Verdict::kRefusedUnlistedHost,
+                DecideConnection(Facts(RequestOrigin::kBrowserProcess, annotation, url), on))
+          << row.host << " " << url;
+    }
+    const std::string own = "https://" + std::string(row.host) + "/";
+    EXPECT_EQ(Verdict::kAllow, Decide(Facts(RequestOrigin::kBrowserProcess, annotation, own.c_str()), on))
+        << row.host;
+  }
+}
+
+TEST(AerieRequestPolicyTest, WithTheSwitchOnTheDirectedTablesDecideAsBefore) {
+  const UserChoices on = SpeculativeAllowed();
+  auto same = [&](int32_t annotation) {
+    for (const char* url : kSpeculativeUrls) {
+      const RequestFacts facts = Facts(RequestOrigin::kBrowserProcess, annotation, url);
+      EXPECT_EQ(Decide(facts), Decide(facts, on)) << annotation << " " << url;
+      EXPECT_EQ(DecideConnection(facts), DecideConnection(facts, on)) << annotation << " " << url;
+    }
+  };
+  for (const DirectedAnnotation& row : kUserDirectedAnnotations) {
+    same(row.annotation.hash_value);
+  }
+  for (const DirectedAnnotation& row : kSiteDirectedAnnotations) {
+    same(row.annotation.hash_value);
+  }
+}
+
+TEST(AerieRequestPolicyTest, WithTheSwitchOnRequestsAndLookupsWithNoAnnotationStayRefused) {
+  const UserChoices on = SpeculativeAllowed();
+  const char* url = "https://telemetry.example/collect";
+  // A request with no annotation is never speculative, even if a caller set the lookup flag.
+  EXPECT_EQ(Verdict::kRefusedNoAnnotation, Decide(Facts(RequestOrigin::kBrowserProcess, std::nullopt, url), on));
+  EXPECT_EQ(Verdict::kRefusedNoAnnotation, Decide(Facts(RequestOrigin::kUnknown, Hash("missing"), url), on));
+  EXPECT_EQ(Verdict::kRefusedNoAnnotation, Decide(DnsPrefetch(url), on));
+  // A name lookup that is not DNS prefetch is still judged by host.
+  EXPECT_EQ(Verdict::kRefusedUnlistedHost,
+            DecideConnection(Facts(RequestOrigin::kBrowserProcess, std::nullopt, url), on));
 }
 
 // --- Refusals: histogram and log ----------------------------------------------

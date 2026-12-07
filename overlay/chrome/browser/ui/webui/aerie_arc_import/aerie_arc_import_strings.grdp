@@ -100,7 +100,7 @@
     Logins are not imported.
   </message>
   <message name="IDS_SETTINGS_AERIE_ARC_IMPORT_ERROR_TOO_LARGE" desc="Error of the Arc import: the chosen file is too large.">
-    That file is over 32 MB. An Arc sidebar file is much smaller, so it is probably not the right file.
+    That file is over 8 MB. An Arc sidebar file is much smaller, so it is probably not the right file.
   </message>
   <message name="IDS_SETTINGS_AERIE_ARC_IMPORT_ERROR_UNREADABLE" desc="Error of the Arc import: the chosen file could not be read.">
     Aerie could not read that file.

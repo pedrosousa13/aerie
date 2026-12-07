@@ -2,25 +2,46 @@
 # You can use, redistribute, and/or modify this source code under
 # the terms of the GPL-3.0 license that can be found in the LICENSE file.
 
+# The "Allow speculative connections" pref (issue #281). Registered by
+# ChromeContentBrowserClient::RegisterProfilePrefs and read by
+# ProfileNetworkContextService, which sends it to the network service
+# (patches/network/0004).
+source_set("prefs") {
+  sources = [
+    "speculative_connections_prefs.cc",
+    "speculative_connections_prefs.h",
+  ]
+  public_deps = [ "//components/prefs" ]
+}
+
 # Test-only: the request policy (//services/network/aerie) seen from the
 # browser (issue #257). Joins //chrome/test/aerie:aerie_browser_tests.
 source_set("browser_tests") {
   testonly = true
   # content/public/test/browser_test.h refuses to compile without it.
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
-  sources = [ "request_policy_browsertest.cc" ]
+  sources = [
+    "request_policy_browsertest.cc",
+    "speculative_connections_browsertest.cc",
+  ]
   deps = [
+    ":prefs",
     "//base",
     "//base/test:test_support",
     "//chrome/browser:browser",
+    "//chrome/browser/extensions",
     "//chrome/browser/ui/tabs:tabs_public",
     "//chrome/common",
     "//chrome/test:test_support",
     "//chrome/test:test_support_ui",
+    "//components/aerie_workspaces:partition",
     "//components/metrics:content",
     "//components/prefs",
     "//content/public/browser",
     "//content/test:test_support",
+    "//components/pref_registry",
+    "//extensions:test_support",
+    "//extensions/common",
     "//mojo/public/cpp/bindings",
     "//net",
     "//net:test_support",

@@ -27,6 +27,8 @@ source_set("request_policy") {
 source_set("unit_tests") {
   testonly = true
   sources = [ "request_policy_unittest.cc" ]
+  # The test reads the generated tables too, to loop over every annotation.
+  inputs = [ "request_allowlist.inc" ]
   deps = [
     ":request_policy",
     "//base",
