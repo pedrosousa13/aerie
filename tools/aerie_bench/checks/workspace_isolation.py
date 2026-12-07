@@ -65,7 +65,7 @@ class Driver(Protocol):
     def set_permission(self, origin: str, name: str, value: str, workspace: str) -> None: ...
     def history(self, workspace: str) -> list[str]: ...      # URLs in that Workspace's history
     def omnibox(self, workspace: str, text: str) -> list[str]: ...  # URLs the omnibox suggests there
-    def resolve(self, workspace: str, host: str) -> None: ...       # resolve a name through that Workspace's resolver
+    def resolve(self, workspace: str, host: str) -> None: ...       # warm-up only: starts that Workspace's resolver
     def host_cache_id(self, workspace: str) -> str: ...      # text that names the host cache that Workspace uses
     def client_cert_choice(self, workspace: str, host: str, port: int) -> bool: ...  # does that session remember a choice?
     def preload_state(self) -> dict: ...                      # {"preloading": bool, "preconnect_allowed": bool}
@@ -94,9 +94,9 @@ class ProbeResult:
 class World:
     """What a probe may use: the driver, the site, the fixture log and fresh tokens."""
 
-    def __init__(self, driver: Driver, site: Site, hits: Callable[[str], int], profile_path: Path | None,
+    def __init__(self, driver: Driver, site: Site, paths: Callable[[], list[str]], profile_path: Path | None,
                  netlog_text: Callable[[], str] = lambda: "") -> None:
-        self.driver, self.site, self._hits, self.profile_path = driver, site, hits, profile_path
+        self.driver, self.site, self._paths, self.profile_path = driver, site, paths, profile_path
         self.netlog_text = netlog_text   # the NetLog written so far (it is whole only after the browser exits)
         self._tabs: list[Tab] = []
         self._n = 0
@@ -107,7 +107,11 @@ class World:
 
     def hits(self, fragment: str) -> int:
         """Requests the fixture server has logged whose path contains ``fragment``."""
-        return self._hits(fragment)
+        return sum(1 for path in self._paths() if fragment in path)
+
+    def requests_to(self, path: str) -> int:
+        """Requests the fixture server has logged for exactly ``path`` (with its query)."""
+        return sum(1 for logged in self._paths() if logged == path)
 
     def open(self, path_or_url: str, workspace: str) -> Tab:
         url = self.site.url(path_or_url) if path_or_url.startswith("/") else path_or_url
@@ -515,12 +519,13 @@ def _external_link(world: World) -> ProbeResult:
 
 
 def _dns(world: World) -> ProbeResult:
-    """Row 7: two Workspaces do not share a host cache. Each Workspace resolves a name through its own resolver
-    (a real lookup), and the test page then says which host cache that Workspace's network context uses. The
-    same Workspace must name the same cache twice (control: the answer is stable, so a difference is two caches
-    and not noise) and the other Workspace must name another. The probe cannot look for the name in the cache: the
-    Bench's resolver rules answer every name but loopback with "not found", and a loopback name is served without
-    the host cache, so no lookup the Bench can make leaves an entry."""
+    """Row 7: two Workspaces do not share a host cache. Each Workspace first resolves a name through its own
+    resolver, a warm-up that only starts the resolver (nothing reads its answer and it leaves no cache entry), and
+    the test page then says which host cache that Workspace's network context uses. The same Workspace must name
+    the same cache twice (control: the answer is stable, so a difference is two caches and not noise) and the
+    other Workspace must name another. So a pass shows distinct host-cache identities, no more. The probe cannot
+    look for the name in the cache: the Bench's resolver rules answer every name but loopback with "not found", and
+    a loopback name is served without the host cache, so no lookup the Bench can make leaves an entry."""
     seen = {}
     for x, y in DIRECTIONS:
         host = f"{world.token(f'dns-{x}')}.localhost"
@@ -532,7 +537,7 @@ def _dns(world: World) -> ProbeResult:
         seen[x], seen[y] = first, other
         if not other or other == first:
             return _fail(f"{x} and {y} use the same host cache ({first})" if other else f"{y} has no host cache", **seen)
-    return _ok("each Workspace uses its own host cache, both ways", **seen)
+    return _ok("the two Workspaces' network contexts have distinct host-cache identities", **seen)
 
 
 def _wait(read: Callable[[], Any], seconds: float = 5.0):
@@ -608,7 +613,9 @@ def _preload(world: World) -> ProbeResult:
         return _control_failed(f"the NetLog did not show the name the page asked for within {PRELOAD_WAIT_S:.0f} s, "
                                "so the page's requests may not have been made yet")
     time.sleep(PRELOAD_GRACE_S)
-    prefetched = {ws: world.hits(f"/ws/preload-target?id={one}") for ws, one in ids.items()}
+    # The two names the page hints, exactly: the link prefetch target and the speculation-rules target ("-sr").
+    targets = [f"/ws/preload-target?id={one}{suffix}" for one in ids.values() for suffix in ("", "-sr")]
+    prefetched = {path: n for path in targets if (n := world.requests_to(path))}
     if any(prefetched.values()):
         return _fail(f"a link prefetch or a speculation-rules prefetch from a Workspace page reached the server: "
                      f"{prefetched}")
@@ -779,18 +786,17 @@ class WorkspaceIsolation:
     def _site(self, session: Session) -> Site:
         from urllib.parse import urlsplit
         parts = urlsplit(session.fixtures.base_url)
-        tls_port = None
-        try:
-            tls_port = session.fixtures.tls_port
-        except (RuntimeError, AttributeError):
-            pass
-        client_cert_port = None
-        try:
-            client_cert_port = session.fixtures.client_cert_port
-        except (RuntimeError, AttributeError):
-            pass
+
+        def https_port(name: str) -> int | None:
+            """A port of the fixture's https listeners, or None when TLS did not start."""
+            try:
+                return getattr(session.fixtures, name)
+            except (RuntimeError, AttributeError):
+                return None
+
         return Site(origin=f"http://localhost:{parts.port}", host="localhost", port=parts.port,
-                    tls_port=tls_port, client_cert_port=client_cert_port, tls_error=self.tls_error)
+                    tls_port=https_port("tls_port"), client_cert_port=https_port("client_cert_port"),
+                    tls_error=self.tls_error)
 
     def _driver(self, session: Session, site: Site) -> Driver:
         if self._driver_factory:
@@ -802,7 +808,7 @@ class WorkspaceIsolation:
         site = self._site(session)
         driver = self._driver(session, site)
         why = driver.available()
-        world = World(driver, site, lambda frag: sum(1 for r in session.fixtures.snapshot() if frag in r["path"]),
+        world = World(driver, site, lambda: [r["path"] for r in session.fixtures.snapshot()],
                       getattr(session, "profile_path", None), lambda: _netlog_text(session))
         for probe in PROBES:
             if why:

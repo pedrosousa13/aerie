@@ -192,24 +192,23 @@ class FixtureServer:
     def base_url(self) -> str:
         return f"http://{HOST}:{self.port}"
 
-    @property
-    def tls_port(self) -> int:
+    def _started_tls(self) -> "_Tls":
         if self._tls is None:
             raise RuntimeError("enable_tls() was not called")
-        return self._tls.httpd.server_address[1]
+        return self._tls
+
+    @property
+    def tls_port(self) -> int:
+        return self._started_tls().httpd.server_address[1]
 
     @property
     def client_cert_port(self) -> int:
         """The https listener that requests a client certificate."""
-        if self._tls is None:
-            raise RuntimeError("enable_tls() was not called")
-        return self._tls.asking_httpd.server_address[1]
+        return self._started_tls().asking_httpd.server_address[1]
 
     @property
     def tls_bind_host(self) -> str:
-        if self._tls is None:
-            raise RuntimeError("enable_tls() was not called")
-        return self._tls.httpd.server_address[0]
+        return self._started_tls().httpd.server_address[0]
 
     def enable_tls(self) -> str:
         """Start a second, TLS listener on loopback (a self-signed certificate made with the

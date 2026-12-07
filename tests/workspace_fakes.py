@@ -229,8 +229,11 @@ class FakeBrowser:
             q = parse_qs(parts.query)
             if not self.netlog_quiet:
                 self.netlog_words.append(q["control"][0] + ".workspace-probe.test")
-            if "preload" in self.leaks or self.prefetches:
-                self.requests.append({"path": "/ws/preload-target?id=" + q["id"][0]})
+            # ``prefetches``: True follows the link prefetch; a tuple names the id suffixes requested ("-sr" is the
+            # speculation-rules target).
+            suffixes = self.prefetches if isinstance(self.prefetches, tuple) else ("",) * bool(self.prefetches)
+            for suffix in ("",) if "preload" in self.leaks else suffixes:
+                self.requests.append({"path": "/ws/preload-target?id=" + q["id"][0] + suffix})
             if "preload" in self.leaks:
                 self.netlog_words.append(q["hint"][0] + ".workspace-probe.test")
         if host.startswith("cert-") and parts.scheme == "https" and parts.port == 4002:

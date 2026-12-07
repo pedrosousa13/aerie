@@ -181,7 +181,7 @@ class WorldOpenTest(unittest.TestCase):
                 return object()
 
         site = wi.Site(origin="http://localhost:4000", host="localhost", port=4000)
-        return wi.World(Recorder(), site, lambda fragment: 0, None), opened
+        return wi.World(Recorder(), site, lambda: [], None), opened
 
     def test_a_path_whose_query_holds_a_url_is_still_a_path_of_the_site(self):
         world, opened = self.world()
@@ -254,6 +254,14 @@ class DnsProbeTest(unittest.TestCase):
         hosts = {h for _, h in browser.dns}
         self.assertTrue(hosts and all(h.endswith(".localhost") for h in hosts), hosts)
         self.assertEqual(len(res.data["probes"]["dns"]["observed"]), 2)
+
+    def test_the_pass_claims_distinct_host_cache_identities_and_no_more(self):
+        # The probe compares which host cache each Workspace's network context uses; it never reads an entry,
+        # so it cannot say that lookups stay separated.
+        _, _, res = run(FakeBrowser())
+        detail = res.data["probes"]["dns"]["detail"]
+        self.assertIn("distinct host-cache identities", detail)
+        self.assertNotIn("both ways", detail)
 
     def test_a_shared_host_cache_fails(self):
         _, _, res = run(FakeBrowser(leaks=("dns",)))
@@ -373,6 +381,23 @@ class PreloadProbeTest(unittest.TestCase):
         self.assertEqual(probe["raw"], "fail")
         self.assertIn("prefetch", probe["detail"])
 
+    def test_a_speculation_rules_prefetch_alone_fails(self):
+        browser = FakeBrowser()
+        browser.prefetches = ("-sr",)
+        _, _, res = run(browser)
+        probe = res.data["probes"]["preload"]
+        self.assertEqual(probe["raw"], "fail")
+        self.assertFalse(probe["pending"])
+        self.assertIn("-sr", probe["detail"])
+
+    def test_a_request_that_only_starts_with_a_hinted_name_is_not_a_prefetch(self):
+        # Only the two hinted names count: the link prefetch target and the speculation-rules "-sr" target.
+        browser = FakeBrowser()
+        browser.prefetches = ("-other", "0")
+        _, _, res = run(browser)
+        probe = res.data["probes"]["preload"]
+        self.assertTrue(probe["pending"], probe["detail"])
+
     def test_a_probe_still_pending_when_the_run_ends_is_a_failure(self):
         # Without finalize the NetLog was never read: the probe counts as failed and so does the check.
         _, _, res = run(FakeBrowser())
@@ -405,7 +430,7 @@ class PreloadProbeTest(unittest.TestCase):
             calls.append(1)
             return "control-p.workspace-probe.test" if len(calls) > 2 else ""
         world = SimpleNamespace(driver=FakeBrowser(), netlog_text=text, token=lambda label: "p",
-                                open=lambda *a: None, hits=lambda fragment: 0)
+                                open=lambda *a: None, requests_to=lambda path: 0)
         original = wi.PRELOAD_WAIT_S
         wi.PRELOAD_WAIT_S = 5.0
         try:
