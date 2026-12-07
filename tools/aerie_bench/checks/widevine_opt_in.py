@@ -52,6 +52,7 @@ GRDP = (Path(__file__).resolve().parents[3] / "overlay" / "chrome" / "browser" /
         / "aerie_widevine_strings.grdp")
 ACCEPT_MESSAGE = "IDS_AERIE_WIDEVINE_PROMPT_ACCEPT"
 DRM_PAGE = "/drm.html"  # tools/aerie_bench/fixtures/drm.html: asks for the key system on load
+ON_DEMAND_RETRY_SECONDS = 60.0  # ask again while the download has not landed (a check may have been busy)
 INFOBAR_WAIT_SECONDS = 15.0
 INFOBAR_POLL_SECONDS = 0.5
 
@@ -104,6 +105,34 @@ def ask_key_system(session: Session) -> dict:
     session.navigate("/index.html")
     answer = session.evaluate(KEY_SYSTEM_JS, await_promise=True)
     return answer if isinstance(answer, dict) else {"error": f"unexpected answer {answer!r}"}
+
+
+# Press Widevine's "Check for update" button on chrome://components: an on-demand update (#280).
+CHECK_UPDATE_JS = """(() => {
+  const find = (root) => {
+    const hit = root.querySelector && root.querySelector('button.button-check-update#%s');
+    if (hit) return hit;
+    for (const el of root.querySelectorAll ? root.querySelectorAll('*') : []) {
+      if (el.shadowRoot) { const inner = find(el.shadowRoot); if (inner) return inner; }
+    }
+    return null;
+  };
+  const button = find(document);
+  if (!button) return false;
+  button.click();
+  return true;
+})()""" % WIDEVINE_APP_ID
+
+
+def request_update(session: Session) -> bool:
+    """Ask for Widevine on demand, as the user's "Check for update" on chrome://components does.
+
+    A live run showed that Google answers the component updater's background check with "noupdate"
+    ("bandwidth limit") more often than not; an on-demand check is the one a user waiting for
+    Widevine makes. True if the button was found and pressed."""
+    session.navigate_url("chrome://components")
+    session.wait_for(f"{COMPONENTS_TEXT_JS}.length > 200", timeout=15.0)
+    return bool(session.evaluate(CHECK_UPDATE_JS))
 
 
 def components_list_widevine(session: Session) -> bool:
@@ -300,8 +329,13 @@ class WidevineOptIn:
                  "--disable-quic")
         with session.new_profile() as prof:
             hint = prof.path / "WidevineCdm" / HINT_FILE
+            requests = 0
             with session.variant(flags, OPT_IN_PREFS, profile=prof) as first:
+                asked = None
                 while not hint.exists() and time.monotonic() < deadline:
+                    if asked is None or time.monotonic() - asked >= ON_DEMAND_RETRY_SECONDS:
+                        requests += request_update(first)
+                        asked = time.monotonic()
                     time.sleep(2.0)
                 downloaded = hint.exists()
             with session.variant(flags, None, profile=prof) as restarted:
@@ -315,7 +349,7 @@ class WidevineOptIn:
             got, n = netlog.request_app_ids(v.netlog, getattr(v, "netlog_sent", {}), UPDATE_HOST)
             ids |= got
             readable += n
-        return {"online": answer, "online_downloaded": downloaded, "online_hosts": hosts,
+        return {"online": answer, "online_downloaded": downloaded, "online_update_requests": requests, "online_hosts": hosts,
                 "online_host_outcomes": outcomes,
                 "online_app_ids": {"ids": sorted(ids), "readable": readable}}
 

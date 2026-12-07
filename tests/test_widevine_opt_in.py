@@ -351,7 +351,10 @@ class ScriptedSession:
         return {"error": None}
 
     def evaluate(self, expression, await_promise=False, user_gesture=False):
-        return self.answers.pop(0)
+        answer = self.answers.pop(0)
+        if "button-check-update" in expression and answer and getattr(self, "on_check_update", None):
+            self.on_check_update()
+        return answer
 
     def wait_for(self, expression, timeout=15.0, interval=0.25):
         return True
@@ -372,10 +375,11 @@ class ScriptedSession:
         self.variants.append(prefs)
         self.variant_flags = getattr(self, "variant_flags", []) + [tuple(extra_flags)]
         if profile is not None and self.variant_session is not None and len(self.variants) == 4:
-            # the first online launch "downloads" Widevine: the installer writes the hint file
-            hint = profile.path / "WidevineCdm"
-            hint.mkdir(exist_ok=True)
-            (hint / wv.HINT_FILE).write_text("{}")
+            # the first online launch "downloads" Widevine once Check for update is pressed: the installer
+            # writes the hint file
+            self.variant_session.on_check_update = lambda: (
+                (profile.path / "WidevineCdm").mkdir(exist_ok=True),
+                (profile.path / "WidevineCdm" / wv.HINT_FILE).write_text("{}"))
         outer = self
 
         class Ctx:
@@ -425,7 +429,7 @@ class ObserveTest(unittest.TestCase):
     def test_online_option_restarts_after_the_download_and_asks_for_widevine(self):
         main = ScriptedSession([{"available": False}, "CRLSet"])
         control = ScriptedSession(["Widevine", False, None, True, "Widevine", False, True, "Widevine",
-                                   {"available": False}, {"available": True}])
+                                   True, {"available": False}, {"available": True}])
         control.netlog = [self.rec("update.googleapis.com"), self.rec("edgedl.me.gvt1.com"),
                           self.rec("update.googleapis.com"), {"host": "localhost", "external": False}]
         control.netlog[0]["sockets"] = [5]
@@ -435,6 +439,10 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual(obs["online_app_ids"], {"ids": [wv.WIDEVINE_APP_ID], "readable": 2})
         self.assertEqual(obs["online"], {"available": True})
         self.assertTrue(obs["online_downloaded"])
+        # the opted-in launch asks for Widevine on demand, as the Check for update button does: Google
+        # throttles a background check ("noupdate", "bandwidth limit") but serves an on-demand one
+        self.assertEqual(obs["online_update_requests"], 1)
+        self.assertIn("chrome://components", control.navigated)
         self.assertEqual(obs["online_hosts"], ["edgedl.me.gvt1.com", "update.googleapis.com"])
         # one variant session stands in for both launches, so each request is counted twice
         self.assertEqual(obs["online_host_outcomes"],
@@ -451,7 +459,8 @@ class ObserveTest(unittest.TestCase):
 
     def test_online_option_reports_a_download_that_never_finished(self):
         main = ScriptedSession([{"available": False}, "CRLSet"])
-        main.variant_session = ScriptedSession(["Widevine", False, None, True, "Widevine", False, True, "Widevine"])
+        main.variant_session = ScriptedSession(["Widevine", False, None, True, "Widevine", False, True, "Widevine"]
+                                               + [False] * 50)
         main.variant_session.netlog = []
         main.variant = lambda *a, **k: _NullCtx(main.variant_session)  # never writes the hint
         obs = self.check(online_seconds=0.1).observe(main)
