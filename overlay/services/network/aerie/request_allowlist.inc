@@ -12,8 +12,7 @@ constexpr AllowedHost kAllowedHosts[] = {
     {"aerie_catalogue_filter_list_download", "ublockorigin.github.io"},
     {"aerie_catalogue_filter_list_download", "filters.adtidy.org"},
     {"update_client", "update.googleapis.com"},
-    {"update_client", "dl.google.com"},
-    {"update_client", "gvt1.com"},
+    {"update_client", "edgedl.me.gvt1.com"},
 };
 
 // The user typed or chose the destination: allowed for any host.
