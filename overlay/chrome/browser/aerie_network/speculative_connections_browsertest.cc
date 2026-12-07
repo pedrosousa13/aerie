@@ -6,8 +6,8 @@
 // profile pref reaches the profile's network context through the browser
 // process only, and the request policy in the network service follows it: a
 // preconnect is refused while it is off (the default), allowed while it is on,
-// and refused again once it is off. The pref is out of reach of pages and
-// extensions.
+// and refused again once it is off, in the default partition and in a
+// Workspace partition. The pref is out of reach of pages and extensions.
 
 #include <atomic>
 #include <memory>
@@ -21,6 +21,7 @@
 #include "base/test/run_until.h"
 #include "base/time/time.h"
 #include "chrome/browser/aerie_network/speculative_connections_prefs.h"
+#include "components/aerie_workspaces/workspace_partition.h"
 #include "chrome/browser/extensions/pref_mapping.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -128,35 +129,68 @@ class AerieSpeculativeConnectionsBrowserTest : public InProcessBrowserTest {
     return browser()->GetProfile()->GetDefaultStoragePartition();
   }
 
-  // Sets the pref the way the Settings toggle does, and waits until the
-  // network context has the new value: the update and a later preconnect
-  // travel on the same pipe.
-  void SetSwitch(bool on) {
-    prefs()->SetBoolean(kPref, on);
-    partition()->FlushNetworkInterfaceForTesting();
+  // A Workspace's partition, made the way Workspaces make it: a non-default
+  // StoragePartition of the profile (AerieWorkspacePartition::ConfigFor).
+  content::StoragePartition* WorkspacePartition(const std::string& id) {
+    std::optional<content::StoragePartitionConfig> config =
+        aerie_workspaces::AerieWorkspacePartition::ConfigFor(
+            browser()->GetProfile(), id);
+    CHECK(config);
+    content::StoragePartition* workspace =
+        browser()->GetProfile()->GetStoragePartition(*config);
+    CHECK_NE(workspace, partition());
+    return workspace;
   }
 
-  // A preconnect from the loading predictor, on the profile's network context.
-  void Preconnect(const std::string& host) {
+  // Sets the pref the way the Settings toggle does, and waits until every
+  // loaded network context has the new value: the update and a later
+  // preconnect travel on the same pipe.
+  void SetSwitch(bool on) {
+    prefs()->SetBoolean(kPref, on);
+    browser()->GetProfile()->ForEachLoadedStoragePartition(
+        [](content::StoragePartition* loaded) {
+          loaded->FlushNetworkInterfaceForTesting();
+        });
+  }
+
+  // A preconnect from the loading predictor, on the network context of
+  // |target| (the profile's default partition when null).
+  void Preconnect(const std::string& host,
+                  content::StoragePartition* target = nullptr) {
     const net::NetworkTrafficAnnotationTag predictive_preconnect =
         net::DefineNetworkTrafficAnnotation(
             "predictive_preconnect",
             "Test copy of the loading predictor's preconnect annotation.");
-    partition()->GetNetworkContext()->PreconnectSockets(
-        1, server_.GetURL(host, "/"), network::mojom::CredentialsMode::kOmit,
-        net::NetworkAnonymizationKey::CreateTransient(),
-        network::GetNoOpNetworkRestrictionsId(),
-        net::MutableNetworkTrafficAnnotationTag(predictive_preconnect),
-        std::nullopt, mojo::NullRemote());
-    partition()->FlushNetworkInterfaceForTesting();
+    PreconnectWith(host,
+                   net::MutableNetworkTrafficAnnotationTag(predictive_preconnect),
+                   target ? target : partition());
   }
 
-  // A DNS prefetch: a lookup marked speculative. Returns the net error.
-  int SpeculativeLookup(const std::string& host) {
+  void PreconnectWith(const std::string& host,
+                      const net::MutableNetworkTrafficAnnotationTag& annotation,
+                      content::StoragePartition* target) {
+    target->GetNetworkContext()->PreconnectSockets(
+        1, server_.GetURL(host, "/"), network::mojom::CredentialsMode::kOmit,
+        net::NetworkAnonymizationKey::CreateTransient(),
+        network::GetNoOpNetworkRestrictionsId(), annotation, std::nullopt,
+        mojo::NullRemote());
+    target->FlushNetworkInterfaceForTesting();
+  }
+
+  // A DNS prefetch, made the way content::ResolveHostClientImpl makes it: a
+  // lookup marked speculative, for a preconnect, on the network context of
+  // |target| (the profile's default partition when null). Returns the net
+  // error.
+  int SpeculativeLookup(const std::string& host,
+                        network::mojom::ResolveHostParameters::Purpose purpose =
+                            network::mojom::ResolveHostParameters::Purpose::
+                                kPreconnect,
+                        content::StoragePartition* target = nullptr) {
     auto params = network::mojom::ResolveHostParameters::New();
     params->is_speculative = true;
+    params->purpose = purpose;
     LookupClient client;
-    partition()->GetNetworkContext()->ResolveHost(
+    (target ? target : partition())->GetNetworkContext()->ResolveHost(
         network::mojom::HostResolverHost::NewSchemeHostPort(
             url::SchemeHostPort(server_.GetURL(host, "/"))),
         net::NetworkAnonymizationKey::CreateTransient(), std::move(params),
@@ -207,16 +241,76 @@ IN_PROC_BROWSER_TEST_F(AerieSpeculativeConnectionsBrowserTest,
   EXPECT_EQ(1, counter_.accepted());
 }
 
-// DNS prefetch follows the same switch.
+// DNS prefetch follows the same switch. A lookup marked speculative for any
+// other purpose is not DNS prefetch and stays refused.
 IN_PROC_BROWSER_TEST_F(AerieSpeculativeConnectionsBrowserTest,
                        ADnsPrefetchFollowsTheSwitch) {
   EXPECT_EQ(net::ERR_BLOCKED_BY_ADMINISTRATOR,
             SpeculativeLookup("before.example"));
   SetSwitch(true);
   EXPECT_EQ(net::OK, SpeculativeLookup("allowed.example"));
+  EXPECT_EQ(net::ERR_BLOCKED_BY_ADMINISTRATOR,
+            SpeculativeLookup(
+                "unspecified.example",
+                network::mojom::ResolveHostParameters::Purpose::kUnspecified));
   SetSwitch(false);
   EXPECT_EQ(net::ERR_BLOCKED_BY_ADMINISTRATOR,
             SpeculativeLookup("after.example"));
+}
+
+// The switch opens the speculative annotations only. A preconnect with no
+// annotation (the navigation's own preconnect passes none) stays refused.
+IN_PROC_BROWSER_TEST_F(AerieSpeculativeConnectionsBrowserTest,
+                       APreconnectWithNoAnnotationStaysRefused) {
+  base::HistogramTester histograms;
+  SetSwitch(true);
+  PreconnectWith("unannotated.example",
+                 net::MutableNetworkTrafficAnnotationTag(), partition());
+  MergeNetworkServiceHistograms();
+  histograms.ExpectBucketCount(
+      kHistogram, aerie_network::Verdict::kRefusedUnlistedHost, 1);
+  EXPECT_EQ(0, counter_.accepted());
+}
+
+// A Workspace partition follows the switch too: refused by default, allowed
+// after turning it on, refused again after turning it off. The partition is
+// loaded first, so it hears the change (ProfileNetworkContextService
+// tells every loaded partition). One made while the switch is on starts with
+// it (NetworkContextParams); a DNS prefetch shows that, because the first
+// preconnect on a brand-new network context may never open a socket even
+// when the policy allows it.
+IN_PROC_BROWSER_TEST_F(AerieSpeculativeConnectionsBrowserTest,
+                       AWorkspacePartitionFollowsTheSwitch) {
+  base::HistogramTester histograms;
+  content::StoragePartition* workspace = WorkspacePartition("ws-a");
+  ASSERT_FALSE(prefs()->GetBoolean(kPref));
+
+  Preconnect("ws-before.example", workspace);
+  MergeNetworkServiceHistograms();
+  histograms.ExpectBucketCount(
+      kHistogram, aerie_network::Verdict::kRefusedUnlistedHost, 1);
+  EXPECT_EQ(0, counter_.accepted());
+
+  SetSwitch(true);
+  Preconnect("ws-allowed.example", workspace);
+  ASSERT_TRUE(base::test::RunUntil([&] { return counter_.accepted() == 1; }))
+      << "the Workspace partition did not hear the switch";
+
+  const auto kPreconnect =
+      network::mojom::ResolveHostParameters::Purpose::kPreconnect;
+  content::StoragePartition* later = WorkspacePartition("ws-b");
+  EXPECT_EQ(net::OK,
+            SpeculativeLookup("ws-later.example", kPreconnect, later));
+
+  SetSwitch(false);
+  Preconnect("ws-after.example", workspace);
+  MergeNetworkServiceHistograms();
+  histograms.ExpectBucketCount(
+      kHistogram, aerie_network::Verdict::kRefusedUnlistedHost, 2);
+  histograms.ExpectTotalCount(kHistogram, 2);
+  EXPECT_EQ(1, counter_.accepted());
+  EXPECT_EQ(net::ERR_BLOCKED_BY_ADMINISTRATOR,
+            SpeculativeLookup("ws-later-after.example", kPreconnect, later));
 }
 
 // Seam 3: no page and no extension can read or set the pref.
