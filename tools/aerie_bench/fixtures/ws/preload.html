@@ -14,7 +14,9 @@ a resource. The query string says which: <code>id</code> (the resource), <code>h
     document.head.appendChild(link);
   };
   const suffix = '.workspace-probe.test';
-  const hint = q.get('hint'), id = q.get('id'), control = q.get('control');
+  // Only a single DNS label is taken, so the query string can never point a request at another host or path.
+  const label = (k) => { const v = q.get(k); return v && /^[a-z0-9-]{1,63}$/.test(v) ? v : null; };
+  const hint = label('hint'), id = label('id'), control = label('control');
   if (hint) {
     add('dns-prefetch', '//' + hint + suffix);
     add('preconnect', 'http://' + hint + suffix + '/');
