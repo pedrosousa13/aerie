@@ -5,9 +5,12 @@
 // Browser tests of switching between many Workspaces from the sidebar (issue
 // #349, docs/sidebar-design.md "Switcher" and "Switching"): tabs in two
 // Workspaces; a switch by click, by Ctrl+Shift+1 to 9 and by Ctrl+Shift+[ and
-// ]; no wrap-around; page Back and Forward never switch; only the two tab-list
-// panes animate a transform; a restored archived tab goes back to its
-// Workspace; and removing a Workspace leaves nothing behind.
+// ]; no wrap-around; page Back and Forward, and the mouse's back and forward
+// buttons, never switch; the rail stacks the switcher in its column; only the
+// two tab-list panes animate a transform; a restored archived tab goes back to
+// its Workspace, or stays in the window's when its own is gone; the tabs of a
+// Workspace the window does not show load nothing at startup; and removing a
+// Workspace leaves nothing behind.
 
 #include <optional>
 #include <set>
@@ -17,13 +20,17 @@
 #include "base/functional/callback_helpers.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
+#include "base/time/time.h"
+#include "base/uuid.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/aerie_tab_model/browser_workspace_tabs.h"
+#include "chrome/browser/aerie_tab_model/restore_pass.h"
 #include "chrome/browser/aerie_tab_model/tab_archiver.h"
 #include "chrome/browser/aerie_tab_model/tab_archiver_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/aerie_tab_model/tab_strip_adapter.h"
+#include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -36,15 +43,26 @@
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/aerie_design_tokens/aerie_tokens.h"
+#include "components/aerie_sidebar/aerie_sidebar_prefs.h"
+#include "components/aerie_tab_model/archive.h"
 #include "components/aerie_tab_model/folder_tree.h"
 #include "components/aerie_tab_model/tab_model.h"
+#include "components/aerie_tab_model/tab_model_types.h"
 #include "components/aerie_workspaces/workspace_id.h"
 #include "components/aerie_workspaces/workspace_list.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/security_principal.h"
+#include "content/public/browser/site_instance.h"
+#include "content/public/browser/storage_partition_config.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "ui/aura/window.h"
+#include "ui/aura/window_tree_host.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/color/color_id.h"
 #include "ui/color/color_provider.h"
@@ -54,12 +72,14 @@
 #include "ui/events/event.h"
 #include "ui/events/event_utils.h"
 #include "ui/events/keycodes/keyboard_codes.h"
+#include "ui/events/test/event_generator.h"
 #include "ui/gfx/animation/animation_test_api.h"
 #include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/test/button_test_api.h"
+#include "ui/views/test/views_test_utils.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 
@@ -182,6 +202,29 @@ class AerieSidebarWorkspacesBrowserTest : public InProcessBrowserTest {
   }
   bool CtrlShift(ui::KeyboardCode key) {
     return PressKey(key, ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN);
+  }
+
+  // The mouse's back or forward button (`button` is ui::EF_BACK_MOUSE_BUTTON
+  // or ui::EF_FORWARD_MOUSE_BUTTON), pressed and released over the middle of
+  // `view`: real events through the window, as a mouse sends them.
+  // The headless test window is a few hundred px wide and a few tall, too
+  // small for a column of rows; a real window size is what the layout is for.
+  void UseARealWindowSize() {
+    browser_view()->GetWidget()->SetBounds(gfx::Rect(0, 0, 1100, 750));
+    views::test::RunScheduledLayout(browser_view());
+  }
+
+  void PressMouseButtonOver(views::View* view, int button) {
+    views::Widget* widget = browser_view()->GetWidget();
+    ui::test::EventGenerator generator(
+        widget->GetNativeWindow()->GetRootWindow(), widget->GetNativeWindow());
+    generator.MoveMouseRelativeTo(
+        widget->GetNativeWindow(),
+        view->GetBoundsInScreen().CenterPoint() -
+            widget->GetWindowBoundsInScreen().OffsetFromOrigin());
+    generator.PressButton(button);
+    generator.ReleaseButton(button);
+    base::RunLoop().RunUntilIdle();
   }
 
   void Click(views::Button* button) {
@@ -340,14 +383,87 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   PressKey(ui::VKEY_RIGHT, ui::EF_ALT_DOWN);
   content::WaitForLoadStop(strip()->GetActiveWebContents());
   EXPECT_EQ(sidebar()->ActiveWorkspaceId(), work);
-  // The mouse's back and forward buttons run the same commands.
-  chrome::ExecuteCommand(browser(), IDC_BACK);
-  content::WaitForLoadStop(strip()->GetActiveWebContents());
-  EXPECT_EQ(sidebar()->ActiveWorkspaceId(), work);
-  chrome::ExecuteCommand(browser(), IDC_FORWARD);
-  content::WaitForLoadStop(strip()->GetActiveWebContents());
-  EXPECT_EQ(sidebar()->ActiveWorkspaceId(), work);
   EXPECT_EQ(ActiveTabWorkspace(), work);
+}
+
+// The mouse's back and forward buttons (3 and 4), as real mouse events over
+// the sidebar and over the switcher's icons, never switch Workspace: not even
+// over the icon of another Workspace, which a left click would pick.
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       MouseBackAndForwardButtonsNeverSwitch) {
+  const std::string work = AddWorkspace("Work");
+  AddWorkspace("Side");
+  OpenIn(work, "/title1.html");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return sidebar()->ActiveWorkspaceId() == work; }));
+  sidebar()->EndPaneSlideForTesting();
+  UseARealWindowSize();
+  AerieWorkspaceSwitcher* switcher = sidebar()->workspace_switcher();
+  ASSERT_EQ(switcher->icon_buttons().size(), 3u);
+
+  std::vector<views::View*> targets = {sidebar(), switcher};
+  for (views::Button* icon : switcher->icon_buttons()) {
+    targets.push_back(icon);
+  }
+  for (views::View* target : targets) {
+    for (int button : {ui::EF_BACK_MOUSE_BUTTON, ui::EF_FORWARD_MOUSE_BUTTON}) {
+      SCOPED_TRACE(std::string(target->GetClassName()) + " " +
+                   (button == ui::EF_BACK_MOUSE_BUTTON ? "back" : "forward"));
+      ASSERT_FALSE(target->GetBoundsInScreen().IsEmpty());
+      PressMouseButtonOver(target, button);
+      EXPECT_EQ(sidebar()->ActiveWorkspaceId(), work);
+      EXPECT_EQ(ActiveTabWorkspace(), work);
+      EXPECT_EQ(switcher->active_id(), work);
+    }
+  }
+}
+
+// In the collapsed rail the switcher is a column inside the 56 px sidebar: one
+// icon per row and "New workspace" after them, even with nine Workspaces
+// (docs/sidebar-design.md, "Densities").
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       TheRailStacksTheSwitcherInsideTheColumn) {
+  while (model()->workspaces().size() < aerie_tab_model::kMaxWorkspaces) {
+    AddWorkspace("More");
+  }
+  UseARealWindowSize();
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
+  prefs->SetBoolean(aerie_sidebar::kVisiblePref, true);
+  prefs->SetString(aerie_sidebar::kDensityPref, "rail");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    views::test::RunScheduledLayout(browser_view());
+    return browser_view()->vertical_tab_strip_region_view_for_testing()
+               ->width() == aerie::tokens::kSizeRailWidth;
+  }));
+  views::test::RunScheduledLayout(browser_view());
+
+  AerieWorkspaceSwitcher* switcher = sidebar()->workspace_switcher();
+  EXPECT_TRUE(switcher->vertical());
+  const gfx::Rect column = sidebar()->GetBoundsInScreen();
+  EXPECT_LE(column.width(), aerie::tokens::kSizeRailWidth);
+  std::vector<views::View*> buttons;
+  for (views::Button* icon : switcher->icon_buttons()) {
+    buttons.push_back(icon);
+  }
+  ASSERT_EQ(buttons.size(), aerie_tab_model::kMaxWorkspaces);
+  buttons.push_back(switcher->new_button());
+  for (size_t i = 0; i < buttons.size(); ++i) {
+    SCOPED_TRACE(i);
+    const gfx::Rect bounds = buttons[i]->GetBoundsInScreen();
+    EXPECT_TRUE(buttons[i]->GetVisible());
+    EXPECT_FALSE(bounds.IsEmpty());
+    EXPECT_TRUE(column.Contains(bounds))
+        << bounds.ToString() << " not in " << column.ToString();
+    if (i > 0) {
+      // One per row, in order.
+      EXPECT_GE(bounds.y(), buttons[i - 1]->GetBoundsInScreen().bottom());
+    }
+  }
+
+  // Out of the rail it is a row again.
+  prefs->SetString(aerie_sidebar::kDensityPref, "comfortable");
+  views::test::RunScheduledLayout(browser_view());
+  EXPECT_FALSE(switcher->vertical());
 }
 
 // The slide reads the animators: two layers animate a transform, the incoming
@@ -418,6 +534,50 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   EXPECT_EQ(ActiveTabWorkspace(), work);
 }
 
+// An archived tab whose Workspace is gone (data from elsewhere: removing a
+// Workspace removes its archived records too) opens in the window's current
+// Workspace: the window does not switch, and the tab is made in the storage
+// partition of the Workspace the window shows.
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       AnArchivedTabOfAGoneWorkspaceOpensInTheCurrentOne) {
+  const std::string work = AddWorkspace("Work");
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+  content::WebContents* home_contents = strip()->GetActiveWebContents();
+  ASSERT_TRUE(home_contents);
+  ASSERT_EQ(ActiveTabWorkspace(), home_);
+
+  const std::string gone = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_FALSE(model()->GetWorkspace(gone));
+  aerie_tab_model::TabRecord record;
+  record.workspace_id = gone;
+  record.section = Section::kToday;
+  const std::string tab = model()->AddTab(std::move(record));
+  ASSERT_FALSE(tab.empty());
+  const std::string url = embedded_test_server()->GetURL("/title1.html").spec();
+  aerie_tab_model::ArchiveData data;
+  data.url = url;
+  data.title = "Title 1";
+  data.entries = {{url, "Title 1"}};
+  ASSERT_TRUE(
+      aerie_tab_model::ArchiveTab(*model(), tab, data, base::Time::Now()));
+
+  aerie_tab_model::TabArchiver* archiver =
+      aerie_tab_model::TabArchiverFactory::GetForProfile(
+          browser()->GetProfile());
+  ASSERT_TRUE(archiver);
+  content::WebContents* restored = archiver->Restore(tab, browser());
+  ASSERT_TRUE(restored);
+  EXPECT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+  EXPECT_NE(sidebar()->ActiveWorkspaceId(), work);
+  EXPECT_EQ(strip()->GetActiveWebContents(), restored);
+  EXPECT_EQ(restored->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig(),
+            home_contents->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetStoragePartitionConfig());
+}
+
 // Removing a Workspace closes its tabs and goes through EraseWorkspaceData:
 // no tab, record, list entry or Workspace record is left.
 IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
@@ -451,4 +611,78 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
       aerie_workspaces::WorkspaceList(browser()->GetProfile()->GetPrefs())
           .Contains(id));
   EXPECT_FALSE(sidebar()->workspace_switcher()->icons()->GetVisible());
+}
+
+// The tabs of a Workspace that the window does not show load nothing at
+// startup (issue #349): session restore loads the visible tab only, so the
+// Today tabs of Work come back unloaded while the window shows home. The
+// PRE_ run is the first run; the next one is the restart.
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       PRE_InactiveWorkspaceTabsAreNotLoadedAtStartup) {
+  SessionStartupPref::SetStartupPref(
+      browser()->GetProfile(), SessionStartupPref(SessionStartupPref::LAST));
+  const std::string work = AddWorkspace("Work");
+  for (const auto& [workspace, path] :
+       std::vector<std::pair<std::string, std::string>>{
+           {work, "/title1.html"}, {work, "/title2.html"},
+           {home_, "/simple.html"}}) {
+    tabs::TabInterface* tab =
+        service_->adapter()->TabForRecord(OpenIn(workspace, path));
+    ASSERT_TRUE(tab);
+    // Committed, so that the session has the page to bring back.
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return tab->GetContents()->GetLastCommittedURL().path() == path;
+    }));
+  }
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return sidebar()->ActiveWorkspaceId() == home_; }));
+  ASSERT_EQ(ActiveTabWorkspace(), home_);
+  // Let the ids reach the session service before the browser is shut down.
+  base::RunLoop().RunUntilIdle();
+}
+
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       InactiveWorkspaceTabsAreNotLoadedAtStartup) {
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return service_->restore_pass()->finished(); }));
+  std::string work;
+  for (const aerie_tab_model::Workspace& workspace : model()->workspaces()) {
+    if (workspace.name == "Work") {
+      work = workspace.id;
+    }
+  }
+  ASSERT_FALSE(work.empty());
+  // A restart starts on the home Workspace, where the selected tab is.
+  EXPECT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+  EXPECT_EQ(ActiveTabWorkspace(), home_);
+
+  std::vector<tabs::TabInterface*> work_tabs;
+  for (int i = 0; i < strip()->count(); ++i) {
+    tabs::TabInterface* tab = strip()->GetTabAtIndex(i);
+    if (service_->WorkspaceOfTab(tab) == work) {
+      work_tabs.push_back(tab);
+    }
+  }
+  ASSERT_EQ(work_tabs.size(), 2u);
+  // Give a loader that would start them the time to do it.
+  base::RunLoop().RunUntilIdle();
+  for (tabs::TabInterface* tab : work_tabs) {
+    // Never loaded: the restored entries wait for a reload, and nothing loads.
+    EXPECT_TRUE(tab->GetContents()->GetController().NeedsReload());
+    EXPECT_FALSE(tab->GetContents()->IsLoading());
+  }
+
+  // Switching there loads the tab it selects, and only that one.
+  sidebar()->SwitchToWorkspace(work);
+  sidebar()->EndPaneSlideForTesting();
+  tabs::TabInterface* selected = strip()->GetActiveTab();
+  ASSERT_NE(std::ranges::find(work_tabs, selected), work_tabs.end());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !selected->GetContents()->GetController().NeedsReload();
+  }));
+  for (tabs::TabInterface* tab : work_tabs) {
+    if (tab != selected) {
+      EXPECT_TRUE(tab->GetContents()->GetController().NeedsReload());
+    }
+  }
 }
