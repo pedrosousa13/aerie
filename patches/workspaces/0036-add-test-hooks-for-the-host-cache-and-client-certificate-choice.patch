@@ -25,7 +25,7 @@ same flag, or every such test stops compiling in a build that has the hooks.
 
 --- a/services/network/network_context.cc
 +++ b/services/network/network_context.cc
-@@ -3891,6 +3891,39 @@
+@@ -3916,6 +3916,39 @@
    }
  }
  
@@ -67,7 +67,7 @@ same flag, or every such test stops compiling in a build that has the hooks.
      RestrictNetworkForIdsCallback callback) {
 --- a/services/network/network_context.h
 +++ b/services/network/network_context.h
-@@ -625,6 +625,13 @@
+@@ -630,6 +630,13 @@
    void FlushMatchingCachedClientCert(
        const scoped_refptr<net::X509Certificate>& certificate) override;
    void FlushClientCertCache() override;
@@ -83,7 +83,7 @@ same flag, or every such test stops compiling in a build that has the hooks.
        RestrictNetworkForIdsCallback callback) override;
 --- a/services/network/public/mojom/network_context.mojom
 +++ b/services/network/public/mojom/network_context.mojom
-@@ -1940,6 +1940,14 @@
+@@ -1949,6 +1949,14 @@
    // selection policy changes (e.g., AutoSelectCertificateForUrls).
    FlushClientCertCache();
  
@@ -141,7 +141,7 @@ same flag, or every such test stops compiling in a build that has the hooks.
      "IS_DIRECTORY_TRANSFER_REQUIRED=$_is_directory_transfer_required",
 --- a/services/network/test/test_network_context.h
 +++ b/services/network/test/test_network_context.h
-@@ -414,6 +414,13 @@
+@@ -415,6 +415,13 @@
    void FlushMatchingCachedClientCert(
        const scoped_refptr<net::X509Certificate>& certificate) override {}
    void FlushClientCertCache() override {}
