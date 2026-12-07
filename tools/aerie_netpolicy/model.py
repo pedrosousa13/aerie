@@ -1,6 +1,6 @@
 """Parse the request policy tables of docs/network-endpoints.md and render the C++ include.
 
-The doc holds three marked tables:
+The doc holds five marked tables:
 
 * hosts: ``| `annotation` | `host` | why |``. A browser request with that traffic annotation may reach
   that host or a subdomain of it.
