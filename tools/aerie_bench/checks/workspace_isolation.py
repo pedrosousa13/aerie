@@ -1,10 +1,9 @@
 """Workspace isolation (issue #73): nothing crosses between two Workspaces.
 
 Written before the feature. ADR 0006 chose one storage partition per Workspace in one profile; this
-suite is the proof M5 has to satisfy. Until Workspaces exist every probe is *expected to fail*
-(``EXPECTED_TO_FAIL``), so the check reports ``xfail`` and the run stays green. A probe that starts
-to pass while it is still listed makes the check fail with ``xpass``: delete its id from the set.
-M5 is done when the set is empty and the check passes. ``--workspaces-enforce`` ignores the set.
+suite is the proof M5 had to satisfy. While Workspaces were being built a probe could be listed in
+``EXPECTED_TO_FAIL``: the check then reported ``xfail`` and the run stayed green, and a listed probe that passed
+made the check fail with ``xpass``. M5 is done (issue #348): the set is empty and the check passes.
 
 What a probe does (the same shape every time, so a leak cannot hide behind a broken probe):
 
@@ -12,6 +11,9 @@ What a probe does (the same shape every time, so a leak cannot hide behind a bro
 2. Negative control: read it back in a second tab of X. It must be there, or the probe proves nothing.
 3. Read in Workspace Y. The token must not be there.
 4. Do the same with X and Y swapped ("both directions").
+
+Since issue #348 nothing is expected to fail: every probe is judged for real, ``EXPECTED_TO_FAIL`` and
+``WAIVED_ROWS`` are empty, and ``--workspaces-enforce`` is the default.
 
 The browser side is a driver, a small contract that a test build of Aerie has to offer (see
 ``workspace_driver.py`` and docs/bench.md). Probes only use the ``Driver`` and ``Tab`` methods below,
@@ -63,10 +65,10 @@ class Driver(Protocol):
     def set_permission(self, origin: str, name: str, value: str, workspace: str) -> None: ...
     def history(self, workspace: str) -> list[str]: ...      # URLs in that Workspace's history
     def omnibox(self, workspace: str, text: str) -> list[str]: ...  # URLs the omnibox suggests there
-    def resolve(self, workspace: str, host: str) -> None: ...       # resolve a name through that Workspace's resolver
-    def dns_cache(self, workspace: str) -> list[str]: ...    # host names in that Workspace's host cache
-    def set_client_cert_choice(self, workspace: str, host: str, cert: str) -> None: ...
-    def client_cert_choice(self, workspace: str, host: str) -> str | None: ...  # the cached choice, or None
+    def resolve(self, workspace: str, host: str) -> None: ...       # warm-up only: starts that Workspace's resolver
+    def host_cache_id(self, workspace: str) -> str: ...      # text that names the host cache that Workspace uses
+    def client_cert_choice(self, workspace: str, host: str, port: int) -> bool: ...  # does that session remember a choice?
+    def preload_state(self) -> dict: ...                      # {"preloading": bool, "preconnect_allowed": bool}
 
 
 @dataclass
@@ -75,6 +77,7 @@ class Site:
     host: str                        # localhost
     port: int
     tls_port: int | None = None      # the https twin of the site, for HSTS
+    client_cert_port: int | None = None  # an https listener that requests a client certificate
     tls_error: str | None = None
 
     def url(self, path: str) -> str:
@@ -91,8 +94,10 @@ class ProbeResult:
 class World:
     """What a probe may use: the driver, the site, the fixture log and fresh tokens."""
 
-    def __init__(self, driver: Driver, site: Site, hits: Callable[[str], int], profile_path: Path | None) -> None:
-        self.driver, self.site, self._hits, self.profile_path = driver, site, hits, profile_path
+    def __init__(self, driver: Driver, site: Site, paths: Callable[[], list[str]], profile_path: Path | None,
+                 netlog_text: Callable[[], str] = lambda: "") -> None:
+        self.driver, self.site, self._paths, self.profile_path = driver, site, paths, profile_path
+        self.netlog_text = netlog_text   # the NetLog written so far (it is whole only after the browser exits)
         self._tabs: list[Tab] = []
         self._n = 0
 
@@ -102,7 +107,11 @@ class World:
 
     def hits(self, fragment: str) -> int:
         """Requests the fixture server has logged whose path contains ``fragment``."""
-        return self._hits(fragment)
+        return sum(1 for path in self._paths() if fragment in path)
+
+    def requests_to(self, path: str) -> int:
+        """Requests the fixture server has logged for exactly ``path`` (with its query)."""
+        return sum(1 for logged in self._paths() if logged == path)
 
     def open(self, path_or_url: str, workspace: str) -> Tab:
         url = self.site.url(path_or_url) if path_or_url.startswith("/") else path_or_url
@@ -510,30 +519,55 @@ def _external_link(world: World) -> ProbeResult:
 
 
 def _dns(world: World) -> ProbeResult:
-    """Row 7: a name resolved in X is in X's host cache and not in Y's. The test page resolves through the
-    Workspace's own resolver and reads its host cache, so ``--host-resolver-rules`` does not hide it."""
+    """Row 7: two Workspaces do not share a host cache. Each Workspace first resolves a name through its own
+    resolver, a warm-up that only starts the resolver (nothing reads its answer and it leaves no cache entry), and
+    the test page then says which host cache that Workspace's network context uses. The same Workspace must name
+    the same cache twice (control: the answer is stable, so a difference is two caches and not noise) and the
+    other Workspace must name another. So a pass shows distinct host-cache identities, no more. The probe cannot
+    look for the name in the cache: the Bench's resolver rules answer every name but loopback with "not found", and
+    a loopback name is served without the host cache, so no lookup the Bench can make leaves an entry."""
+    seen = {}
     for x, y in DIRECTIONS:
-        host = f"{world.token(f'dns-{x}')}.workspace-probe.test"
+        host = f"{world.token(f'dns-{x}')}.localhost"
         world.driver.resolve(x, host)
-        if host not in world.driver.dns_cache(x):
-            return _control_failed(f"the host cache of {x} does not list {host} after {x} resolved it")
-        if host in world.driver.dns_cache(y):
-            return _fail(f"{host} resolved in {x} is in the host cache of {y}")
-    return _ok("a name resolved in one Workspace is not in the other's host cache, both ways")
+        first, again = world.driver.host_cache_id(x), world.driver.host_cache_id(x)
+        if not first or first != again:
+            return _control_failed(f"the host cache of {x} was named {first!r} and then {again!r}")
+        other = world.driver.host_cache_id(y)
+        seen[x], seen[y] = first, other
+        if not other or other == first:
+            return _fail(f"{x} and {y} use the same host cache ({first})" if other else f"{y} has no host cache", **seen)
+    return _ok("the two Workspaces' network contexts have distinct host-cache identities", **seen)
+
+
+def _wait(read: Callable[[], Any], seconds: float = 5.0):
+    """The first true answer of ``read``, or its last answer when the time is up."""
+    deadline = time.monotonic() + seconds
+    while True:
+        value = read()
+        if value or time.monotonic() >= deadline:
+            return value
+        time.sleep(0.2)
 
 
 def _client_cert(world: World) -> ProbeResult:
-    """Row 10: the certificate chosen for a server in X is remembered in X and not in Y. The OS
-    certificate store itself is shared by design and is not probed."""
+    """Row 10: the certificate choice made for a server in X is remembered in X and not in Y. The choice is made
+    by a real handshake: the fixture's second https listener asks for a client certificate, the profile has none,
+    and the browser goes on without one and remembers that for the server in the session of the Workspace that
+    asked. (The OS certificate store itself is shared by design and is not probed.) A server name per direction,
+    because a choice is kept per server."""
+    port = world.site.client_cert_port
+    if port is None:
+        return _fail("the https listener that asks for a client certificate is not available: "
+                     f"{world.site.tls_error or 'TLS was not enabled'}")
     for x, y in DIRECTIONS:
-        host, cert = f"{world.token(f'cert-{x}')}.workspace-probe.test", world.token(f"choice-{x}")
-        world.driver.set_client_cert_choice(x, host, cert)
-        if world.driver.client_cert_choice(x, host) != cert:
-            return _control_failed(f"{x} did not remember its own certificate choice for {host}")
-        other = world.driver.client_cert_choice(y, host)
-        if other is not None:
-            return _fail(f"the certificate choice made in {x} for {host} is remembered in {y} ({other!r})")
-    return _ok("a client certificate choice made in one Workspace is not remembered in the other, both ways")
+        host = f"cert-{world.token(x)}.localhost"
+        world.open(f"https://{host}:{port}/ws/ping?id={host}", x)
+        if not _wait(lambda: world.driver.client_cert_choice(x, host, port)):
+            return _control_failed(f"{x} did not remember a certificate choice after a handshake with {host}")
+        if world.driver.client_cert_choice(y, host, port):
+            return _fail(f"the certificate choice made in {x} for {host} is remembered in {y}")
+    return _ok("a client certificate choice made by a handshake in one Workspace is not remembered in the other, both ways")
 
 
 def _noopener(world: World) -> ProbeResult:
@@ -545,6 +579,62 @@ def _noopener(world: World) -> ProbeResult:
         if child.workspace != ws or who.get("cookie") != user:
             return _fail(f"a noopener window from {ws} opened in {child.workspace!r} and sees {who}")
     return _ok("a noopener window opened from a Workspace tab stays in that Workspace")
+
+
+PRELOAD_SUFFIX = ".workspace-probe.test"
+PRELOAD_WAIT_S = 10.0   # at most this long for the control name to reach the NetLog (the proof that the window elapsed)
+PRELOAD_GRACE_S = 1.0   # then this much longer: a hint that is followed shows within moments of the page's own request
+
+
+def _preload(world: World) -> ProbeResult:
+    """Gap G5 (row 18): preloading and DNS prefetch are off, so nothing speculative runs, and the loading
+    predictor, which always uses the default partition, is not allowed to preconnect. Two parts. Now: the driver
+    reports the browser's own state, and a page in each Workspace carries a link prefetch and a speculation-rules
+    prefetch (the PrefetchManager path), which must not reach the server. After the browser exits
+    (``judge_preload``): the NetLog never mentions the name that a DNS prefetch and a preconnect named, while it
+    does mention a name the page really asked for (the control). The probe waits until the control name is in the
+    NetLog written so far, which shows that the page's requests have been made, then a grace period."""
+    state = world.driver.preload_state()
+    if not isinstance(state, dict) or "preloading" not in state or "preconnect_allowed" not in state:
+        return _control_failed("the driver did not report whether preloading and preconnect are allowed")
+    if state["preloading"]:
+        return _fail("preloading is on: a link prefetch, a DNS prefetch and a preconnect would be followed")
+    if state["preconnect_allowed"]:
+        return _fail("preconnect is allowed: the loading predictor would preconnect with the default partition, "
+                     "outside every Workspace")
+    ident = world.token("preload")
+    # The page adds the suffix: its own address is in the NetLog and must not spell either name in full.
+    hint, control = f"hint-{ident}", f"control-{ident}"
+    ids = {ws: f"{ident}-{ws}" for ws in (WS_A, WS_B)}
+    for ws, one in ids.items():
+        world.open(f"/ws/preload.html?id={one}&hint={hint}&control={control}", ws)
+    seen = _wait(lambda: control + PRELOAD_SUFFIX in world.netlog_text(), PRELOAD_WAIT_S)
+    if not seen:
+        return _control_failed(f"the NetLog did not show the name the page asked for within {PRELOAD_WAIT_S:.0f} s, "
+                               "so the page's requests may not have been made yet")
+    time.sleep(PRELOAD_GRACE_S)
+    # The two names the page hints, exactly: the link prefetch target and the speculation-rules target ("-sr").
+    targets = [f"/ws/preload-target?id={one}{suffix}" for one in ids.values() for suffix in ("", "-sr")]
+    prefetched = {path: n for path in targets if (n := world.requests_to(path))}
+    if any(prefetched.values()):
+        return _fail(f"a link prefetch or a speculation-rules prefetch from a Workspace page reached the server: "
+                     f"{prefetched}")
+    return _ok("pending: judged from the NetLog after the browser exits",
+               hint_host=hint + PRELOAD_SUFFIX, control_host=control + PRELOAD_SUFFIX)
+
+
+def judge_preload(netlog_text: str, complete: bool, observed: dict) -> ProbeResult:
+    """No NetLog event names the hinted host, and some event names the control host, or "nothing named it"
+    would hold for a log that records nothing. A DNS prefetch, a preconnect and a lookup of a name all put the
+    name in the log (a refused name too: the Bench's resolver answers net::ERR_NAME_NOT_RESOLVED)."""
+    if not complete:
+        return _fail("the NetLog is incomplete, so a DNS prefetch cannot be ruled out")
+    if observed["control_host"] not in netlog_text:
+        return _control_failed("the NetLog has no event for the name the page asked for, so it cannot show a DNS prefetch")
+    if observed["hint_host"] in netlog_text:
+        return _fail(f"{observed['hint_host']} is in the NetLog: a DNS prefetch or a preconnect was followed")
+    return _ok("a DNS prefetch and a preconnect named a host and the NetLog never mentions it; it does mention the "
+               "name the page asked for (the control)", **observed)
 
 
 # The sockets probe only creates traffic here; ``finalize`` judges it from the NetLog.
@@ -582,6 +672,7 @@ PROBES: tuple[Probe, ...] = (
     Probe("fingerprint", "fingerprinting seeds keyed on the Workspace too (#121)", (), _fingerprint),
     Probe("history", "history and :visited styling (D1, G8)", ("12",), _history),
     Probe("omnibox", "omnibox suggestions (D1, G8)", ("12",), _omnibox),
+    Probe("preload", "preloading and DNS prefetch off, no loading predictor (G5)", ("18",), _preload),
     Probe("renderer_process", "one renderer process per Workspace", ("17",), _renderer_process),
     Probe("tab_move", "story 95: a moved tab uses the new Workspace's login", (), _tab_move),
     Probe("external_link", "story 94: an external link lands in the active Workspace", ("22",), _external_link),
@@ -592,16 +683,13 @@ PROBE_IDS = tuple(p.id for p in PROBES)
 # ADR rows marked "split" that this suite cannot probe, with the reason. Empty: every split row has a probe.
 WAIVED_ROWS: dict[str, str] = {}
 
-# Probes that still fail in the test build, and why. Issue #343 made one storage partition per Workspace, so
-# every probe of what a partition holds is off this set: logins, DOM storage, cache storage, the HTTP and code
-# caches, service workers, HSTS, sockets, HTTP auth, fingerprint seeds, renderer process, tab move, external
-# link and noopener. Issue #344 split the permission grants by Workspace. Issue #345 split history and the
-# visited links, and issue #346 made the omnibox read the history of the tab's Workspace. What is left waits for a
-# Workspace-aware network service (dns, client_cert). M5 is done when the set is empty.
-_FIXED_BY_PARTITION = ("two_logins", "cookies", "dom_storage", "cache_storage", "http_cache", "code_cache",
-                       "service_workers", "hsts", "sockets", "http_auth", "fingerprint", "renderer_process",
-                       "tab_move", "external_link", "noopener", "permissions", "history", "omnibox")
-EXPECTED_TO_FAIL: frozenset[str] = frozenset(PROBE_IDS) - frozenset(_FIXED_BY_PARTITION)
+# Probes that may still fail, and why. Empty since issue #348: the partition (#343), the permission split (#344),
+# history (#345), the omnibox (#346) and the test hooks for the host cache and the client certificate choice
+# (#348) closed every probe. A leak that a probe finds is a bug to fix, not an entry for this set.
+EXPECTED_TO_FAIL: frozenset[str] = frozenset()
+
+# Probes that only make traffic while the browser runs; ``finalize`` judges them from the NetLog after it exits.
+PENDING_PROBES = ("sockets", "preload")
 
 
 # ---------------------------------------------------------------- sockets (after exit)
@@ -630,6 +718,18 @@ def judge_sockets(records: list[dict], complete: bool) -> ProbeResult:
         return _fail(f"socket(s) {shared} carried requests of both {WS_A} and {WS_B}", shared=shared)
     return _ok(f"{WS_A} used {len(used[WS_A])} socket(s) and {WS_B} {len(used[WS_B])}, none in common; "
                "sockets were reused inside each Workspace")
+
+
+def _netlog_text(session: Session) -> str:
+    """The NetLog file as text, for a probe that looks for one name anywhere in it."""
+    text = getattr(session, "netlog_text", None)
+    if text is not None:
+        return text
+    path = getattr(session, "netlog_path", None)
+    try:
+        return Path(path).read_text(errors="replace") if path else ""
+    except OSError:
+        return ""
 
 
 # ---------------------------------------------------------------- the check
@@ -665,7 +765,7 @@ class WorkspaceIsolation:
                         "tab, or the same tab after a reload), and a socket, cache or HSTS probe that cannot "
                         "see reuse inside one Workspace fails, so a leak cannot hide behind a blind probe.")
 
-    def __init__(self, enforce: bool = False, driver_factory: Callable | None = None) -> None:
+    def __init__(self, enforce: bool = True, driver_factory: Callable | None = None) -> None:
         self.enforce = enforce
         self._driver_factory = driver_factory
         self.tls_pin: str | None = None
@@ -686,13 +786,17 @@ class WorkspaceIsolation:
     def _site(self, session: Session) -> Site:
         from urllib.parse import urlsplit
         parts = urlsplit(session.fixtures.base_url)
-        tls_port = None
-        try:
-            tls_port = session.fixtures.tls_port
-        except (RuntimeError, AttributeError):
-            pass
+
+        def https_port(name: str) -> int | None:
+            """A port of the fixture's https listeners, or None when TLS did not start."""
+            try:
+                return getattr(session.fixtures, name)
+            except (RuntimeError, AttributeError):
+                return None
+
         return Site(origin=f"http://localhost:{parts.port}", host="localhost", port=parts.port,
-                    tls_port=tls_port, tls_error=self.tls_error)
+                    tls_port=https_port("tls_port"), client_cert_port=https_port("client_cert_port"),
+                    tls_error=self.tls_error)
 
     def _driver(self, session: Session, site: Site) -> Driver:
         if self._driver_factory:
@@ -704,8 +808,8 @@ class WorkspaceIsolation:
         site = self._site(session)
         driver = self._driver(session, site)
         why = driver.available()
-        world = World(driver, site, lambda frag: sum(1 for r in session.fixtures.snapshot() if frag in r["path"]),
-                      getattr(session, "profile_path", None))
+        world = World(driver, site, lambda: [r["path"] for r in session.fixtures.snapshot()],
+                      getattr(session, "profile_path", None), lambda: _netlog_text(session))
         for probe in PROBES:
             if why:
                 res = _fail(f"the Workspace test driver is not available: {why}")
@@ -722,7 +826,7 @@ class WorkspaceIsolation:
     def _entry(self, probe: Probe, res: ProbeResult) -> dict:
         # "pending": the probe only made traffic; finalize judges it from the NetLog. Until then it counts as failed.
         return {"title": probe.title, "adr_rows": list(probe.adr_rows), "raw": "pass" if res.ok else "fail",
-                "pending": probe.id == "sockets" and res.ok, "detail": res.detail, "observed": res.observed,
+                "pending": probe.id in PENDING_PROBES and res.ok, "detail": res.detail, "observed": res.observed,
                 "expected_to_fail": probe.id in EXPECTED_TO_FAIL}
 
     def _result(self, driver_problem: str | None = None) -> CheckResult:
@@ -740,8 +844,14 @@ class WorkspaceIsolation:
         return CheckResult(self.name, status, detail, data=data)
 
     def finalize(self, session: Session, result: CheckResult) -> CheckResult:
-        if "sockets" not in self._probes or not self._probes["sockets"]["pending"]:
+        pending = [i for i in PENDING_PROBES if i in self._probes and self._probes[i]["pending"]]
+        if not pending:
             return result
-        res = judge_sockets(session.netlog, session.netlog_complete)
-        self._probes["sockets"].update(raw="pass" if res.ok else "fail", pending=False, detail=res.detail, observed=res.observed)
+        for ident in pending:
+            if ident == "sockets":
+                res = judge_sockets(session.netlog, session.netlog_complete)
+            else:
+                res = judge_preload(_netlog_text(session), session.netlog_complete, self._probes[ident]["observed"])
+            self._probes[ident].update(raw="pass" if res.ok else "fail", pending=False, detail=res.detail,
+                                       observed=res.observed)
         return self._result(result.data.get("driver_problem"))

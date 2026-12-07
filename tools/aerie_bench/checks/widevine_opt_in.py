@@ -31,6 +31,7 @@ from __future__ import annotations
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .. import netlog, ui_devtools
 from ..cdp import CdpError
@@ -38,6 +39,7 @@ from ..denylist import DUMMY_TLD
 from ..profile import LOCAL_STATE_KEY
 from ..session import CheckResult, Session
 from . import register
+from .zero_traffic import POLICY_NET_ERROR
 
 WIDEVINE_APP_ID = "oimompecagnajdejgnnjijobebaeigek"  # kWidevineAppId in widevine_opt_in.h (a test pins both)
 UPDATE_HOST = "update.googleapis.com"                  # the update server after the opt-in
@@ -50,6 +52,7 @@ GRDP = (Path(__file__).resolve().parents[3] / "overlay" / "chrome" / "browser" /
         / "aerie_widevine_strings.grdp")
 ACCEPT_MESSAGE = "IDS_AERIE_WIDEVINE_PROMPT_ACCEPT"
 DRM_PAGE = "/drm.html"  # tools/aerie_bench/fixtures/drm.html: asks for the key system on load
+ON_DEMAND_RETRY_SECONDS = 60.0  # ask again while the download has not landed (a check may have been busy)
 INFOBAR_WAIT_SECONDS = 15.0
 INFOBAR_POLL_SECONDS = 0.5
 
@@ -102,6 +105,34 @@ def ask_key_system(session: Session) -> dict:
     session.navigate("/index.html")
     answer = session.evaluate(KEY_SYSTEM_JS, await_promise=True)
     return answer if isinstance(answer, dict) else {"error": f"unexpected answer {answer!r}"}
+
+
+# Press Widevine's "Check for update" button on chrome://components: an on-demand update (#280).
+CHECK_UPDATE_JS = """(() => {
+  const find = (root) => {
+    const hit = root.querySelector && root.querySelector('button.button-check-update#%s');
+    if (hit) return hit;
+    for (const el of root.querySelectorAll ? root.querySelectorAll('*') : []) {
+      if (el.shadowRoot) { const inner = find(el.shadowRoot); if (inner) return inner; }
+    }
+    return null;
+  };
+  const button = find(document);
+  if (!button) return false;
+  button.click();
+  return true;
+})()""" % WIDEVINE_APP_ID
+
+
+def request_update(session: Session) -> bool:
+    """Ask for Widevine on demand, as the user's "Check for update" on chrome://components does.
+
+    A live run showed that Google answers the component updater's background check with "noupdate"
+    ("bandwidth limit") more often than not; an on-demand check is the one a user waiting for
+    Widevine makes. True if the button was found and pressed."""
+    session.navigate_url("chrome://components")
+    session.wait_for(f"{COMPONENTS_TEXT_JS}.length > 200", timeout=15.0)
+    return bool(session.evaluate(CHECK_UPDATE_JS))
 
 
 def components_list_widevine(session: Session) -> bool:
@@ -169,6 +200,25 @@ def escaped_requests(records: list[dict]) -> list[dict]:
     return out
 
 
+def host_outcomes(records: list[dict]) -> list[dict]:
+    """Each external host the requests reached, with how many requests went to it and what the request policy did.
+
+    Every hop of a redirect is a request to its own host: the policy judges each hop. A request that ends in the
+    policy's net error had its last hop refused; the hops before it were allowed. Sorted by host."""
+    tally: dict[str, dict] = {}
+    for r in netlog.external(records):
+        urls = r.get("urls") or [r["url"]]
+        for i, url in enumerate(urls):
+            host = (urlsplit(url).hostname or "").lower()
+            if not host or netlog.is_loopback(host):
+                continue
+            row = tally.setdefault(host, {"host": host, "requests": 0, "allowed": 0, "refused": 0})
+            row["requests"] += 1
+            refused = i == len(urls) - 1 and r.get("net_error") == POLICY_NET_ERROR
+            row["refused" if refused else "allowed"] += 1
+    return [tally[h] for h in sorted(tally)]
+
+
 def judge(obs: dict) -> tuple[str, str]:
     main, control = obs["main"], obs["control"]
     answer = main["key_system"]
@@ -227,9 +277,11 @@ def judge(obs: dict) -> tuple[str, str]:
         detail += "; accepting the prompt (button pressed through UI DevTools) lists it too"
     if online is not None:
         detail += ", and, after the download and a restart, available to a DRM page"
-        hosts = obs.get("online_hosts")
-        if hosts is not None:
-            detail += f" (the opted-in browser contacted: {', '.join(hosts) or 'no external host'})"
+        outcomes = obs.get("online_host_outcomes")
+        if outcomes is not None:
+            seen = "; ".join(f"{o['host']}: {o['requests']} request(s), {o['allowed']} allowed, "
+                             f"{o['refused']} refused" for o in outcomes)
+            detail += f" (the opted-in browser contacted: {seen or 'no external host'})"
     return "pass", detail
 
 
@@ -274,21 +326,27 @@ class WidevineOptIn:
                  "--disable-quic")
         with session.new_profile() as prof:
             hint = prof.path / "WidevineCdm" / HINT_FILE
+            update_presses = 0  # how often the Check for update button was pressed, not network requests
             with session.variant(flags, OPT_IN_PREFS, profile=prof) as first:
+                asked = None
                 while not hint.exists() and time.monotonic() < deadline:
+                    if asked is None or time.monotonic() - asked >= ON_DEMAND_RETRY_SECONDS:
+                        update_presses += int(request_update(first))
+                        asked = time.monotonic()
                     time.sleep(2.0)
                 downloaded = hint.exists()
             with session.variant(flags, None, profile=prof) as restarted:
                 answer = (self._wait_available(restarted, deadline) if downloaded
                           else {"available": False, "error": "Widevine was not downloaded in time"})
-        hosts = sorted({r["host"] for v in (first, restarted) for r in netlog.external(v.netlog) if r.get("host")})
+        outcomes = host_outcomes([r for v in (first, restarted) for r in v.netlog])
         ids: set[str] = set()
         readable = 0
         for v in (first, restarted):
             got, n = netlog.request_app_ids(v.netlog, getattr(v, "netlog_sent", {}), UPDATE_HOST)
             ids |= got
             readable += n
-        return {"online": answer, "online_downloaded": downloaded, "online_hosts": hosts,
+        return {"online": answer, "online_downloaded": downloaded, "online_update_presses": update_presses,
+                "online_host_outcomes": outcomes,
                 "online_app_ids": {"ids": sorted(ids), "readable": readable}}
 
     def _wait_available(self, session: Session, deadline: float) -> dict:

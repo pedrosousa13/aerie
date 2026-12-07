@@ -65,11 +65,35 @@ RequestOrigin ClassifyFactory(const std::optional<FactoryFacts>& factory);
 
 struct RequestFacts {
   RequestOrigin origin = RequestOrigin::kUnknown;
+  // The call is a DNS prefetch (issue #281): a NetworkContext::ResolveHost
+  // whose ResolveHostParameters have is_speculative set and the purpose
+  // kPreconnect. In a Chrome build only content::ResolveHostClientImpl
+  // (content/browser/preloading/resolve_host_client_impl.cc) sets them, for
+  // PreconnectManagerImpl::PreresolveUrl: the loading predictor's omnibox and
+  // navigation hints, and NetworkHintsHandlerImpl::PrefetchDNS for a page's
+  // DNS hints. NetworkContext is a browser-process interface, so no page or
+  // extension can set it. A lookup has no annotation; with an annotation this
+  // flag is ignored. A preconnect and a URL request are never marked: they are
+  // speculative only by their annotation.
+  bool is_dns_prefetch = false;
   // The unique id hash of the traffic annotation. Empty, or the hash of
   // "missing", "undefined" or the uninitialised value, counts as no
   // annotation.
   std::optional<int32_t> annotation_hash;
   GURL url;
+};
+
+// What the user chose in Settings. It reaches the network service from the
+// browser process only (NetworkContextParams and
+// NetworkContext::SetAerieAllowSpeculativeConnections); no page and no
+// extension can set it. The default is the fail-closed choice.
+struct UserChoices {
+  // "Allow speculative connections" (pref
+  // aerie.network.allow_speculative_connections, off by default). On, it
+  // allows the speculative annotations of docs/network-endpoints.md (c), and a
+  // DNS prefetch (RequestFacts::is_dns_prefetch), for any host. It opens
+  // nothing else: not a preconnect with no annotation, not any other lookup.
+  bool allow_speculative_connections = false;
 };
 
 // The values are recorded in a histogram: never renumber, only append.
@@ -80,22 +104,27 @@ enum class Verdict {
   kMaxValue = kRefusedNoAnnotation,
 };
 
-// Decides one URL request. Pure: it reads the facts and the compiled-in
-// tables and nothing else, so no pref, header or extension can widen the
-// allowlist.
+// Decides one URL request. Pure: it reads the facts, the user's choices and
+// the compiled-in tables and nothing else, so no header, page or extension can
+// widen the allowlist.
 //
 // * A renderer's request is allowed (it is a page's or an extension's).
 // * Only http, https, ws and wss are judged; the other schemes reach no host.
 // * Otherwise the request is the browser's own. No usable annotation:
 //   refused. An annotation the user or a site directs: allowed for any host.
 //   An annotation with a row for the host (or a parent domain): allowed.
-//   Anything else: refused.
-Verdict Decide(const RequestFacts& facts);
+//   A speculative annotation: allowed for any host only while
+//   |choices.allow_speculative_connections|. Anything else: refused.
+Verdict Decide(const RequestFacts& facts,
+               const UserChoices& choices = UserChoices());
 
 // Decides a preconnect or a name lookup that the browser asks the network
 // context for. With a usable annotation it is Decide(). Without one (a lookup
-// has none), the host decides: allowed only if some row names it.
-Verdict DecideConnection(const RequestFacts& facts);
+// has none), a DNS prefetch is allowed while
+// |choices.allow_speculative_connections|; otherwise the host decides:
+// allowed only if some row names it.
+Verdict DecideConnection(const RequestFacts& facts,
+                         const UserChoices& choices = UserChoices());
 
 bool IsRefusal(Verdict verdict);
 

@@ -20,6 +20,9 @@ def get(server, path, headers=None, keep=False):
     return resp.status, {k.lower(): v for k, v in resp.getheaders()}, body, conn
 
 
+REPO_FIXTURES = __import__('pathlib').Path(__file__).resolve().parent.parent / 'tools' / 'aerie_bench' / 'fixtures'
+
+
 class SiteRoutesTest(unittest.TestCase):
     def setUp(self):
         self.server = FixtureServer().start()
@@ -97,8 +100,18 @@ class SiteRoutesTest(unittest.TestCase):
 
     def test_static_pages_exist(self):
         for path in ("/ws/probe.html", "/ws/probe.js", "/ws/sw.js", "/ws/shared.js", "/ws/link.html",
-                     "/ws/page.html", "/ws/code.js"):
+                     "/ws/page.html", "/ws/code.js", "/ws/preload.html"):
             self.assertEqual(get(self.server, path)[0], 200, path)
+
+    def test_the_preload_target_answers_and_is_logged(self):
+        status, _, body, _ = get(self.server, "/ws/preload-target?id=p1")
+        self.assertEqual((status, body), (200, b"target"))
+        self.assertEqual(self.server.snapshot()[-1]["path"], "/ws/preload-target?id=p1")
+
+    def test_the_preload_page_names_the_hints_a_browser_that_preloads_would_follow(self):
+        text = get(self.server, "/ws/preload.html")[2].decode()
+        for needle in ("dns-prefetch", "preconnect", "prefetch", "preload-target", "control", ".workspace-probe.test"):
+            self.assertIn(needle, text)
 
 
 @unittest.skipUnless(shutil.which("openssl"), "needs the openssl command")
@@ -119,6 +132,26 @@ class TlsTest(unittest.TestCase):
         self.assertIn("max-age", resp.getheader("Strict-Transport-Security"))
         conn.close()
         self.assertTrue(any(r["path"] == "/ws/hsts" for r in server.snapshot()))
+
+    def test_a_second_https_listener_asks_for_a_client_certificate_and_goes_on_without_one(self):
+        server = FixtureServer().start()
+        self.addCleanup(server.stop)
+        server.enable_tls()
+        self.assertNotIn(server.client_cert_port, (server.port, server.tls_port))
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        conn = http.client.HTTPSConnection("127.0.0.1", server.client_cert_port, timeout=5, context=ctx)
+        conn.request("GET", "/ws/ping")
+        self.assertEqual(conn.getresponse().status, 200)
+
+    def test_the_client_certificate_listener_needs_enable_tls(self):
+        server = FixtureServer().start()
+        self.addCleanup(server.stop)
+        with self.assertRaises(RuntimeError):
+            server.client_cert_port
+
+    def test_the_preload_page_adds_a_speculation_rules_prefetch(self):
+        self.assertIn("speculationrules", (REPO_FIXTURES / "ws" / "preload.html").read_text())
 
     def test_enable_tls_twice_gives_the_same_pin(self):
         server = FixtureServer().start()

@@ -63,9 +63,9 @@ def add_arguments(p: argparse.ArgumentParser, *, binary_required: bool) -> None:
                    help="download the Turtlecute host list at COMMIT (default: the newest commit that changed it), "
                         "check that it parses, write tools/aerie_bench/adblock_hosts.lock.json and cache the file; "
                         "then exit. Review the diff of the lock and commit it")
-    p.add_argument("--workspaces-enforce", action="store_true",
-                   help="workspace_isolation: judge every probe for real. Without it the probes listed in "
-                        "EXPECTED_TO_FAIL (the probes of #344 and #345 until they ship) may fail and the check reports xfail")
+    p.add_argument("--workspaces-enforce", action="store_true", default=True,
+                   help="workspace_isolation: judge every probe for real. This is the default since issue #348 "
+                        "(no probe is expected to fail any more); the flag is kept so old command lines still work")
     p.add_argument("--baseline", metavar="PATH",
                    help="also run zero_traffic on this browser (an unmodified Helium build, or any browser "
                         "that talks to Google) and require it to FAIL; if it passes the check is vacuous")

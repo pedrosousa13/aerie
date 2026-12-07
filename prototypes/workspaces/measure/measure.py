@@ -466,7 +466,8 @@ def run_story_and_leaks(args, site: Site, out: Path) -> dict:
 
 def run_memory(args, site: Site, out: Path, run: int) -> dict:
     res: dict = {}
-    for mode in ("empty_ws", "empty_one", "loaded_ws", "loaded_one"):
+    # "visit": a blank page from the site, so a Workspace's history service exists (issue #348); "empty": about:blank.
+    for mode in args.modes:
         prof = args.profiles / f"m{run}{mode[:3]}{mode[-2:]}"
         shutil.rmtree(prof, ignore_errors=True)
         b = Browser(args.binary, prof, out / f"netlog-mem-{run}-{mode}.json", out / f"stderr-mem-{run}-{mode}.log",
@@ -475,10 +476,11 @@ def run_memory(args, site: Site, out: Path, run: int) -> dict:
             b.ws_page()
             series = [settle_pss(b.pid, 6.0)]
             for i in range(1, 6):
-                url = "about:blank" if mode.startswith("empty") else site.url(f"/login?user=U{i}")
+                url = ("about:blank" if mode.startswith("empty") else site.url(f"/blank?i={i}")
+                       if mode.startswith("visit") else site.url(f"/login?user=U{i}"))
                 ws = f"mem{i}" if mode.endswith("_ws") else "mem1"
                 tid = b.open(url, ws, background=True)
-                if not mode.startswith("empty"):
+                if mode.startswith("loaded"):
                     b.wait_expr(tid, "window.loginDone === true")
                 series.append(settle_pss(b.pid))
             res[mode] = series
@@ -537,6 +539,9 @@ def main() -> None:
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--switches", type=int, default=10, help="round trips (2 switches each)")
     ap.add_argument("--only", choices=("story", "memory", "switch"))
+    ap.add_argument("--modes", nargs="+", default=["empty_ws", "empty_one", "loaded_ws", "loaded_one"],
+                    choices=["empty_ws", "empty_one", "visit_ws", "visit_one", "loaded_ws", "loaded_one"],
+                    help="memory series: empty (about:blank), visit (a blank page, so history exists), loaded (a login)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     site = Site()
