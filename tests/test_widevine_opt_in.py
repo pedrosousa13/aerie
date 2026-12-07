@@ -287,6 +287,48 @@ class NetlogTest(unittest.TestCase):
         self.assertEqual(out.status, "pass")
 
 
+class HostOutcomesTest(unittest.TestCase):
+    """The hosts the opted-in browser reached, as the request policy judged each hop (#280)."""
+
+    @staticmethod
+    def rec(*urls, net_error=None, external=True):
+        from urllib.parse import urlsplit
+        return {"host": urlsplit(urls[0]).hostname, "url": urls[0], "urls": list(urls),
+                "net_error": net_error, "external": external}
+
+    def test_counts_requests_per_host_and_marks_them_allowed(self):
+        got = wv.host_outcomes([self.rec("https://update.googleapis.com/service/update2/json"),
+                                self.rec("https://update.googleapis.com/service/update2/json"),
+                                self.rec("http://localhost:1/x", external=False)])
+        self.assertEqual(got, [{"host": "update.googleapis.com", "requests": 2, "allowed": 2, "refused": 0}])
+
+    def test_every_redirect_hop_is_a_request_to_its_own_host(self):
+        got = wv.host_outcomes([self.rec("https://redirector.gvt1.com/edgedl/a.crx",
+                                         "https://r1---sn-abc.gvt1.com/edgedl/a.crx")])
+        self.assertEqual(got, [{"host": "r1---sn-abc.gvt1.com", "requests": 1, "allowed": 1, "refused": 0},
+                               {"host": "redirector.gvt1.com", "requests": 1, "allowed": 1, "refused": 0}])
+
+    def test_a_policy_refusal_marks_only_the_last_hop_refused(self):
+        got = wv.host_outcomes([self.rec("https://dl.google.com/a.crx", "https://x.gvt1.com/a.crx", net_error=-22),
+                                self.rec("https://dl.google.com/b.crx", net_error=-22)])
+        self.assertEqual(got, [{"host": "dl.google.com", "requests": 2, "allowed": 1, "refused": 1},
+                               {"host": "x.gvt1.com", "requests": 1, "allowed": 0, "refused": 1}])
+
+    def test_another_net_error_is_not_a_policy_refusal(self):
+        got = wv.host_outcomes([self.rec("https://dl.google.com/a.crx", net_error=-105)])
+        self.assertEqual(got, [{"host": "dl.google.com", "requests": 1, "allowed": 1, "refused": 0}])
+
+    def test_the_pass_detail_names_each_host_with_its_count_and_outcome(self):
+        o = {"main": dict(FRESH_OK), "control": dict(CONTROL_OK), "online": {"available": True},
+             "online_hosts": ["dl.google.com", "update.googleapis.com"],
+             "online_host_outcomes": [{"host": "dl.google.com", "requests": 3, "allowed": 2, "refused": 1},
+                                      {"host": "update.googleapis.com", "requests": 2, "allowed": 2, "refused": 0}]}
+        status, detail = wv.judge(o)
+        self.assertEqual(status, "pass")
+        self.assertIn("dl.google.com: 3 request(s), 2 allowed, 1 refused", detail)
+        self.assertIn("update.googleapis.com: 2 request(s), 2 allowed, 0 refused", detail)
+
+
 def checks_result(ns):
     from aerie_bench.session import CheckResult
     return CheckResult(ns.name, ns.status, ns.detail, data=ns.data)
@@ -394,6 +436,10 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual(obs["online"], {"available": True})
         self.assertTrue(obs["online_downloaded"])
         self.assertEqual(obs["online_hosts"], ["edgedl.me.gvt1.com", "update.googleapis.com"])
+        # one variant session stands in for both launches, so each request is counted twice
+        self.assertEqual(obs["online_host_outcomes"],
+                         [{"host": "edgedl.me.gvt1.com", "requests": 2, "allowed": 2, "refused": 0},
+                          {"host": "update.googleapis.com", "requests": 4, "allowed": 4, "refused": 0}])
         # control launch, toggle launch, then the online launch (opted in), then its restart (prefs kept in the profile)
         self.assertEqual(len(main.variants), 5)
         self.assertIsNone(main.variants[4])

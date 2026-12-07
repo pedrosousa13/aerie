@@ -31,6 +31,7 @@ from __future__ import annotations
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .. import netlog, ui_devtools
 from ..cdp import CdpError
@@ -38,6 +39,7 @@ from ..denylist import DUMMY_TLD
 from ..profile import LOCAL_STATE_KEY
 from ..session import CheckResult, Session
 from . import register
+from .zero_traffic import POLICY_NET_ERROR
 
 WIDEVINE_APP_ID = "oimompecagnajdejgnnjijobebaeigek"  # kWidevineAppId in widevine_opt_in.h (a test pins both)
 UPDATE_HOST = "update.googleapis.com"                  # the update server after the opt-in
@@ -169,6 +171,25 @@ def escaped_requests(records: list[dict]) -> list[dict]:
     return out
 
 
+def host_outcomes(records: list[dict]) -> list[dict]:
+    """Each external host the requests reached, with how many requests went to it and what the request policy did.
+
+    Every hop of a redirect is a request to its own host: the policy judges each hop. A request that ends in the
+    policy's net error had its last hop refused; the hops before it were allowed. Sorted by host."""
+    tally: dict[str, dict] = {}
+    for r in netlog.external(records):
+        urls = r.get("urls") or [r["url"]]
+        for i, url in enumerate(urls):
+            host = (urlsplit(url).hostname or "").lower()
+            if not host or netlog.is_loopback(host):
+                continue
+            row = tally.setdefault(host, {"host": host, "requests": 0, "allowed": 0, "refused": 0})
+            row["requests"] += 1
+            refused = i == len(urls) - 1 and r.get("net_error") == POLICY_NET_ERROR
+            row["refused" if refused else "allowed"] += 1
+    return [tally[h] for h in sorted(tally)]
+
+
 def judge(obs: dict) -> tuple[str, str]:
     main, control = obs["main"], obs["control"]
     answer = main["key_system"]
@@ -227,8 +248,13 @@ def judge(obs: dict) -> tuple[str, str]:
         detail += "; accepting the prompt (button pressed through UI DevTools) lists it too"
     if online is not None:
         detail += ", and, after the download and a restart, available to a DRM page"
+        outcomes = obs.get("online_host_outcomes")
         hosts = obs.get("online_hosts")
-        if hosts is not None:
+        if outcomes is not None:
+            seen = "; ".join(f"{o['host']}: {o['requests']} request(s), {o['allowed']} allowed, "
+                             f"{o['refused']} refused" for o in outcomes)
+            detail += f" (the opted-in browser contacted: {seen or 'no external host'})"
+        elif hosts is not None:
             detail += f" (the opted-in browser contacted: {', '.join(hosts) or 'no external host'})"
     return "pass", detail
 
@@ -282,6 +308,7 @@ class WidevineOptIn:
                 answer = (self._wait_available(restarted, deadline) if downloaded
                           else {"available": False, "error": "Widevine was not downloaded in time"})
         hosts = sorted({r["host"] for v in (first, restarted) for r in netlog.external(v.netlog) if r.get("host")})
+        outcomes = host_outcomes([r for v in (first, restarted) for r in v.netlog])
         ids: set[str] = set()
         readable = 0
         for v in (first, restarted):
@@ -289,6 +316,7 @@ class WidevineOptIn:
             ids |= got
             readable += n
         return {"online": answer, "online_downloaded": downloaded, "online_hosts": hosts,
+                "online_host_outcomes": outcomes,
                 "online_app_ids": {"ids": sorted(ids), "readable": readable}}
 
     def _wait_available(self, session: Session, deadline: float) -> dict:
