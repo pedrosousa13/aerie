@@ -33,6 +33,11 @@ DOC_SAMPLE = """# x
 | --- | --- |
 | `reporting` | the site names the endpoint |
 <!-- request-policy:site:end -->
+<!-- request-policy:speculative:begin -->
+| Annotation | Why |
+| --- | --- |
+| `predictive_preconnect` | a preconnect the predictor guessed |
+<!-- request-policy:speculative:end -->
 """
 
 
@@ -42,6 +47,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(table.hosts, [("update_client", "update.example"), ("list_download", "lists.example")])
         self.assertEqual(table.user, ["navigation_url_loader"])
         self.assertEqual(table.site, ["reporting"])
+        self.assertEqual(table.speculative, ["predictive_preconnect"])
 
     def test_a_doc_without_the_markers_is_an_error(self):
         with self.assertRaises(model.PolicyDocError):
@@ -68,6 +74,9 @@ class ParseTest(unittest.TestCase):
             model.parse_doc(DOC_SAMPLE.replace("| `reporting` |", "| `navigation_url_loader` |"))
         with self.assertRaises(model.PolicyDocError):
             model.parse_doc(DOC_SAMPLE.replace("| `reporting` |", "| `update_client` |"))
+        # A speculative annotation is opened only by the switch (#281), never by a row of another table.
+        with self.assertRaises(model.PolicyDocError):
+            model.parse_doc(DOC_SAMPLE.replace("| `predictive_preconnect` |", "| `reporting` |"))
 
 
 class RenderTest(unittest.TestCase):
@@ -78,6 +87,8 @@ class RenderTest(unittest.TestCase):
         self.assertIn('{"navigation_url_loader"}', text)
         self.assertIn("kUserDirectedAnnotations", text)
         self.assertIn('{"reporting"}', text)
+        self.assertIn("kSpeculativeAnnotations", text)
+        self.assertIn('{"predictive_preconnect"}', text)
         self.assertIn("kSiteDirectedAnnotations", text)
         self.assertIn("Do not edit", text)
 
@@ -105,6 +116,13 @@ class RepoTest(unittest.TestCase):
                      "extension_crx_fetcher", "content_hash_verification_job", "update_client",
                      "aerie_filter_list_download"):
             self.assertNotIn(name, directed)
+
+    def test_the_switch_opens_the_speculative_annotations_and_no_other(self):
+        # Issue #281: the Settings switch allows exactly these. The activation beacon is a report, not a
+        # connection made ahead of a click, so it stays refused.
+        table = model.parse_doc(DOC.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(table.speculative), ["network_hints_preconnect", "predictive_preconnect",
+                                                     "predictive_prefetch", "search_engine_preconnect"])
 
     def test_a_host_added_to_the_doc_only_fails_the_check(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,7 +161,7 @@ class AnnotationNamesTest(unittest.TestCase):
     cannot turn a row into dead text (issue #257, review B3)."""
 
     XML = '<annotations><item id="update_client" hash_code="1"/><item id="reporting" hash_code="2"/>' \
-          '<item id="navigation_url_loader" hash_code="3"/></annotations>'
+          '<item id="navigation_url_loader" hash_code="3"/><item id="predictive_preconnect" hash_code="4"/></annotations>'
 
     def test_known_names_pass(self):
         table = model.parse_doc(DOC_SAMPLE.replace("list_download", "aerie_list"))

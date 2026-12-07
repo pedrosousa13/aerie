@@ -63,3 +63,12 @@ constexpr DirectedAnnotation kSiteDirectedAnnotations[] = {
     {"bidirectional_stream"},
     {"downloads_api_run_async"},
 };
+
+// A connection or prefetch the browser makes ahead of a click. Refused unless
+// the user allows speculative connections in Settings; then any host.
+constexpr DirectedAnnotation kSpeculativeAnnotations[] = {
+    {"predictive_prefetch"},
+    {"predictive_preconnect"},
+    {"network_hints_preconnect"},
+    {"search_engine_preconnect"},
+};

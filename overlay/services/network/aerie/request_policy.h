@@ -65,11 +65,30 @@ RequestOrigin ClassifyFactory(const std::optional<FactoryFacts>& factory);
 
 struct RequestFacts {
   RequestOrigin origin = RequestOrigin::kUnknown;
+  // The connection is made ahead of a click (issue #281): a preconnect (every
+  // NetworkContext::PreconnectSockets call is one) or a name lookup whose
+  // caller set ResolveHostParameters::is_speculative (DNS prefetch). Set by
+  // the network service from the call it handles, never from a page. A URL
+  // request is never marked: it is speculative only by its annotation.
+  bool is_speculative = false;
   // The unique id hash of the traffic annotation. Empty, or the hash of
   // "missing", "undefined" or the uninitialised value, counts as no
   // annotation.
   std::optional<int32_t> annotation_hash;
   GURL url;
+};
+
+// What the user chose in Settings. It reaches the network service from the
+// browser process only (NetworkContextParams and
+// NetworkContext::SetAerieAllowSpeculativeConnections); no page and no
+// extension can set it. The default is the fail-closed choice.
+struct UserChoices {
+  // "Allow speculative connections" (pref
+  // aerie.network.allow_speculative_connections, off by default). On, it
+  // allows the speculative annotations of docs/network-endpoints.md (c), and a
+  // speculative connection with no annotation, for any host. It opens nothing
+  // else.
+  bool allow_speculative_connections = false;
 };
 
 // The values are recorded in a histogram: never renumber, only append.
@@ -80,22 +99,27 @@ enum class Verdict {
   kMaxValue = kRefusedNoAnnotation,
 };
 
-// Decides one URL request. Pure: it reads the facts and the compiled-in
-// tables and nothing else, so no pref, header or extension can widen the
-// allowlist.
+// Decides one URL request. Pure: it reads the facts, the user's choices and
+// the compiled-in tables and nothing else, so no header, page or extension can
+// widen the allowlist.
 //
 // * A renderer's request is allowed (it is a page's or an extension's).
 // * Only http, https, ws and wss are judged; the other schemes reach no host.
 // * Otherwise the request is the browser's own. No usable annotation:
 //   refused. An annotation the user or a site directs: allowed for any host.
 //   An annotation with a row for the host (or a parent domain): allowed.
-//   Anything else: refused.
-Verdict Decide(const RequestFacts& facts);
+//   A speculative annotation: allowed for any host only while
+//   |choices.allow_speculative_connections|. Anything else: refused.
+Verdict Decide(const RequestFacts& facts,
+               const UserChoices& choices = UserChoices());
 
 // Decides a preconnect or a name lookup that the browser asks the network
 // context for. With a usable annotation it is Decide(). Without one (a lookup
-// has none), the host decides: allowed only if some row names it.
-Verdict DecideConnection(const RequestFacts& facts);
+// has none), a speculative connection is allowed while
+// |choices.allow_speculative_connections|; otherwise the host decides:
+// allowed only if some row names it.
+Verdict DecideConnection(const RequestFacts& facts,
+                         const UserChoices& choices = UserChoices());
 
 bool IsRefusal(Verdict verdict);
 
