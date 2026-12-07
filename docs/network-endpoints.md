@@ -109,7 +109,11 @@ CRLSet and any other component are left out of what Google gets.
 | Host | Request | Why |
 | --- | --- | --- |
 | `update.googleapis.com` | `POST /service/update2/json`: update check and ping, naming the Widevine component only | The only server that offers the Widevine component |
-| The download host named in the update reply (Google's) | The Widevine CRX | The component itself. The updater checks its signature against the pinned key before it unpacks it |
+| `edgedl.me.gvt1.com` | `GET /edgedl/release2/chrome_component/...crx3`: the Widevine CRX, over plain http (the first URL in the update reply) | The component itself. The updater checks its hash and its signature against the pinned key before it unpacks it |
+
+The update reply also names `dl.google.com` and `www.google.com` as fallback download URLs. A live opt-in
+(#280) used only the first URL, so the request policy has no row for the fallbacks and refuses them: if
+`edgedl.me.gvt1.com` fails, the download fails and the updater tries again at its next check.
 
 Left alone on purpose:
 
@@ -201,8 +205,7 @@ Annotation plus host, so a host is reachable only by the code that is meant to u
 | `aerie_catalogue_filter_list_download` | `ublockorigin.github.io` | Catalogue filter lists (uBlock annoyances, filters, privacy, unbreak). User-initiated: only after the user turns the list on (#105) |
 | `aerie_catalogue_filter_list_download` | `filters.adtidy.org` | Catalogue filter lists (AdGuard URL Tracking, Japanese, Spanish/Portuguese). User-initiated: only after the user turns the list on (#105) |
 | `update_client` | `update.googleapis.com` | Widevine component update check, only after the user opts in (#7) |
-| `update_client` | `dl.google.com` | Widevine component download, only after the user opts in (#7) |
-| `update_client` | `gvt1.com` | Widevine component download from Google's CDN, only after the user opts in (#7) |
+| `update_client` | `edgedl.me.gvt1.com` | Widevine component download (the CRX), the first URL in Google's update reply, only after the user opts in (#7). The only download host a live opt-in reached (#280) |
 <!-- request-policy:hosts:end -->
 
 ### (a) Directed by the user
