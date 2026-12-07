@@ -43,7 +43,7 @@ class WorkspaceTestUIConfig
 //   openExternal [url]                     -> {}   (what a link from another app does)
 //   setPermission [origin, name, value, workspaceId] -> {}
 //   history [workspaceId]                  -> [url]
-//   resolve [workspaceId, host]            -> {}   
+//   resolve [workspaceId, host]            -> {}
 //   hostCacheId [workspaceId]              -> text (names the Workspace's host cache)
 //   clientCertChoice [workspaceId, host, port] -> bool
 //   preloadState []                        -> {preloading, preconnect_allowed}

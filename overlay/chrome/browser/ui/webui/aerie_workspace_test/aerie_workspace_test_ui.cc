@@ -636,10 +636,11 @@ class WorkspaceTestHandler : public content::WebUIMessageHandler {
         ->GetNetworkContext();
   }
 
-  // Resolves a name through the Workspace's own resolver, as a page's request
-  // would. The Bench's resolver rules answer every name but loopback with "not
-  // found", and loopback names bypass the host cache, so this puts nothing in
-  // a cache; it makes the context start its resolver, which is all it is for.
+  // Only a warm-up: it starts the resolver of the Workspace's network context
+  // by resolving one name through it, as a page's request would. It puts
+  // nothing in a host cache (the Bench's resolver rules answer every name but
+  // loopback with "not found", and loopback names bypass the host cache), and
+  // nothing reads its answer. hostCacheId is what the dns probe compares.
   void HandleResolve(const base::ListValue& args) {
     network::mojom::NetworkContext* context = NetworkContextOf(args, 1);
     if (!context || args.size() != 3 || !args[2].is_string()) {
