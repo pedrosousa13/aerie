@@ -74,6 +74,10 @@ class AerieSidebarHoverCard;
 class AerieSidebarRecentTabs;
 class AerieWorkspaceSwitcher;
 
+namespace aerie_sidebar {
+class WorkspaceSwitcherModel;
+}  // namespace aerie_sidebar
+
 namespace aerie_tab_model {
 class PinnedTabsController;
 class TabModel;
@@ -974,6 +978,12 @@ class AerieSidebarView : public views::View,
   // Workspaces (issue #349).
   class WorkspaceKeys;
   void UpdateWorkspaceSwitcher();
+  // The switcher's picks over the Workspaces in order, from `active_id`.
+  aerie_sidebar::WorkspaceSwitcherModel SwitcherModel(
+      const std::string& active_id) const;
+  // Points the Favorites, Pinned and Today lists at Workspace `workspace_id`
+  // and records it as the shown one.
+  void ShowWorkspaceInLists(const std::string& workspace_id);
   // Ctrl+Shift+1 to 9, Ctrl+Shift+[ and ]. Returns true: the keys are the
   // switcher's even when there is nowhere to go (no wrap-around).
   bool OnWorkspaceKey(const ui::Accelerator& accelerator);

@@ -5,6 +5,7 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_AERIE_SIDEBAR_AERIE_WORKSPACE_SWITCHER_H_
 #define CHROME_BROWSER_UI_VIEWS_AERIE_SIDEBAR_AERIE_WORKSPACE_SWITCHER_H_
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -15,10 +16,39 @@
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/views/view.h"
 
+namespace aerie_sidebar {
+class WorkspaceSwitcherModel;
+}  // namespace aerie_sidebar
+
+namespace ui {
+class Accelerator;
+}  // namespace ui
+
 namespace views {
+class BoxLayout;
 class Button;
 class ImageButton;
 }  // namespace views
+
+// The Workspace shortcuts (docs/sidebar-design.md, "Shortcuts"; the Linux and
+// Windows map, macOS waits for #132): Ctrl+Shift+1 to 9 go to the Workspace at
+// that number, Ctrl+Shift+[ and ] to the one before and after. The one map
+// that the window registers, the sidebar answers and the icon tooltips name.
+namespace aerie_workspace_keys {
+
+// Ctrl+Shift+`number`, for the Workspace at `number` (1 is the first, up to
+// aerie_tab_model::kMaxWorkspaces).
+ui::Accelerator ForNumber(int number);
+// Every Workspace shortcut: the numbers in order, then [ and ].
+std::vector<ui::Accelerator> All();
+// The Workspace `accelerator` goes to from the active one of `switcher`, or
+// nullopt when it goes nowhere (no such Workspace, the end of the list, the
+// active one, or not a Workspace shortcut).
+std::optional<std::string> Target(
+    const ui::Accelerator& accelerator,
+    const aerie_sidebar::WorkspaceSwitcherModel& switcher);
+
+}  // namespace aerie_workspace_keys
 
 // The Workspace switcher at the bottom of the sidebar (issue #349,
 // docs/sidebar-design.md, "Switcher"): a radio group with one icon per
@@ -53,6 +83,11 @@ class AerieWorkspaceSwitcher : public views::View {
               bool can_create,
               const aerie_sidebar::SidebarPalette& palette);
 
+  // In the collapsed rail the switcher is a column: one icon per row, then
+  // "New workspace" (docs/sidebar-design.md, "Densities"). Otherwise a row.
+  void SetVertical(bool vertical);
+  bool vertical() const { return vertical_; }
+
   // For tests and the screenshot driver.
   std::vector<views::Button*> icon_buttons() const;
   views::ImageButton* new_button() const { return new_button_; }
@@ -66,7 +101,10 @@ class AerieWorkspaceSwitcher : public views::View {
   class IconButton;
 
   base::RepeatingCallback<void(const std::string&)> switch_to_;
+  raw_ptr<views::BoxLayout> layout_ = nullptr;
   raw_ptr<views::View> icons_ = nullptr;
+  raw_ptr<views::BoxLayout> icons_layout_ = nullptr;
+  bool vertical_ = false;
   raw_ptr<views::ImageButton> new_button_ = nullptr;
   std::string active_id_;
 };

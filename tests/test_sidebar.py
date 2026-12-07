@@ -306,6 +306,9 @@ class NoColourLiteralTest(unittest.TestCase):
         "a Chromium system colour role": r"\bkColorSys\w*|\bui::kColor\w+|\bkColor(?:Icon|Label|Button|Alert|Focus)\w*",
         "a gfx colour constant": r"\bgfx::kGoogle\w*|\bgfx::kChromeIcon\w*",
         "a colour id lookup": r"GetColorProvider\(\)\s*->\s*GetColor\(",
+        # An opacity is a token too (motion-opacity-*): no alpha typed as a number. Only 0, fully transparent,
+        # is not a value of the design.
+        "an alpha literal": r"SkColorSetA\([^;]*?,\s*(?:0x0*[1-9a-fA-F][0-9a-fA-F]*|0*[1-9]\d*)\s*\)",
     }
 
     def test_there_are_files_to_scan(self):

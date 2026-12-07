@@ -7,12 +7,15 @@
 #include <utility>
 
 #include "base/i18n/case_conversion.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "cc/paint/paint_flags.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_focus_ring.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/aerie_design_tokens/aerie_tokens.h"
+#include "components/aerie_sidebar/aerie_workspace_switcher_model.h"
+#include "components/aerie_tab_model/tab_model_types.h"
 #include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -30,9 +33,11 @@
 
 namespace {
 
-// The icon is one rail tile, the size the collapsed rail uses for its icons.
-constexpr int kIconSize = aerie::tokens::kSizeRailTile - 10;
-constexpr int kRingWidth = 2;
+constexpr int kIconSize = aerie::tokens::kSizeWorkspaceIcon;
+constexpr int kRingWidth = aerie::tokens::kSizeWorkspaceIconRingWidth;
+constexpr int kRingGap = aerie::tokens::kSizeWorkspaceIconRingGap;
+// The button holds the disc and, around it, the gap and the ring.
+constexpr int kIconButtonSize = kIconSize + 2 * (kRingGap + kRingWidth);
 
 std::u16string Initial(const std::u16string& name) {
   if (name.empty()) {
@@ -41,7 +46,50 @@ std::u16string Initial(const std::u16string& name) {
   return base::i18n::ToUpper(name.substr(0, 1));
 }
 
+constexpr int kShortcutModifiers = ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN;
+
 }  // namespace
+
+namespace aerie_workspace_keys {
+
+ui::Accelerator ForNumber(int number) {
+  return ui::Accelerator(static_cast<ui::KeyboardCode>(ui::VKEY_1 + number - 1),
+                         kShortcutModifiers);
+}
+
+std::vector<ui::Accelerator> All() {
+  std::vector<ui::Accelerator> keys;
+  for (size_t number = 1; number <= aerie_tab_model::kMaxWorkspaces;
+       ++number) {
+    keys.push_back(ForNumber(static_cast<int>(number)));
+  }
+  keys.emplace_back(ui::VKEY_OEM_4, kShortcutModifiers);  // [
+  keys.emplace_back(ui::VKEY_OEM_6, kShortcutModifiers);  // ]
+  return keys;
+}
+
+std::optional<std::string> Target(
+    const ui::Accelerator& accelerator,
+    const aerie_sidebar::WorkspaceSwitcherModel& switcher) {
+  if (accelerator.modifiers() != kShortcutModifiers) {
+    return std::nullopt;
+  }
+  const ui::KeyboardCode key = accelerator.key_code();
+  if (key == ui::VKEY_OEM_4) {
+    return switcher.Previous();
+  }
+  if (key == ui::VKEY_OEM_6) {
+    return switcher.Next();
+  }
+  const int number = key - ui::VKEY_1 + 1;
+  if (number >= 1 &&
+      number <= static_cast<int>(aerie_tab_model::kMaxWorkspaces)) {
+    return switcher.AtNumber(number);
+  }
+  return std::nullopt;
+}
+
+}  // namespace aerie_workspace_keys
 
 // One Workspace: a disc in its accent with the first letter of its name, and a
 // ring around it when it is the selected one. A radio of the group.
@@ -58,8 +106,7 @@ class AerieWorkspaceSwitcher::IconButton : public views::Button {
         initial_(Initial(entry.name)),
         accent_(entry.accent),
         selected_(selected) {
-    SetPreferredSize(gfx::Size(kIconSize + 2 * (kRingWidth + 2),
-                               kIconSize + 2 * (kRingWidth + 2)));
+    SetPreferredSize(gfx::Size(kIconButtonSize, kIconButtonSize));
     SetTooltipText(entry.name);
     GetViewAccessibility().SetRole(ax::mojom::Role::kRadioButton);
     GetViewAccessibility().SetName(entry.name);
@@ -86,7 +133,7 @@ class AerieWorkspaceSwitcher::IconButton : public views::Button {
       ring.setStyle(cc::PaintFlags::kStroke_Style);
       ring.setStrokeWidth(kRingWidth);
       ring.setColor(accent_);
-      canvas->DrawCircle(center, kIconSize / 2.0f + 1.5f + kRingWidth / 2.0f,
+      canvas->DrawCircle(center, kIconSize / 2.0f + kRingGap + kRingWidth / 2.0f,
                          ring);
     }
     // The letter in the colour that reads best on the accent.
@@ -110,17 +157,20 @@ AerieWorkspaceSwitcher::AerieWorkspaceSwitcher(
     base::RepeatingCallback<void(const std::string&)> switch_to,
     base::RepeatingClosure create)
     : switch_to_(std::move(switch_to)) {
-  auto* layout = SetLayoutManager(std::make_unique<views::BoxLayout>(
+  layout_ = SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kHorizontal, gfx::Insets(),
       aerie::tokens::kSpace4));
-  layout->set_main_axis_alignment(views::BoxLayout::MainAxisAlignment::kCenter);
-  layout->set_cross_axis_alignment(
+  layout_->set_main_axis_alignment(
+      views::BoxLayout::MainAxisAlignment::kCenter);
+  layout_->set_cross_axis_alignment(
       views::BoxLayout::CrossAxisAlignment::kCenter);
 
   icons_ = AddChildView(std::make_unique<views::View>());
-  icons_->SetLayoutManager(std::make_unique<views::BoxLayout>(
+  icons_layout_ = icons_->SetLayoutManager(std::make_unique<views::BoxLayout>(
       views::BoxLayout::Orientation::kHorizontal, gfx::Insets(),
       aerie::tokens::kSpace2));
+  icons_layout_->set_cross_axis_alignment(
+      views::BoxLayout::CrossAxisAlignment::kCenter);
   icons_->GetViewAccessibility().SetRole(ax::mojom::Role::kRadioGroup);
   icons_->GetViewAccessibility().SetName(
       l10n_util::GetStringUTF16(IDS_AERIE_WORKSPACE_SWITCHER_NAME));
@@ -130,8 +180,8 @@ AerieWorkspaceSwitcher::AerieWorkspaceSwitcher(
           [](base::RepeatingClosure create) { create.Run(); },
           std::move(create))));
   new_button_->SetPreferredSize(
-      gfx::Size(aerie::tokens::kSizeRailTile - 6,
-                aerie::tokens::kSizeRailTile - 6));
+      gfx::Size(aerie::tokens::kSizeWorkspaceNewButton,
+                aerie::tokens::kSizeWorkspaceNewButton));
   new_button_->SetImageHorizontalAlignment(views::ImageButton::ALIGN_CENTER);
   new_button_->SetImageVerticalAlignment(views::ImageButton::ALIGN_MIDDLE);
   new_button_->SetTooltipText(
@@ -142,6 +192,20 @@ AerieWorkspaceSwitcher::AerieWorkspaceSwitcher(
 }
 
 AerieWorkspaceSwitcher::~AerieWorkspaceSwitcher() = default;
+
+void AerieWorkspaceSwitcher::SetVertical(bool vertical) {
+  if (vertical_ == vertical) {
+    return;
+  }
+  vertical_ = vertical;
+  const views::BoxLayout::Orientation orientation =
+      vertical ? views::BoxLayout::Orientation::kVertical
+               : views::BoxLayout::Orientation::kHorizontal;
+  layout_->SetOrientation(orientation);
+  icons_layout_->SetOrientation(orientation);
+  InvalidateLayout();
+  PreferredSizeChanged();
+}
 
 void AerieWorkspaceSwitcher::Update(
     const std::vector<Entry>& entries,
@@ -162,15 +226,12 @@ void AerieWorkspaceSwitcher::Update(
   }
   // Each icon names its shortcut in its tooltip: Ctrl+Shift+1 to 9 by order,
   // in the accelerator's own text, so the key names come from a grd.
-  int index = 0;
+  int number = 1;
   for (views::View* child : icons_->children()) {
     auto* button = static_cast<IconButton*>(child);
-    const ui::Accelerator shortcut(
-        static_cast<ui::KeyboardCode>(ui::VKEY_1 + index++),
-        ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN);
     button->SetTooltipText(l10n_util::GetStringFUTF16(
         IDS_AERIE_WORKSPACE_BUTTON_TOOLTIP, button->GetTooltipText(),
-        shortcut.GetShortcutText()));
+        aerie_workspace_keys::ForNumber(number++).GetShortcutText()));
   }
   // The single-Workspace rule (docs/sidebar-design.md, "Switcher").
   icons_->SetVisible(show_icons);
@@ -184,7 +245,10 @@ void AerieWorkspaceSwitcher::Update(
   new_button_->SetImageModel(
       views::Button::STATE_DISABLED,
       ui::ImageModel::FromVectorIcon(
-          kAddIcon, SkColorSetA(palette.text_muted, 0x60),
+          kAddIcon,
+          SkColorSetA(palette.text_muted,
+                      base::ClampRound<SkAlpha>(
+                          aerie::tokens::kMotionOpacityDisabled * 255)),
           aerie::tokens::kSizeIcon));
   AerieSidebarFocusRing::Get(new_button_)->SetColor(palette.accent);
   InvalidateLayout();
@@ -200,17 +264,20 @@ std::vector<views::Button*> AerieWorkspaceSwitcher::icon_buttons() const {
 }
 
 bool AerieWorkspaceSwitcher::OnKeyPressed(const ui::KeyEvent& event) {
-  // Left and Right move the focus between the icons; they do not wrap.
+  // Left and Right move the focus between the icons of the row, Up and Down
+  // between those of the rail's column; they do not wrap.
+  const ui::KeyboardCode next = vertical_ ? ui::VKEY_DOWN : ui::VKEY_RIGHT;
+  const ui::KeyboardCode previous = vertical_ ? ui::VKEY_UP : ui::VKEY_LEFT;
   const std::vector<views::Button*> buttons = icon_buttons();
   for (size_t i = 0; i < buttons.size(); ++i) {
     if (!buttons[i]->HasFocus()) {
       continue;
     }
-    if (event.key_code() == ui::VKEY_RIGHT && i + 1 < buttons.size()) {
+    if (event.key_code() == next && i + 1 < buttons.size()) {
       buttons[i + 1]->RequestFocus();
       return true;
     }
-    if (event.key_code() == ui::VKEY_LEFT && i > 0) {
+    if (event.key_code() == previous && i > 0) {
       buttons[i - 1]->RequestFocus();
       return true;
     }

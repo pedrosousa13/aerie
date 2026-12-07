@@ -418,24 +418,13 @@ class AerieSidebarView::WorkspaceKeys : public ui::AcceleratorTarget {
   WorkspaceKeys& operator=(const WorkspaceKeys&) = delete;
   ~WorkspaceKeys() override { Detach(); }
 
-  static std::vector<ui::Accelerator> Accelerators() {
-    constexpr int kFlags = ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN;
-    std::vector<ui::Accelerator> keys;
-    for (int i = 0; i < 9; ++i) {
-      keys.emplace_back(static_cast<ui::KeyboardCode>(ui::VKEY_1 + i), kFlags);
-    }
-    keys.emplace_back(ui::VKEY_OEM_4, kFlags);  // [
-    keys.emplace_back(ui::VKEY_OEM_6, kFlags);  // ]
-    return keys;
-  }
-
   void Attach(views::FocusManager* focus_manager) {
     if (!focus_manager || focus_manager_ == focus_manager) {
       return;
     }
     Detach();
     focus_manager_ = focus_manager;
-    for (const ui::Accelerator& key : Accelerators()) {
+    for (const ui::Accelerator& key : aerie_workspace_keys::All()) {
       focus_manager_->RegisterAccelerator(
           key, ui::AcceleratorManager::kNormalPriority, this);
     }
@@ -773,11 +762,7 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
     pinned_list_model_ = std::make_unique<aerie_sidebar::TodayList>(
         model_, pinned_notifier_.get(), aerie_tab_model::Section::kPinned);
     // The lists show the window's active Workspace (issue #349).
-    shown_workspace_id_ = ActiveWorkspaceId();
-    for (aerie_sidebar::TodayList* list :
-         {today_list_.get(), favorites_list_.get(), pinned_list_model_.get()}) {
-      list->SetWorkspace(shown_workspace_id_);
-    }
+    ShowWorkspaceInLists(ActiveWorkspaceId());
   }
   // The close tooltip of a pinned row names what the setting does now.
   pref_registrar_.Init(browser_->GetProfile()->GetPrefs());
@@ -1129,6 +1114,7 @@ void AerieSidebarView::SetRailMargins(bool rail) {
         static_cast<views::View*>(favorites_grid_.get()),
         static_cast<views::View*>(favorites_divider_.get()),
         static_cast<views::View*>(new_tab_row_.get()),
+        static_cast<views::View*>(workspace_switcher_.get()),
         static_cast<views::View*>(bottom_bar_.get())}) {
     if (!child) {
       continue;
@@ -1193,6 +1179,11 @@ void AerieSidebarView::UpdateRail(bool rail) {
     media_card_->SetRail(rail);
   }
   today_header_->SetVisible(!rail);
+  // The Workspace switcher is a column in the rail: nine icons do not fit
+  // across 56 px (issue #349).
+  if (workspace_switcher_) {
+    workspace_switcher_->SetVertical(rail);
+  }
   // The New Tab row keeps its name for a screen reader and its tooltip.
   new_tab_row_->SetText(rail ? std::u16string() : new_tab_label_);
   new_tab_row_->GetViewAccessibility().SetName(new_tab_label_);
@@ -1362,11 +1353,7 @@ void AerieSidebarView::OnModelLoaded() {
   // The stored Workspaces replaced the fresh one: the lists follow the
   // window's active Workspace as read.
   if (model_ && today_list_) {
-    shown_workspace_id_ = ActiveWorkspaceId();
-    for (aerie_sidebar::TodayList* list :
-         {today_list_.get(), favorites_list_.get(), pinned_list_model_.get()}) {
-      list->SetWorkspace(shown_workspace_id_);
-    }
+    ShowWorkspaceInLists(ActiveWorkspaceId());
   }
   smart_all_dirty_ = true;
   ScheduleSync();
@@ -4638,6 +4625,25 @@ void AerieSidebarView::OnTabChangedAt(tabs::TabInterface* tab,
 
 // Workspaces (issue #349) -----------------------------------------------------
 
+aerie_sidebar::WorkspaceSwitcherModel AerieSidebarView::SwitcherModel(
+    const std::string& active_id) const {
+  std::vector<std::string> ids;
+  if (model_) {
+    for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
+      ids.push_back(workspace.id);
+    }
+  }
+  return aerie_sidebar::WorkspaceSwitcherModel(std::move(ids), active_id);
+}
+
+void AerieSidebarView::ShowWorkspaceInLists(const std::string& workspace_id) {
+  shown_workspace_id_ = workspace_id;
+  for (aerie_sidebar::TodayList* list :
+       {today_list_.get(), favorites_list_.get(), pinned_list_model_.get()}) {
+    list->SetWorkspace(workspace_id);
+  }
+}
+
 std::string AerieSidebarView::ActiveWorkspaceId() const {
   if (!model_) {
     return std::string();
@@ -4659,12 +4665,8 @@ void AerieSidebarView::CreateWorkspace() {
   if (!service || !model_) {
     return;
   }
-  std::vector<std::string> ids;
-  for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
-    ids.push_back(workspace.id);
-  }
-  const aerie_sidebar::WorkspaceSwitcherModel switcher(std::move(ids),
-                                                       ActiveWorkspaceId());
+  const aerie_sidebar::WorkspaceSwitcherModel switcher =
+      SwitcherModel(ActiveWorkspaceId());
   if (!switcher.CanCreate()) {
     return;
   }
@@ -4684,21 +4686,8 @@ bool AerieSidebarView::OnWorkspaceKey(const ui::Accelerator& accelerator) {
   if (!model_) {
     return false;
   }
-  std::vector<std::string> ids;
-  for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
-    ids.push_back(workspace.id);
-  }
-  const aerie_sidebar::WorkspaceSwitcherModel switcher(std::move(ids),
-                                                       ActiveWorkspaceId());
-  std::optional<std::string> target;
-  const ui::KeyboardCode key = accelerator.key_code();
-  if (key == ui::VKEY_OEM_4) {
-    target = switcher.Previous();
-  } else if (key == ui::VKEY_OEM_6) {
-    target = switcher.Next();
-  } else if (key >= ui::VKEY_1 && key <= ui::VKEY_9) {
-    target = switcher.AtNumber(key - ui::VKEY_1 + 1);
-  }
+  const std::optional<std::string> target = aerie_workspace_keys::Target(
+      accelerator, SwitcherModel(ActiveWorkspaceId()));
   if (target) {
     SwitchToWorkspace(*target);
   }
@@ -4711,12 +4700,8 @@ void AerieSidebarView::UpdateWorkspaceSwitcher() {
   if (!workspace_switcher_ || !model_) {
     return;
   }
-  std::vector<std::string> ids;
-  for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
-    ids.push_back(workspace.id);
-  }
-  const aerie_sidebar::WorkspaceSwitcherModel switcher(ids,
-                                                       ActiveWorkspaceId());
+  const aerie_sidebar::WorkspaceSwitcherModel switcher =
+      SwitcherModel(ActiveWorkspaceId());
   // Each icon in its own Workspace accent: the colour of the Workspace drawn in
   // the theme and mode the window has now.
   const ui::NativeTheme& native_theme =
@@ -4762,23 +4747,16 @@ void AerieSidebarView::OnActiveWorkspaceChanged(
   }
   // The direction follows the Workspace order, as the strip is drawn: mirrored
   // in a right-to-left window.
-  std::vector<std::string> ids;
-  for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
-    ids.push_back(workspace.id);
-  }
-  const aerie_sidebar::WorkspaceSwitcherModel order(ids, workspace_id);
+  const aerie_sidebar::WorkspaceSwitcherModel order =
+      SwitcherModel(workspace_id);
   const int direction = aerie_sidebar::StripDirection(
       order.IndexOf(shown_workspace_id_), order.IndexOf(workspace_id),
       base::i18n::IsRTL());
   // The outgoing pane's pixels are kept before the lists change.
   const bool slide = BeginPaneSlide();
-  shown_workspace_id_ = workspace_id;
   {
     base::AutoReset<bool> switching(&switching_workspace_, true);
-    for (aerie_sidebar::TodayList* list :
-         {today_list_.get(), favorites_list_.get(), pinned_list_model_.get()}) {
-      list->SetWorkspace(workspace_id);
-    }
+    ShowWorkspaceInLists(workspace_id);
     // At once, not on the next task: the incoming pane is whole when it
     // starts to move.
     sync_pending_ = false;
