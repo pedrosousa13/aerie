@@ -892,6 +892,25 @@ TEST_F(TabModelWorkspacesTest, MoveWorkspacePutsItAtTheIndex) {
   EXPECT_EQ(model_->home_workspace_id(), kDefaultWorkspaceId);
 }
 
+// A reorder is a write like any other: it is logged, it tells the observers
+// that the model changed (what schedules the save of state.json), and the new
+// order is what the saved file holds.
+TEST_F(TabModelWorkspacesTest, AReorderIsSaved) {
+  const std::string a = AddWorkspace("A");
+  const size_t log = model_->change_log().size();
+  const int changes = observer_.changes;
+  ASSERT_TRUE(model_->MoveWorkspace(a, 0));
+  EXPECT_EQ(observer_.changes, changes + 1);
+  ASSERT_EQ(model_->change_log().size(), log + 1);
+  EXPECT_EQ(model_->change_log().back().type, ChangeType::kMoved);
+  EXPECT_EQ(model_->change_log().back().record_id, a);
+  ParseResult saved = ParseState(model_->ToValue());
+  ASSERT_EQ(saved.status, LoadStatus::kOk);
+  ASSERT_EQ(saved.state->workspaces.size(), 2u);
+  EXPECT_EQ(saved.state->workspaces[0].id, a);
+  EXPECT_EQ(saved.state->workspaces[1].id, kDefaultWorkspaceId);
+}
+
 TEST_F(TabModelWorkspacesTest, EachWindowHasItsOwnActiveWorkspace) {
   const std::string work = AddWorkspace("Work");
   EXPECT_EQ(model_->active_workspace_id(1), kDefaultWorkspaceId);

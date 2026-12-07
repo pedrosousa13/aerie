@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "base/functional/function_ref.h"
+
 // What the Workspace switcher decides without a view (issue #349,
 // docs/sidebar-design.md, "Switcher" and "Switching"): which Workspace the
 // next, previous and numbered shortcuts go to, with no wrap-around, the
@@ -17,12 +19,21 @@
 namespace aerie_sidebar {
 
 // What "New workspace" makes until the editor lands: "Workspace N" (the string
-// is IDS_AERIE_WORKSPACE_DEFAULT_NAME, `number` fills it) in the preset that
-// follows the ones in use.
+// is IDS_AERIE_WORKSPACE_DEFAULT_NAME, `number` fills it) in a preset.
 struct NewWorkspaceDefaults {
   int number = 0;
   std::string colour;
 };
+
+// The defaults of the next "New workspace", from the names and colours of the
+// Workspaces that exist (in any order). `number` is the lowest N from 1 that no
+// Workspace is named `default_name(N)`, so the number of a removed Workspace is
+// free again. `colour` is the first preset, in the design's order, that no
+// Workspace has; with every preset in use, the presets cycle by the count.
+NewWorkspaceDefaults PickNewWorkspaceDefaults(
+    const std::vector<std::string>& names,
+    const std::vector<std::string>& colours,
+    base::FunctionRef<std::string(int)> default_name);
 
 class WorkspaceSwitcherModel {
  public:
@@ -53,7 +64,6 @@ class WorkspaceSwitcherModel {
   // False at kMaxWorkspaces (9): "New workspace" refuses. The Tab Model
   // enforces the same cap.
   bool CanCreate() const;
-  NewWorkspaceDefaults NewDefaults() const;
 
  private:
   std::vector<std::string> ids_;

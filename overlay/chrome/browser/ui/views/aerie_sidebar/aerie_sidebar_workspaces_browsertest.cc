@@ -330,6 +330,38 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   EXPECT_EQ(sidebar()->ActiveWorkspaceId(), home_);
 }
 
+// Workspaces are off in an Incognito window (ADR 0006, constraint 9): the
+// sidebar does not take Ctrl+Shift+[ and ], and the window does not switch,
+// even though the off-the-record profile has a Tab Model of its own.
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       IncognitoWindowGetsNoWorkspaceKeys) {
+  Browser* incognito = CreateIncognitoBrowser();
+  TabModelService* incognito_service =
+      aerie_tab_model::TabModelServiceFactory::GetForProfile(
+          incognito->GetProfile());
+  ASSERT_TRUE(incognito_service);
+  TabModel* incognito_model = incognito_service->model();
+  ASSERT_TRUE(base::test::RunUntil([&] { return incognito_service->loaded(); }));
+  // A second Workspace in that model, so that ] would have somewhere to go.
+  ASSERT_FALSE(incognito_service->AddWorkspace("Other", "tide").empty());
+  const std::string before =
+      incognito_model->active_workspace_id(incognito->GetSessionID().id());
+
+  views::FocusManager* focus =
+      BrowserView::GetBrowserViewForBrowser(incognito)->GetFocusManager();
+  const int ctrl_shift = ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN;
+  EXPECT_FALSE(focus->ProcessAccelerator(
+      ui::Accelerator(ui::VKEY_OEM_6, ctrl_shift)));
+  EXPECT_FALSE(focus->ProcessAccelerator(
+      ui::Accelerator(ui::VKEY_OEM_4, ctrl_shift)));
+  EXPECT_EQ(
+      incognito_model->active_workspace_id(incognito->GetSessionID().id()),
+      before);
+  // The regular window still has the keys.
+  AddWorkspace("Work");
+  EXPECT_TRUE(CtrlShift(ui::VKEY_OEM_6));
+}
+
 // The frame tint and the focus ring of the address field (the mixer's accent)
 // follow the window's active Workspace at once (docs/sidebar-design.md
 // "Switching"): a switch by shortcut to a Workspace of another colour paints

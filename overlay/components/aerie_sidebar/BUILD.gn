@@ -158,6 +158,7 @@ source_set("workspace_switcher") {
     "aerie_workspace_switcher_model.cc",
     "aerie_workspace_switcher_model.h",
   ]
+  public_deps = [ "//base" ]
   deps = [
     "//components/aerie_design_tokens:tokens",
     "//components/aerie_tab_model",

@@ -64,11 +64,25 @@ bool WorkspaceSwitcherModel::CanCreate() const {
   return ids_.size() < aerie_tab_model::kMaxWorkspaces;
 }
 
-NewWorkspaceDefaults WorkspaceSwitcherModel::NewDefaults() const {
+NewWorkspaceDefaults PickNewWorkspaceDefaults(
+    const std::vector<std::string>& names,
+    const std::vector<std::string>& colours,
+    base::FunctionRef<std::string(int)> default_name) {
   NewWorkspaceDefaults defaults;
-  defaults.number = static_cast<int>(ids_.size()) + 1;
+  // At most names.size() numbers are taken, so the search ends by then.
+  defaults.number = 1;
+  while (std::ranges::find(names, default_name(defaults.number)) !=
+         names.end()) {
+    ++defaults.number;
+  }
+  for (const char* preset : aerie::tokens::kWorkspacePresetIds) {
+    if (std::ranges::find(colours, preset) == colours.end()) {
+      defaults.colour = preset;
+      return defaults;
+    }
+  }
   defaults.colour =
-      aerie::tokens::kWorkspacePresetIds[ids_.size() %
+      aerie::tokens::kWorkspacePresetIds[colours.size() %
                                          aerie::tokens::kWorkspacePresetCount];
   return defaults;
 }

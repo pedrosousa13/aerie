@@ -8,6 +8,7 @@
 
 #include "base/i18n/case_conversion.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "cc/paint/paint_flags.h"
 #include "chrome/app/vector_icons/vector_icons.h"
@@ -24,7 +25,6 @@
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/canvas.h"
-#include "ui/gfx/color_utils.h"
 #include "ui/gfx/font_list.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/button.h"
@@ -97,17 +97,24 @@ class AerieWorkspaceSwitcher::IconButton : public views::Button {
   METADATA_HEADER(IconButton, views::Button)
 
  public:
+  // `number` is the icon's place in the row, 1 first: its shortcut.
   IconButton(PressedCallback callback,
              const AerieWorkspaceSwitcher::Entry& entry,
+             int number,
              bool selected,
              const aerie_sidebar::SidebarPalette& palette)
       : views::Button(std::move(callback)),
         id_(entry.id),
         initial_(Initial(entry.name)),
         accent_(entry.accent),
+        on_accent_(entry.on_accent),
         selected_(selected) {
     SetPreferredSize(gfx::Size(kIconButtonSize, kIconButtonSize));
-    SetTooltipText(entry.name);
+    // The tooltip names the shortcut, in the accelerator's own text, so the
+    // key names come from a grd.
+    SetTooltipText(l10n_util::GetStringFUTF16(
+        IDS_AERIE_WORKSPACE_BUTTON_TOOLTIP, entry.name,
+        aerie_workspace_keys::ForNumber(number).GetShortcutText()));
     GetViewAccessibility().SetRole(ax::mojom::Role::kRadioButton);
     GetViewAccessibility().SetName(entry.name);
     GetViewAccessibility().SetCheckedState(
@@ -136,9 +143,10 @@ class AerieWorkspaceSwitcher::IconButton : public views::Button {
       canvas->DrawCircle(center, kIconSize / 2.0f + kRingGap + kRingWidth / 2.0f,
                          ring);
     }
-    // The letter in the colour that reads best on the accent.
-    const SkColor letter = color_utils::GetColorWithMaxContrast(accent_);
-    canvas->DrawStringRectWithFlags(initial_, gfx::FontList(), letter,
+    // The letter at the label size, in the on-accent text colour.
+    const gfx::FontList font = gfx::FontList().DeriveWithSizeDelta(
+        aerie::tokens::kTypeSizeLabel - gfx::FontList().GetFontSize());
+    canvas->DrawStringRectWithFlags(initial_, font, on_accent_,
                                     GetLocalBounds(),
                                     gfx::Canvas::TEXT_ALIGN_CENTER);
   }
@@ -147,6 +155,7 @@ class AerieWorkspaceSwitcher::IconButton : public views::Button {
   const std::string id_;
   const std::u16string initial_;
   const SkColor accent_;
+  const SkColor on_accent_;
   const bool selected_;
 };
 
@@ -215,6 +224,7 @@ void AerieWorkspaceSwitcher::Update(
     const aerie_sidebar::SidebarPalette& palette) {
   active_id_ = active_id;
   icons_->RemoveAllChildViews();
+  int number = 1;
   for (const Entry& entry : entries) {
     icons_->AddChildView(std::make_unique<IconButton>(
         base::BindRepeating(
@@ -222,22 +232,16 @@ void AerieWorkspaceSwitcher::Update(
               self->switch_to_.Run(id);
             },
             base::Unretained(this), entry.id),
-        entry, entry.id == active_id, palette));
-  }
-  // Each icon names its shortcut in its tooltip: Ctrl+Shift+1 to 9 by order,
-  // in the accelerator's own text, so the key names come from a grd.
-  int number = 1;
-  for (views::View* child : icons_->children()) {
-    auto* button = static_cast<IconButton*>(child);
-    button->SetTooltipText(l10n_util::GetStringFUTF16(
-        IDS_AERIE_WORKSPACE_BUTTON_TOOLTIP, button->GetTooltipText(),
-        aerie_workspace_keys::ForNumber(number++).GetShortcutText()));
+        entry, number++, entry.id == active_id, palette));
   }
   // The single-Workspace rule (docs/sidebar-design.md, "Switcher").
   icons_->SetVisible(show_icons);
   new_button_->SetEnabled(can_create);
-  new_button_->SetTooltipText(l10n_util::GetStringUTF16(
-      can_create ? IDS_AERIE_WORKSPACE_NEW : IDS_AERIE_WORKSPACE_NEW_FULL));
+  new_button_->SetTooltipText(
+      can_create ? l10n_util::GetStringUTF16(IDS_AERIE_WORKSPACE_NEW)
+                 : l10n_util::GetStringFUTF16(
+                       IDS_AERIE_WORKSPACE_NEW_FULL,
+                       base::NumberToString16(aerie_tab_model::kMaxWorkspaces)));
   new_button_->SetImageModel(
       views::Button::STATE_NORMAL,
       ui::ImageModel::FromVectorIcon(kAddIcon, palette.text_muted,

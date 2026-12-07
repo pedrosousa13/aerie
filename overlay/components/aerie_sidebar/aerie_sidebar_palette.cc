@@ -6,6 +6,7 @@
 
 #include <cmath>
 
+#include "components/aerie_frame/aerie_frame_look.h"
 #include "components/aerie_frame/aerie_frame_palette.h"
 
 namespace aerie_sidebar {
@@ -32,6 +33,8 @@ SidebarPalette ResolveSidebarPalette(aerie::tokens::ThemeId theme,
   palette.text = frame.text;
   palette.text_muted = frame.text_muted;
   palette.accent = frame.accent;
+  palette.on_accent =
+      aerie_frame::ResolveChromeColors(theme, mode, colour).on_accent;
   palette.row_hover = tokens.color_row_hover;
   palette.row_selected = tokens.color_row_selected;
   palette.divider = tokens.color_divider;
@@ -64,6 +67,7 @@ SidebarPalette ResolveSystemSidebarPalette(
   palette.text = system.text;
   palette.text_muted = system.text;
   palette.accent = system.accent;
+  palette.on_accent = system.background;
   palette.row_hover = mix(0.15f);
   palette.row_selected = mix(0.30f);
   palette.divider = system.text;

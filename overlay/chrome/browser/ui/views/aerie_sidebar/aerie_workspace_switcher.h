@@ -66,6 +66,8 @@ class AerieWorkspaceSwitcher : public views::View {
     std::u16string name;
     // The Workspace accent: the fill of the icon and its ring.
     SkColor accent = 0;
+    // The letter on that fill (SidebarPalette::on_accent).
+    SkColor on_accent = 0;
   };
 
   AerieWorkspaceSwitcher(

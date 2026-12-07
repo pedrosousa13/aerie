@@ -900,11 +900,11 @@
   <message name="IDS_AERIE_WORKSPACE_NEW" desc="Label, tooltip and accessible name of the button after the Workspace buttons at the bottom of the sidebar that makes a new Workspace (issue #349). A Workspace is a named group of tabs with its own logins and site data.">
     New workspace
   </message>
-  <message name="IDS_AERIE_WORKSPACE_NEW_FULL" desc="Tooltip of the New workspace button at the bottom of the sidebar when it is turned off because the user has the most Workspaces there can be (issue #349).">
-    You have 9 workspaces, the most there can be
+  <message name="IDS_AERIE_WORKSPACE_NEW_FULL" desc="Tooltip of the New workspace button at the bottom of the sidebar when it is turned off because the user has the most Workspaces there can be (issue #349). The number is that most, always more than one.">
+    You have <ph name="COUNT">$1<ex>9</ex></ph> workspaces, the most there can be
   </message>
-  <message name="IDS_AERIE_WORKSPACE_DEFAULT_NAME" desc="Name given to a Workspace that the New workspace button makes, before the user renames it (issue #349). The number counts the Workspaces, so the second one is Workspace 2.">
-    Workspace <ph name="NUMBER">$1<ex>2</ex></ph>
+  <message name="IDS_AERIE_WORKSPACE_DEFAULT_NAME" desc="Name given to a Workspace that the New workspace button makes, before the user renames it (issue #349). The number is the lowest one that no Workspace named this way has, so the first one made is Workspace 1.">
+    Workspace <ph name="NUMBER">$1<ex>1</ex></ph>
   </message>
   <message name="IDS_AERIE_WORKSPACE_BUTTON_TOOLTIP" desc="Tooltip of a Workspace button at the bottom of the sidebar (issue #349): the name of the Workspace and the shortcut that switches to it.">
     <ph name="WORKSPACE">$1<ex>Work</ex></ph> (<ph name="SHORTCUT">$2<ex>Ctrl+Shift+2</ex></ph>)

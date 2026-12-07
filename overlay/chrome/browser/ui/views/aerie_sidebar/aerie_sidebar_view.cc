@@ -4671,12 +4671,22 @@ void AerieSidebarView::CreateWorkspace() {
     return;
   }
   // Until the editor lands (docs/sidebar-design.md, "Switcher"): "Workspace N"
-  // in the next preset, and the window goes there.
-  const aerie_sidebar::NewWorkspaceDefaults defaults = switcher.NewDefaults();
-  const std::string id = service->AddWorkspace(
-      l10n_util::GetStringFUTF8(IDS_AERIE_WORKSPACE_DEFAULT_NAME,
-                                base::NumberToString16(defaults.number)),
-      defaults.colour);
+  // with the first free number, in the first free preset, and the window goes
+  // there.
+  auto default_name = [](int number) {
+    return l10n_util::GetStringFUTF8(IDS_AERIE_WORKSPACE_DEFAULT_NAME,
+                                     base::NumberToString16(number));
+  };
+  std::vector<std::string> names;
+  std::vector<std::string> colours;
+  for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
+    names.push_back(workspace.name);
+    colours.push_back(workspace.colour);
+  }
+  const aerie_sidebar::NewWorkspaceDefaults defaults =
+      aerie_sidebar::PickNewWorkspaceDefaults(names, colours, default_name);
+  const std::string id =
+      service->AddWorkspace(default_name(defaults.number), defaults.colour);
   if (!id.empty()) {
     SwitchToWorkspace(id);
   }
@@ -4715,10 +4725,11 @@ void AerieSidebarView::UpdateWorkspaceSwitcher() {
     AerieWorkspaceSwitcher::Entry entry;
     entry.id = workspace.id;
     entry.name = base::UTF8ToUTF16(workspace.name);
-    entry.accent = aerie_sidebar::ResolveSidebarPalette(
-                       look.theme, look.mode,
-                       aerie_look::WorkspaceColour(&workspace))
-                       .accent;
+    const aerie_sidebar::SidebarPalette palette =
+        aerie_sidebar::ResolveSidebarPalette(
+            look.theme, look.mode, aerie_look::WorkspaceColour(&workspace));
+    entry.accent = palette.accent;
+    entry.on_accent = palette.on_accent;
     entries.push_back(std::move(entry));
   }
   workspace_switcher_->Update(entries, ActiveWorkspaceId(),
