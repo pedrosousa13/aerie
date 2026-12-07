@@ -30,6 +30,43 @@ class TestPageGateTest(unittest.TestCase):
         self.assertIn("#if BUILDFLAG(AERIE_TEST_WORKSPACES)", patch)
         self.assertIn("if (aerie_test_workspaces)", patch)
 
+    def test_the_network_test_calls_are_in_the_series_gated_and_used_by_the_page(self):
+        name = "workspaces/0036-add-test-hooks-for-the-host-cache-and-client-certificate-choice.patch"
+        self.assertIn(name, (ROOT / "patches/series").read_text().splitlines())
+        patch = (ROOT / "patches" / name).read_text()
+        page = (PAGE / "aerie_workspace_test_ui.cc").read_text()
+        for hook in ("GetHostCacheIdForTesting", "HasClientCertChoiceForTesting"):
+            self.assertIn(hook, patch)
+            self.assertIn(hook, page, hook)
+            # Chromium's own suffix, no Aerie prefix.
+            self.assertNotIn("Aerie" + hook, patch)
+            # Each method is in the mojom under the GN-driven feature.
+            self.assertRegex(patch, r"\+  \[EnableIf=aerie_test_workspaces\]\n\+  " + hook)
+        self.assertNotIn("SeedHostCache", patch + page)
+        self.assertNotIn("RememberClientCertChoice", patch + page)
+        self.assertNotIn("HandleNotYet", page)
+
+    def test_the_c_plus_plus_of_the_network_test_calls_is_under_the_buildflag_the_gn_arg_drives(self):
+        patch = (ROOT / "patches/workspaces/0036-add-test-hooks-for-the-host-cache-and-client-certificate-choice.patch").read_text()
+        self.assertIn('+import("//chrome/browser/aerie_tab_model/aerie_test_workspaces.gni")', patch)
+        self.assertIn('+    "AERIE_NETWORK_TEST_HOOKS=$aerie_test_workspaces",', patch)
+        self.assertIn('+    enabled_features += [ "aerie_test_workspaces" ]', patch)
+        # The declaration, the definition and the test double each sit under the flag.
+        self.assertEqual(patch.count("+#if BUILDFLAG(AERIE_NETWORK_TEST_HOOKS)"), 3)
+        self.assertEqual(patch.count("+#endif"), 3)
+        self.assertNotIn("Aerie" + "SeedHostCache", patch)
+
+    def test_the_docs_say_what_a_release_build_has(self):
+        text = (ROOT / "docs/bench.md").read_text()
+        self.assertIn("A release build (`./aerie build --release`, `aerie_test_workspaces = false`) has none of them", text)
+
+    def test_the_preload_state_asks_the_profile_not_a_constant(self):
+        text = (PAGE / "aerie_workspace_test_ui.cc").read_text()
+        self.assertIn("prefetch::IsSomePreloadingEnabled", text)
+        self.assertIn("predictors::IsPreconnectAllowed", text)
+        self.assertIn("preconnect_allowed", text)
+        self.assertNotIn('"loading_predictor"', text)
+
     def test_the_page_sources_are_built_only_in_test_builds(self):
         gn = (PAGE / "BUILD.gn").read_text()
         self.assertIn("aerie_test_workspaces", gn)

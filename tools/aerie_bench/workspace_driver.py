@@ -14,12 +14,17 @@ needs this contract:
     workspaceTest.history(workspaceId)                 [url, ...] from that Workspace's history
     workspaceTest.omnibox(workspaceId, text)           [url, ...] its omnibox suggests, with its newest tab visible
     workspaceTest.resolve(workspaceId, host)           resolve a name through that Workspace's resolver
-    workspaceTest.dnsCache(workspaceId)                [host, ...] in that Workspace's host cache
-    workspaceTest.setClientCertChoice(workspaceId, host, cert)
-    workspaceTest.clientCertChoice(workspaceId, host)  the remembered choice, or null
+    workspaceTest.hostCacheId(workspaceId)             text that names that Workspace's host cache
+    workspaceTest.clientCertChoice(workspaceId, host, port)  true when that Workspace's session remembers a choice
+    workspaceTest.preloadState()                       {preloading, preconnect_allowed} (issue #348)
 
-``dnsCache``, ``setClientCertChoice`` and ``clientCertChoice`` reject with "not available yet": the page has no way
-to read those from a partition (issue #345). ``omnibox`` runs a real autocomplete query (history, shortcuts and most
+``hostCacheId`` and ``clientCertChoice`` read the Workspace's own network context through test-only calls that exist
+in a build with the Workspace test page only (issue #348, patch workspaces/0036): which host cache it uses, and
+whether the session's client certificate cache has an entry. ``resolve`` is a real lookup through the Workspace's
+resolver; the Bench's resolver rules leave nothing in a host cache, which is why the cache is told apart by identity. The choice is made by a real
+TLS handshake that a page navigation starts (see the ``client_cert`` probe). ``preloadState`` says whether the
+profile's network prediction (preloading, DNS prefetch) is on and whether preconnect is allowed (the loading
+predictor, which uses the default partition, needs it). ``omnibox`` runs a real autocomplete query (history, shortcuts and most
 visited providers) as the omnibox of a window does while the Workspace's newest tab is visible (issue #346); a
 Workspace with no tab has none and answers with an empty list. While the page is absent, ``available()`` says so and
 every probe fails.
@@ -265,12 +270,12 @@ class ChromeDriver:
     def resolve(self, workspace: str, host: str) -> None:
         self._ws(f"workspaceTest.resolve({json.dumps(workspace)}, {json.dumps(host)})")
 
-    def dns_cache(self, workspace: str) -> list[str]:
-        return self._ws(f"workspaceTest.dnsCache({json.dumps(workspace)})") or []
+    def host_cache_id(self, workspace: str) -> str:
+        return str(self._ws(f"workspaceTest.hostCacheId({json.dumps(workspace)})") or "")
 
-    def set_client_cert_choice(self, workspace: str, host: str, cert: str) -> None:
-        self._ws(f"workspaceTest.setClientCertChoice({json.dumps(workspace)}, {json.dumps(host)}, "
-                 f"{json.dumps(cert)})")
+    def client_cert_choice(self, workspace: str, host: str, port: int) -> bool:
+        return bool(self._ws(f"workspaceTest.clientCertChoice({json.dumps(workspace)}, {json.dumps(host)}, "
+                             f"{int(port)})"))
 
-    def client_cert_choice(self, workspace: str, host: str) -> str | None:
-        return self._ws(f"workspaceTest.clientCertChoice({json.dumps(workspace)}, {json.dumps(host)})")
+    def preload_state(self) -> dict:
+        return self._ws("workspaceTest.preloadState()") or {}

@@ -156,6 +156,8 @@ class FixtureServer:
             return b"hsts", 200, text, {"Strict-Transport-Security": "max-age=3600"}
         if path == "/ws/ping":
             return b"pong", 200, text, {}
+        if path == "/ws/preload-target":
+            return b"target", 200, text, {}  # a browser that prefetches asks for this; the probe counts the asks
         return None  # a static file under fixtures/ws/
 
     def _redirects(self) -> dict:
@@ -190,17 +192,23 @@ class FixtureServer:
     def base_url(self) -> str:
         return f"http://{HOST}:{self.port}"
 
-    @property
-    def tls_port(self) -> int:
+    def _started_tls(self) -> "_Tls":
         if self._tls is None:
             raise RuntimeError("enable_tls() was not called")
-        return self._tls.httpd.server_address[1]
+        return self._tls
+
+    @property
+    def tls_port(self) -> int:
+        return self._started_tls().httpd.server_address[1]
+
+    @property
+    def client_cert_port(self) -> int:
+        """The https listener that requests a client certificate."""
+        return self._started_tls().asking_httpd.server_address[1]
 
     @property
     def tls_bind_host(self) -> str:
-        if self._tls is None:
-            raise RuntimeError("enable_tls() was not called")
-        return self._tls.httpd.server_address[0]
+        return self._started_tls().httpd.server_address[0]
 
     def enable_tls(self) -> str:
         """Start a second, TLS listener on loopback (a self-signed certificate made with the
@@ -270,10 +278,22 @@ class _Tls:
         self.httpd.context = context
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self._thread.start()
+        # A second listener, same certificate, that asks the browser for a client certificate (and goes on
+        # without one), so a real handshake makes the browser decide about it (issue #348, client_cert probe).
+        asking = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        asking.load_cert_chain(crt, key)
+        asking.load_verify_locations(crt)
+        asking.verify_mode = ssl.CERT_OPTIONAL
+        asking.set_alpn_protocols(["http/1.1"])
+        self.asking_httpd = _TlsHttpd((HOST, 0), handler)
+        self.asking_httpd.context = asking
+        self._asking_thread = threading.Thread(target=self.asking_httpd.serve_forever, daemon=True)
+        self._asking_thread.start()
 
     def stop(self) -> None:
-        self.httpd.shutdown()
-        self.httpd.server_close()
+        for httpd in (self.httpd, self.asking_httpd):
+            httpd.shutdown()
+            httpd.server_close()
         shutil.rmtree(self._dir, ignore_errors=True)
 
 

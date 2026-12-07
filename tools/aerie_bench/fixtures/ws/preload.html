@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Workspace preload page</title>
+<p>Hints that a browser which preloads would follow: a DNS prefetch and a preconnect to a name, and a prefetch of
+a resource. The query string says which: <code>id</code> (the resource), <code>hint</code> (the first label of the name) and
+<code>control</code> (the first label of a name the page really asks for, so the NetLog is seen to name it). The page adds
+<code>.workspace-probe.test</code>, so the page's own address, which the NetLog holds, never spells a name in full.</p>
+<script>
+  const q = new URLSearchParams(location.search);
+  const add = (rel, href) => {
+    const link = document.createElement('link');
+    link.rel = rel;
+    link.href = href;
+    document.head.appendChild(link);
+  };
+  const suffix = '.workspace-probe.test';
+  const hint = q.get('hint'), id = q.get('id'), control = q.get('control');
+  if (hint) {
+    add('dns-prefetch', '//' + hint + suffix);
+    add('preconnect', 'http://' + hint + suffix + '/');
+  }
+  if (id) {
+    add('prefetch', '/ws/preload-target?id=' + encodeURIComponent(id));
+    // The speculation-rules prefetch is the PrefetchManager path, not Blink's legacy link prefetch.
+    const rules = document.createElement('script');
+    rules.type = 'speculationrules';
+    rules.textContent = JSON.stringify(
+        {prefetch: [{source: 'list', urls: ['/ws/preload-target?id=' + encodeURIComponent(id) + '-sr']}]});
+    document.head.appendChild(rules);
+  }
+  if (control) fetch('http://' + control + suffix + '/', {mode: 'no-cors'}).catch(() => {});
+</script>

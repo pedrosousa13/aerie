@@ -12,12 +12,13 @@ from urllib.parse import parse_qs, urlsplit
 ALL_LEAKS = ("cookie", "localStorage", "sessionStorage", "indexedDB", "opfs", "cacheStorage", "broadcastChannel",
              "webLocks", "sharedWorker", "blobUrl", "serviceWorker", "httpCache", "httpAuth", "hsts",
              "permissions", "history", "omnibox", "visited", "process", "move", "external", "noopener", "dns", "clientCert",
-             "fingerprint")
+             "fingerprint", "preload")
 
 
 class FakeFixtures:
-    def __init__(self, browser, port=4000, tls_port=4001):
+    def __init__(self, browser, port=4000, tls_port=4001, client_cert_port=4002):
         self._browser, self.base_url, self.tls_port = browser, f"http://127.0.0.1:{port}", tls_port
+        self.client_cert_port = client_cert_port
 
     def snapshot(self):
         return self._browser.requests
@@ -28,7 +29,12 @@ class FakeSession:
         self.fixtures = FakeFixtures(browser)
         self.profile_path = profile_path
         self.netlog, self.netlog_complete = [], True
+        self._browser = browser
         self.timeout = 1.0
+
+    @property
+    def netlog_text(self):
+        return " ".join(self._browser.netlog_words)
 
 
 class FakeTab:
@@ -190,7 +196,10 @@ class FakeBrowser:
         self.page_visits = []
         self.shared_session = {}
         self.lock_owner = {}
-        self.dns, self.certs = set(), {}
+        self.dns, self.certs = set(), set()
+        self.netlog_words, self.predictor, self.prefetches = [], False, False
+        self.opened = []
+        self.netlog_quiet = False
         self.active = ""
         self.code_cache_hook = lambda ws: None
 
@@ -216,6 +225,19 @@ class FakeBrowser:
             self.hist.append((part("history"), url))
             self.omni.append((tab.workspace, url))
             self.visited.add((part("visited"), url))
+        if parts.path == "/ws/preload.html":
+            q = parse_qs(parts.query)
+            if not self.netlog_quiet:
+                self.netlog_words.append(q["control"][0] + ".workspace-probe.test")
+            # ``prefetches``: True follows the link prefetch; a tuple names the id suffixes requested ("-sr" is the
+            # speculation-rules target).
+            suffixes = self.prefetches if isinstance(self.prefetches, tuple) else ("",) * bool(self.prefetches)
+            for suffix in ("",) if "preload" in self.leaks else suffixes:
+                self.requests.append({"path": "/ws/preload-target?id=" + q["id"][0] + suffix})
+            if "preload" in self.leaks:
+                self.netlog_words.append(q["hint"][0] + ".workspace-probe.test")
+        if host.startswith("cert-") and parts.scheme == "https" and parts.port == 4002:
+            self.certs.add(("" if "clientCert" in self.leaks else tab.workspace, host))
         if host.startswith("hsts-") and parts.scheme == "http":
             if (part("hsts"), host) in self.hsts:
                 return {"error": "net::ERR_SSL_PROTOCOL_ERROR"}
@@ -223,6 +245,7 @@ class FakeBrowser:
         return {"error": None}
 
     def open(self, url, ws):
+        self.opened.append(url)
         tab = FakeTab(self, self.site_url(url), ws)
         self.tabs.append(tab)
         return tab
@@ -260,11 +283,12 @@ class FakeBrowser:
     def resolve(self, ws, host):
         self.dns.add(("" if "dns" in self.leaks else ws, host))
 
-    def dns_cache(self, ws):
-        return [h for p, h in self.dns if p == ("" if "dns" in self.leaks else ws)]
+    def host_cache_id(self, ws):
+        return "shared" if "dns" in self.leaks else f"cache-{ws}"
 
-    def set_client_cert_choice(self, ws, host, cert):
-        self.certs[("" if "clientCert" in self.leaks else ws, host)] = cert
+    def client_cert_choice(self, ws, host, port):
+        return ("" if "clientCert" in self.leaks else ws, host) in self.certs
 
-    def client_cert_choice(self, ws, host):
-        return self.certs.get(("" if "clientCert" in self.leaks else ws, host))
+    def preload_state(self):
+        on = "preload" in self.leaks
+        return {"preloading": on, "preconnect_allowed": on or self.predictor}

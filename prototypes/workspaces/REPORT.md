@@ -206,3 +206,46 @@ Workspace, showing its Workspace. Bars: 10 MB per empty Workspace (measured 7.9 
 (measured 1.7 ms median, 4.3 ms p95, pass). See [ADR 0006](../../docs/adr/0006-workspace-isolation.md).
 
 The memory figures were measured without a history service per Workspace; re-measure with G8.
+
+## Follow-up: issue #348 (isolation gate closed, numbers re-measured)
+
+Measured on 2026-12-04 with the development build of `main` plus issue #348 (Chromium 158.0.8127.36, Xvfb :99, headed,
+`measure.py` as in the train, 3 runs of 5 Workspaces, median per step). Since #345 every Workspace with a page has its own
+history service, and since #346 its own omnibox index, shortcuts, Top Sites and favicons. The measurement predates the
+merge of #281 (#364) into the branch; that merge adds one pref, off by default, and no object per Workspace.
+
+The slope is (+5 less Start) / 5. The Workspace overhead is the difference between two slopes that open the same page:
+"A blank page visited, each in a new Workspace" (11.8 MB) less "A blank page visited, all in one Workspace" (10.2 MB),
+which is 1.6 MB.
+
+| Series | Start | +1 | +2 | +3 | +4 | +5 | Slope |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `about:blank`, each in a new Workspace | 426.3 | 436.2 | 445.0 | 453.1 | 461.8 | 471.1 MB | **9.0 MB per Workspace** |
+| `about:blank`, all in one Workspace | 425.3 | 435.1 | 442.9 | 450.5 | 458.0 | 466.6 MB | 8.3 MB per tab |
+| A blank page visited, each in a new Workspace | 427.0 | 443.2 | 453.7 | 464.2 | 474.4 | 485.9 MB | **11.8 MB per Workspace** |
+| A blank page visited, all in one Workspace | 426.2 | 442.7 | 451.5 | 459.1 | 467.7 | 477.2 MB | 10.2 MB per tab |
+| Login page, each in a new Workspace | 425.9 | 445.6 | 455.5 | 466.6 | 478.0 | 490.3 MB | 12.9 MB per Workspace |
+| Login page, all in one Workspace | 425.4 | 445.6 | 454.2 | 462.7 | 471.4 | 481.5 MB | 11.2 MB per tab |
+
+- **The 10 MB bar is met: it applies to the Workspace's own overhead, 1.6 MB.** The maintainer chose this reading on
+  #348: the bar is for what a Workspace adds (browser +1.0 MB, network service +0.4 MB, 0.2 MB other, derived), not for the
+  page's renderer, which ADR 0006 gives each site in each Workspace (about 10.2 MB here). An `about:blank` tab makes no
+  history service (a navigation that starts makes none; `about:blank` is not recorded) and costs 9.0 MB in all. The first
+  recorded visit adds the history service and its consumers: 11.8 MB in all with a blank http page, of which 10.2 MB is
+  the renderer. #345 measured about 10.3 MB. Cutting the renderer cost by discarding or hibernating the tabs of a
+  background Workspace is #363.
+- **What dominates.** Per Workspace, by process (PSS delta over five Workspaces against five tabs in one Workspace): the
+  renderer 12.5 MB in both, so the renderer is the same; browser process +1.0 MB (history service, its backend thread and
+  databases, the consumers, the partition state); network service +0.4 MB (a network context with its own host cache,
+  sessions and caches). `measure.py` writes only the total PSS, so this split by process is not in its output. The
+  0.2 MB "other" is derived, not measured: 1.6 MB less 1.0 MB less 0.4 MB. Workspace overhead in all: 1.6 MB, from the
+  two total slopes above. The rest of the figure is the tab's renderer process, which
+  ADR 0006 makes one per (site, Workspace) on purpose (a shared process would be a leak).
+- **Switch time.** Two Workspace tabs activated in turn, 20 switches per run, 3 runs, as in train 8: median 1.8 ms, p95
+  3.8 ms, max 3.9 ms, against the 100 ms bar. The build still has no Workspace switcher that hides and shows tabs (the
+  sidebar's), so this is the tab activation under it, not a click on a switcher; the real switch has to be measured again
+  when that ships. Cold create of a Workspace with a loaded site: about 223 ms (200 ms poll), `about:blank`: 8 ms.
+- **Isolation.** `./aerie bench --check workspace_isolation --workspaces-enforce` passes: 21 of 21 probes, none
+  expected to fail, no row waived. New in #348: `dns` and `client_cert` (test hooks on the network context, patch
+  `workspaces/0036`) and `preload` (gap G5).
+

@@ -44,9 +44,13 @@ class WorkspaceTestUIConfig
 //   setPermission [origin, name, value, workspaceId] -> {}
 //   history [workspaceId]                  -> [url]
 //   resolve [workspaceId, host]            -> {}
+//   hostCacheId [workspaceId]              -> text (names the Workspace's host cache)
+//   clientCertChoice [workspaceId, host, port] -> bool
+//   preloadState []                        -> {preloading, preconnect_allowed}
 // A Workspace id the page has not seen is created as a test Workspace first.
-// dnsCache, setClientCertChoice, clientCertChoice and omnibox are refused
-// until the code they read exists (see aerie_workspace_test_ui.cc).
+// The host cache and the client certificate choice are read and written
+// through test calls of the Workspace's network context (patch
+// workspaces/0036).
 class WorkspaceTestUI : public content::WebUIController {
  public:
   explicit WorkspaceTestUI(content::WebUI* web_ui);
