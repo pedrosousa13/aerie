@@ -211,7 +211,12 @@ The memory figures were measured without a history service per Workspace; re-mea
 
 Measured on 2026-12-04 with the development build of `main` plus issue #348 (Chromium 158.0.8127.36, Xvfb :99, headed,
 `measure.py` as in the train, 3 runs of 5 Workspaces, median per step). Since #345 every Workspace with a page has its own
-history service, and since #346 its own omnibox index, shortcuts, Top Sites and favicons.
+history service, and since #346 its own omnibox index, shortcuts, Top Sites and favicons. The measurement predates the
+merge of #281 (#364) into the branch; that merge adds one pref, off by default, and no object per Workspace.
+
+The slope is (+5 less Start) / 5. The Workspace overhead is the difference between two slopes that open the same page:
+"A blank page visited, each in a new Workspace" (11.8 MB) less "A blank page visited, all in one Workspace" (10.2 MB),
+which is 1.6 MB.
 
 | Series | Start | +1 | +2 | +3 | +4 | +5 | Slope |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -223,7 +228,7 @@ history service, and since #346 its own omnibox index, shortcuts, Top Sites and 
 | Login page, all in one Workspace | 425.4 | 445.6 | 454.2 | 462.7 | 471.4 | 481.5 MB | 11.2 MB per tab |
 
 - **The 10 MB bar is met: it applies to the Workspace's own overhead, 1.6 MB.** The maintainer chose this reading on
-  #348: the bar is for what a Workspace adds (browser +1.0 MB, network service +0.4 MB, 0.2 MB other), not for the
+  #348: the bar is for what a Workspace adds (browser +1.0 MB, network service +0.4 MB, 0.2 MB other, derived), not for the
   page's renderer, which ADR 0006 gives each site in each Workspace (about 10.2 MB here). An `about:blank` tab makes no
   history service (a navigation that starts makes none; `about:blank` is not recorded) and costs 9.0 MB in all. The first
   recorded visit adds the history service and its consumers: 11.8 MB in all with a blank http page, of which 10.2 MB is
@@ -232,7 +237,9 @@ history service, and since #346 its own omnibox index, shortcuts, Top Sites and 
 - **What dominates.** Per Workspace, by process (PSS delta over five Workspaces against five tabs in one Workspace): the
   renderer 12.5 MB in both, so the renderer is the same; browser process +1.0 MB (history service, its backend thread and
   databases, the consumers, the partition state); network service +0.4 MB (a network context with its own host cache,
-  sessions and caches). Workspace overhead in all: 1.6 MB. The rest of the figure is the tab's renderer process, which
+  sessions and caches). `measure.py` writes only the total PSS, so this split by process is not in its output. The
+  0.2 MB "other" is derived, not measured: 1.6 MB less 1.0 MB less 0.4 MB. Workspace overhead in all: 1.6 MB, from the
+  two total slopes above. The rest of the figure is the tab's renderer process, which
   ADR 0006 makes one per (site, Workspace) on purpose (a shared process would be a leak).
 - **Switch time.** Two Workspace tabs activated in turn, 20 switches per run, 3 runs, as in train 8: median 1.8 ms, p95
   3.8 ms, max 3.9 ms, against the 100 ms bar. The build still has no Workspace switcher that hides and shows tabs (the

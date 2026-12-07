@@ -987,14 +987,16 @@ service follows for preconnect, DNS prefetch and predictive prefetch. The probe 
 it reads the preloading option only, because that option decides whether the loading predictor may preconnect at all, and
 `hardening_pref_defaults` checks the switch's default.
 
-**What a Workspace costs (issue #348).** Measured on the development build of 2026-12-04 (Chromium 158, Linux, Xvfb,
-headed, software compositing) with `prototypes/workspaces/measure/measure.py` (`--only memory --modes ...`, 3 runs of
-5 Workspaces, total PSS of every browser process read after each step; `--only switch`, 3 runs of 20 switches).
-The script is a prototype driver, not a Bench check; the numbers are not gated.
+**What a Workspace costs (issue #348).** Measured on 2026-12-04, on the development build of the #348 branch as it was
+then (Chromium 158, Linux, Xvfb, headed, software compositing), with `prototypes/workspaces/measure/measure.py`
+(`--only memory --modes ...`, 3 runs of 5 Workspaces, total PSS of every browser process read after each step;
+`--only switch`, 3 runs of 20 switches). The script is a prototype driver, not a Bench check; the numbers are not gated.
+The measurement predates the merge of #281 (#364) into the branch. That merge adds one pref, off by default, and no
+object per Workspace, so it was not measured again.
 
 | What | Result | Bar |
 | --- | --- | --- |
-| Workspace overhead: memory per extra Workspace with one visited page, less the same page as a tab in one Workspace | **1.6 MB**: 1.0 MB in the browser process, 0.4 MB in the network service, 0.2 MB other | under 10 MB: met |
+| Workspace overhead: memory per extra Workspace with one visited page, less the same page as a tab in one Workspace | **1.6 MB** (11.8 MB less 10.2 MB, the two rows below): 1.0 MB in the browser process, 0.4 MB in the network service, 0.2 MB other (derived) | under 10 MB: met |
 | Memory per extra empty Workspace, `about:blank` tab, no history service yet | 9.0 MB (8.9 to 9.0 over three runs) | for comparison |
 | Memory per extra Workspace, one visited blank page (the Workspace has its history service) | 11.8 MB (11.8 to 11.8) | for comparison |
 | The same visited page, five tabs in one Workspace (the tab's own renderer, no Workspace overhead) | 10.2 MB (10.0 to 10.3) | for comparison |
@@ -1004,6 +1006,14 @@ The script is a prototype driver, not a Bench check; the numbers are not gated.
 The switch is a tab activation (`workspaceTest.activate`) measured to the shown page's first animation frame, as
 in the train 8 report: the build has no Workspace switcher that hides and shows tabs yet, so this is the cost the
 Workspace adds to a tab switch, which is none.
+
+How the overhead is derived. Each memory figure is the slope of a series: total PSS after the fifth tab less total
+PSS before the first, divided by five, with each step the median of three runs. The 1.6 MB is the slope of "visit, each in a new
+Workspace" (11.8 MB) less the slope of "visit, all in one Workspace" (10.2 MB): both series open the same page, so
+the difference is what the Workspace adds. The 1.0 MB and 0.4 MB are the same subtraction done per process (the
+browser process, the network service process), from the PSS after five Workspaces less the PSS after five tabs in one
+Workspace, divided by five. `measure.py` writes only the total, so this split is not in its output. The 0.2 MB
+"other" is not measured: it is 1.6 MB less 1.0 MB less 0.4 MB.
 
 The memory bar of issue #348, "under 10 MB per empty Workspace", applies to the Workspace's own overhead, not to
 the page's renderer (the maintainer's decision on #348). Of the 11.8 MB that a Workspace with one visited page
