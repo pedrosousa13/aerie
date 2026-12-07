@@ -113,6 +113,15 @@ class TabModel {
                Section section,
                const std::string& parent,
                int position);
+  // Moves the archived record `id` to Workspace `workspace_id`, at the top
+  // level of its section (issue #349): what restores an archived tab whose
+  // own Workspace is gone (only data from elsewhere has one) uses it, so the
+  // tab's row shows in the Workspace it opens in. Returns false, and changes
+  // nothing, for an unknown id or Workspace, or a record that is not archived:
+  // an open tab is made in its Workspace's storage partition and cannot change
+  // Workspace.
+  bool MoveTabToWorkspace(const std::string& id,
+                          const std::string& workspace_id);
   bool MoveFolder(const std::string& id,
                   Section section,
                   const std::string& parent,

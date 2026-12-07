@@ -378,6 +378,27 @@ bool TabModel::MoveTab(const std::string& id,
   return true;
 }
 
+bool TabModel::MoveTabToWorkspace(const std::string& id,
+                                  const std::string& workspace_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto it = tabs_.find(id);
+  if (it == tabs_.end() || !it->second.archived_at ||
+      !GetWorkspace(workspace_id)) {
+    return false;
+  }
+  TabRecord& tab = it->second;
+  Placement from{tab.section, tab.parent, tab.position};
+  if (!tab.parent.empty()) {
+    tab.filed_by.reset();
+  }
+  tab.workspace_id = workspace_id;
+  tab.parent.clear();
+  Stamp(tab, ChangeType::kMoved, RecordKind::kTab);
+  observers_.Notify(&TabModelObserver::OnTabMoved, tab, from);
+  NotifyChanged();
+  return true;
+}
+
 bool TabModel::MoveFolder(const std::string& id,
                           Section section,
                           const std::string& parent,

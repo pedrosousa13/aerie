@@ -536,8 +536,9 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
 
 // An archived tab whose Workspace is gone (data from elsewhere: removing a
 // Workspace removes its archived records too) opens in the window's current
-// Workspace: the window does not switch, and the tab is made in the storage
-// partition of the Workspace the window shows.
+// Workspace: the window does not switch, the tab is made in the storage
+// partition of the Workspace the window shows, and its record moves to that
+// Workspace, so its row shows in the sidebar's list.
 IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
                        AnArchivedTabOfAGoneWorkspaceOpensInTheCurrentOne) {
   const std::string work = AddWorkspace("Work");
@@ -576,6 +577,12 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
             home_contents->GetSiteInstance()
                 ->GetSecurityPrincipal()
                 .GetStoragePartitionConfig());
+  const aerie_tab_model::TabRecord* restored_record = model()->GetTab(tab);
+  ASSERT_TRUE(restored_record);
+  EXPECT_EQ(restored_record->workspace_id, home_);
+  EXPECT_FALSE(restored_record->archived_at);
+  const std::vector<std::string> rows = TodayRows();
+  EXPECT_NE(std::ranges::find(rows, tab), rows.end());
 }
 
 // Removing a Workspace closes its tabs and goes through EraseWorkspaceData:

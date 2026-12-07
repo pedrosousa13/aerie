@@ -957,6 +957,54 @@ TEST_F(TabModelWorkspacesTest, TheHomeWorkspaceKeepsItsRecord) {
   EXPECT_EQ(Ids(), std::vector<std::string>{kDefaultWorkspaceId});
 }
 
+// An archived record whose Workspace is gone (data from elsewhere) moves to a
+// Workspace that exists, at the top level of its section, so that a restore
+// can show it there (issue #349).
+TEST_F(TabModelWorkspacesTest, AnArchivedRecordMovesToAnotherWorkspace) {
+  const std::string work = AddWorkspace("Work");
+  const std::string id = AddTabIn("gone", Section::kToday);
+  ASSERT_FALSE(id.empty());
+  ASSERT_TRUE(model_->UpdateTab(
+      id, [&](TabRecord& tab) { tab.archived_at = clock_.Now(); }));
+  clock_.Advance(base::Seconds(2));
+  observer_.events.clear();
+
+  EXPECT_TRUE(model_->MoveTabToWorkspace(id, work));
+
+  const TabRecord* tab = model_->GetTab(id);
+  ASSERT_TRUE(tab);
+  EXPECT_EQ(tab->workspace_id, work);
+  EXPECT_EQ(tab->section, Section::kToday);
+  EXPECT_TRUE(tab->parent.empty());
+  EXPECT_TRUE(tab->archived_at);
+  EXPECT_EQ(tab->modified, clock_.Now());
+  EXPECT_EQ(model_->change_log().back().type, ChangeType::kMoved);
+  EXPECT_EQ(model_->change_log().back().record_id, id);
+  EXPECT_EQ(observer_.events,
+            std::vector<std::string>{"tab-moved " + id + " from today//0"});
+}
+
+// The target must exist, and only an archived record moves: an open tab is
+// made in its Workspace's storage partition and cannot change Workspace.
+TEST_F(TabModelWorkspacesTest, MovingToAWorkspaceRefusesAnUnknownTargetOrAnOpenTab) {
+  const std::string work = AddWorkspace("Work");
+  const std::string archived = AddTabIn("gone", Section::kToday);
+  ASSERT_TRUE(model_->UpdateTab(
+      archived, [&](TabRecord& tab) { tab.archived_at = clock_.Now(); }));
+  const std::string open = AddTabIn(kDefaultWorkspaceId, Section::kToday);
+  const size_t log = model_->change_log().size();
+  observer_.events.clear();
+
+  EXPECT_FALSE(model_->MoveTabToWorkspace(archived, "unknown"));
+  EXPECT_FALSE(model_->MoveTabToWorkspace(open, work));
+  EXPECT_FALSE(model_->MoveTabToWorkspace("nope", work));
+
+  EXPECT_EQ(model_->GetTab(archived)->workspace_id, "gone");
+  EXPECT_EQ(model_->GetTab(open)->workspace_id, kDefaultWorkspaceId);
+  EXPECT_EQ(model_->change_log().size(), log);
+  EXPECT_TRUE(observer_.events.empty());
+}
+
 TEST_F(TabModelWorkspacesTest, TheListSurvivesTheRoundTripAndTheMerge) {
   TabModel earlier(&clock_, base::BindRepeating([](int* n) { return "old-" + base::NumberToString((*n)++); }, &next_id_));
   earlier.MergeLoaded(std::nullopt);
