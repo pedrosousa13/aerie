@@ -22,17 +22,14 @@ TEST(AerieSidebarPaneStripTest, ASwitchToALaterWorkspaceMovesTheStripOneWidthLef
   EXPECT_EQ(m.duration_ms, 250);
   EXPECT_TRUE(m.animate_transform);
   EXPECT_FALSE(m.animate_opacity);
-  EXPECT_EQ(m.outgoing_from_x, 0);
   EXPECT_EQ(m.outgoing_to_x, -280);
   EXPECT_EQ(m.incoming_from_x, 280);
-  EXPECT_EQ(m.incoming_to_x, 0);
 }
 
 TEST(AerieSidebarPaneStripTest, ASwitchToAnEarlierWorkspaceMovesTheStripRight) {
   const PaneStripMotion m = WorkspaceSwitchMotion(280, -1, /*reduced=*/false);
   EXPECT_EQ(m.outgoing_to_x, 280);
   EXPECT_EQ(m.incoming_from_x, -280);
-  EXPECT_EQ(m.incoming_to_x, 0);
 }
 
 // The two panes stay side by side the whole way: the incoming pane is always
@@ -40,8 +37,9 @@ TEST(AerieSidebarPaneStripTest, ASwitchToAnEarlierWorkspaceMovesTheStripRight) {
 TEST(AerieSidebarPaneStripTest, ThePanesStayOneWidthApart) {
   for (int direction : {-1, +1}) {
     const PaneStripMotion m = WorkspaceSwitchMotion(300, direction, false);
-    EXPECT_EQ(m.incoming_from_x - m.outgoing_from_x, direction * 300);
-    EXPECT_EQ(m.incoming_to_x - m.outgoing_to_x, direction * 300);
+    // The outgoing pane starts at 0 and the incoming one ends at 0.
+    EXPECT_EQ(m.incoming_from_x, direction * 300);
+    EXPECT_EQ(-m.outgoing_to_x, direction * 300);
   }
 }
 
@@ -52,10 +50,8 @@ TEST(AerieSidebarPaneStripTest, ReducedMotionIsA140MsCrossfadeThatMovesNothing) 
   EXPECT_EQ(m.duration_ms, 140);
   EXPECT_FALSE(m.animate_transform);
   EXPECT_TRUE(m.animate_opacity);
-  EXPECT_EQ(m.outgoing_from_x, 0);
   EXPECT_EQ(m.outgoing_to_x, 0);
   EXPECT_EQ(m.incoming_from_x, 0);
-  EXPECT_EQ(m.incoming_to_x, 0);
   EXPECT_EQ(m.outgoing_to_opacity, 0.f);
   EXPECT_EQ(m.incoming_from_opacity, 0.f);
 }

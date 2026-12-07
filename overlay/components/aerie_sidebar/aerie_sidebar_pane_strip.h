@@ -20,13 +20,12 @@ struct PaneStripMotion {
   aerie::tokens::MotionDuration duration;
   aerie::tokens::MotionEasing easing;
   int duration_ms = 0;
-  // Normal motion: the x translation of each pane, in px, at the start and at
-  // the end. The outgoing pane starts at 0; the incoming one ends at 0.
+  // Normal motion: the x translation of each pane, in px. The outgoing pane
+  // moves from 0 to `outgoing_to_x`; the incoming one from `incoming_from_x`
+  // to 0.
   bool animate_transform = false;
-  int outgoing_from_x = 0;
   int outgoing_to_x = 0;
   int incoming_from_x = 0;
-  int incoming_to_x = 0;
   // Reduced motion: the outgoing pane fades out while the incoming one fades
   // in. Normal motion leaves opacity at 1.
   bool animate_opacity = false;
