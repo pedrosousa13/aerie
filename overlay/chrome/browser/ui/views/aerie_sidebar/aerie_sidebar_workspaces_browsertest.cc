@@ -805,3 +805,53 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
     }
   }
 }
+
+// The switcher is one Tab stop, on the selected icon, and the arrow keys move
+// between the icons (docs/sidebar-design.md, "Focus order").
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       TabPassesTheSwitcherInOneStopAndArrowsMoveInside) {
+  const std::string work = AddWorkspace("Work");
+  AddWorkspace("Side");
+  sidebar()->SwitchToWorkspace(work);
+  sidebar()->EndPaneSlideForTesting();
+  UseARealWindowSize();
+  AerieWorkspaceSwitcher* switcher = sidebar()->workspace_switcher();
+  const std::vector<views::Button*> icons = switcher->icon_buttons();
+  ASSERT_EQ(icons.size(), 3u);
+  views::FocusManager* focus = browser_view()->GetFocusManager();
+  auto press = [&](ui::KeyboardCode key, int flags) {
+    ui::KeyEvent event(ui::EventType::kKeyPressed, key, flags);
+    focus->OnKeyEvent(event);
+  };
+
+  // Shift+Tab from "New workspace" lands on the selected icon, the second,
+  // and the next Shift+Tab leaves the switcher.
+  switcher->new_button()->RequestFocus();
+  ASSERT_EQ(focus->GetFocusedView(), switcher->new_button());
+  press(ui::VKEY_TAB, ui::EF_SHIFT_DOWN);
+  EXPECT_EQ(focus->GetFocusedView(), icons[1]);
+  press(ui::VKEY_TAB, ui::EF_SHIFT_DOWN);
+  views::View* before = focus->GetFocusedView();
+  ASSERT_TRUE(before);
+  EXPECT_FALSE(switcher->Contains(before));
+
+  // Tab from there comes in on the selected icon and leaves on the next press.
+  press(ui::VKEY_TAB, ui::EF_NONE);
+  EXPECT_EQ(focus->GetFocusedView(), icons[1]);
+  press(ui::VKEY_TAB, ui::EF_NONE);
+  EXPECT_EQ(focus->GetFocusedView(), switcher->new_button());
+
+  // The arrows move between the icons and do not switch.
+  icons[1]->RequestFocus();
+  press(ui::VKEY_RIGHT, ui::EF_NONE);
+  EXPECT_EQ(focus->GetFocusedView(), icons[2]);
+  press(ui::VKEY_LEFT, ui::EF_NONE);
+  EXPECT_EQ(focus->GetFocusedView(), icons[1]);
+  press(ui::VKEY_LEFT, ui::EF_NONE);
+  EXPECT_EQ(focus->GetFocusedView(), icons[0]);
+  EXPECT_EQ(sidebar()->ActiveWorkspaceId(), work);
+
+  // Tab from an icon that is not the selected one leaves the switcher too.
+  press(ui::VKEY_TAB, ui::EF_NONE);
+  EXPECT_EQ(focus->GetFocusedView(), switcher->new_button());
+}

@@ -96,9 +96,6 @@ class AerieWorkspaceSwitcher : public views::View {
   views::View* icons() const { return icons_; }
   const std::string& active_id() const { return active_id_; }
 
-  // views::View:
-  bool OnKeyPressed(const ui::KeyEvent& event) override;
-
  private:
   class IconButton;
 

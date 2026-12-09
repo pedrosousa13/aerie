@@ -48,6 +48,10 @@ std::u16string Initial(const std::u16string& name) {
 
 constexpr int kShortcutModifiers = ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN;
 
+// The views focus group of the icons: Tab stops on the selected one only, and
+// the focus manager moves between them with the arrow keys.
+constexpr int kIconFocusGroup = 0x4ae1;
+
 }  // namespace
 
 namespace aerie_workspace_keys {
@@ -92,7 +96,8 @@ std::optional<std::string> Target(
 }  // namespace aerie_workspace_keys
 
 // One Workspace: a disc in its accent with the first letter of its name, and a
-// ring around it when it is the selected one. A radio of the group.
+// ring around it when it is the selected one. A radio of the group, and of a
+// focus group like views::RadioButton's.
 class AerieWorkspaceSwitcher::IconButton : public views::Button {
   METADATA_HEADER(IconButton, views::Button)
 
@@ -120,12 +125,26 @@ class AerieWorkspaceSwitcher::IconButton : public views::Button {
     GetViewAccessibility().SetCheckedState(
         selected ? ax::mojom::CheckedState::kTrue
                  : ax::mojom::CheckedState::kFalse);
+    SetGroup(kIconFocusGroup);
     AerieSidebarFocusRing::InstallOnButton(this, /*corner_radius=*/-1);
     AerieSidebarFocusRing::Get(this)->SetColor(palette.accent);
   }
 
   const std::string& workspace_id() const { return id_; }
   bool selected() const { return selected_; }
+
+  // Tab and Shift+Tab come in on the selected icon only.
+  bool IsGroupFocusTraversable() const override { return false; }
+  views::View* GetSelectedViewForGroup(int group) override {
+    views::View::Views icons;
+    parent()->GetViewsInGroup(group, &icons);
+    for (views::View* icon : icons) {
+      if (static_cast<IconButton*>(icon)->selected()) {
+        return icon;
+      }
+    }
+    return nullptr;
+  }
 
   void PaintButtonContents(gfx::Canvas* canvas) override {
     const gfx::RectF bounds(GetLocalBounds());
@@ -264,28 +283,6 @@ std::vector<views::Button*> AerieWorkspaceSwitcher::icon_buttons() const {
     buttons.push_back(static_cast<views::Button*>(child));
   }
   return buttons;
-}
-
-bool AerieWorkspaceSwitcher::OnKeyPressed(const ui::KeyEvent& event) {
-  // Left and Right move the focus between the icons of the row, Up and Down
-  // between those of the rail's column; they do not wrap.
-  const ui::KeyboardCode next = vertical_ ? ui::VKEY_DOWN : ui::VKEY_RIGHT;
-  const ui::KeyboardCode previous = vertical_ ? ui::VKEY_UP : ui::VKEY_LEFT;
-  const std::vector<views::Button*> buttons = icon_buttons();
-  for (size_t i = 0; i < buttons.size(); ++i) {
-    if (!buttons[i]->HasFocus()) {
-      continue;
-    }
-    if (event.key_code() == next && i + 1 < buttons.size()) {
-      buttons[i + 1]->RequestFocus();
-      return true;
-    }
-    if (event.key_code() == previous && i > 0) {
-      buttons[i - 1]->RequestFocus();
-      return true;
-    }
-  }
-  return views::View::OnKeyPressed(event);
 }
 
 BEGIN_METADATA(AerieWorkspaceSwitcher)
