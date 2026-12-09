@@ -16,6 +16,11 @@ The model:
 * A file is written only when its bytes differ from the tree (atomic replace).
   A file in the manifest that no layer touches any more is restored to
   pristine, or deleted if it was not there before.
+* The directories a layer creates are recorded too (created-dirs.json). Once
+  such a directory is empty, it is removed. A directory that still holds any
+  file stays.
+* A deletion never goes through a symlink or out of the tree. Without a
+  manifest, nothing is deleted; an unreadable manifest stops the run.
 
 Crash safety. A journal file exists while a run changes the store or tree.
 The order is: journal, snapshots, manifest, tree writes, manifest cleanup,
@@ -43,6 +48,7 @@ from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable, Iterator, Protocol, Sequence
 
 MANIFEST = "manifest.json"
+CREATED_DIRS = "created-dirs.json"
 JOURNAL = "journal.json"
 FILES = "files"
 TMP_SUFFIX = ".aerie-tmp"
@@ -182,10 +188,16 @@ class Store:
         self.dir = directory
         self.files_dir = directory / FILES
         self.entries: dict[str, dict] = {}
+        self.created_dirs: set[str] = set()
 
-    def load(self) -> None:
+    def load(self, log: Callable[[str], None] = lambda _m: None) -> None:
+        """Read the manifest. Without one, no layer has changed the tree yet, so nothing is restored or deleted."""
         path = self.dir / MANIFEST
-        self.entries = json.loads(path.read_text()) if path.is_file() else {}
+        if not path.exists():
+            log(f"no layer manifest in {self.dir}: nothing to restore or delete in this run")
+            self.entries = {}
+        else:
+            self.entries = self._read_json(path, log)
         for rel, entry in self.entries.items():
             if entry["present"]:
                 data = _read(self.files_dir / rel)
@@ -193,9 +205,23 @@ class Store:
                     raise LayerError(
                         f"the pristine snapshot of {rel} in {self.dir} is missing or damaged; "
                         "rebuild the source tree with: ./aerie build --clean")
+        dirs = self.dir / CREATED_DIRS
+        self.created_dirs = set(self._read_json(dirs, log)) if dirs.exists() else set()
+
+    @staticmethod
+    def _read_json(path: Path, log: Callable[[str], None]):
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError) as exc:
+            # Never guess: an empty manifest would take patched files for pristine ones.
+            message = (f"cannot read the layer manifest {path} ({exc}); nothing was deleted; "
+                       "rebuild the source tree with: ./aerie build --clean")
+            log(message)
+            raise LayerError(message) from exc
 
     def save(self) -> None:
         write_atomic(self.dir / MANIFEST, (json.dumps(self.entries, indent=1, sort_keys=True) + "\n").encode())
+        write_atomic(self.dir / CREATED_DIRS, (json.dumps(sorted(self.created_dirs), indent=1) + "\n").encode())
 
     def reader(self, tree: Path) -> Reader:
         return Reader(tree, self.files_dir, frozenset(self.entries))
@@ -218,6 +244,40 @@ class Store:
         """Delete snapshot files that no manifest entry refers to. Orphans are harmless."""
         for rel in rels:
             (self.files_dir / rel).unlink(missing_ok=True)
+
+
+def _parent_inside(tree: Path, rel: str) -> bool:
+    """Whether rel's directory resolves inside the tree, so no symlink carries a change outside it."""
+    _check_rel(rel)
+    return (tree / rel).parent.resolve().is_relative_to(tree.resolve())
+
+
+def _missing_dirs(tree: Path, rel: str) -> list[str]:
+    """The parent directories of rel that are not in the tree yet (a layer is about to create them)."""
+    missing = []
+    for parent in PurePosixPath(rel).parents:
+        if parent == PurePosixPath(".") or (tree / parent).is_dir():
+            break
+        missing.append(parent.as_posix())
+    return missing
+
+
+def _remove_empty_created_dirs(tree: Path, store: Store) -> None:
+    """Remove the directories layers created that are empty now, deepest first.
+
+    A directory that still holds a file (a live layer file, a build output, a
+    user's file) stays, and stays on record so that a later run can remove it.
+    """
+    for rel in sorted(store.created_dirs, key=lambda r: (-len(PurePosixPath(r).parts), r)):
+        if not _parent_inside(tree, rel):
+            continue
+        try:
+            (tree / rel).rmdir()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue  # not empty, or not a directory
+        store.created_dirs.discard(rel)
 
 
 @contextmanager
@@ -261,7 +321,7 @@ def apply_layers(
 
 def _apply(tree, store_dir, layers, stage_root, log, dry_run) -> Report:
     store = Store(store_dir)
-    store.load()
+    store.load(log)
     report = Report()
     journal = store_dir / JOURNAL
     if journal.is_file():
@@ -294,6 +354,8 @@ def _apply(tree, store_dir, layers, stage_root, log, dry_run) -> Report:
         if want == have:
             continue
         restore = rel not in final
+        if want is None and not _parent_inside(tree, rel):
+            raise LayerError(f"will not delete {rel}: its directory leads outside the source tree (a symlink?)")
         if want is None:
             kind = "remove" if restore else "delete"
         elif have is None:
@@ -315,6 +377,7 @@ def _apply(tree, store_dir, layers, stage_root, log, dry_run) -> Report:
     for rel in new:  # the tree still holds pristine bytes here
         path = tree / rel
         store.snapshot(rel, pristine(rel), path.stat().st_mode & 0o7777 if path.is_file() else None)
+        store.created_dirs.update(_missing_dirs(tree, rel))
     store.save()
     for change, want in plan:
         path = tree / change.path
@@ -322,6 +385,7 @@ def _apply(tree, store_dir, layers, stage_root, log, dry_run) -> Report:
             path.unlink(missing_ok=True)
         else:
             write_atomic(path, want, mode_from=path, mode=store.mode(change.path))
+    _remove_empty_created_dirs(tree, store)
     # Manifest first, files after: a crash in between leaves harmless orphans, never a
     # manifest entry without its snapshot.
     store.forget(stale)

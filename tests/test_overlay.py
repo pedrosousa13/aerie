@@ -1,6 +1,8 @@
 """The overlay: Aerie-owned files, staged into the source tree as a layer."""
 
+import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -117,6 +119,94 @@ class OverlayLayerTest(unittest.TestCase):
         self.assertEqual([c.kind for c in report.changes], ["remove"])
         self.assertTrue((self.tree / "a/keep").exists())
         self.assertFalse((self.tree / "a/gone").exists())
+
+    def test_an_emptied_directory_the_overlay_created_is_removed(self):
+        gone = self.put("x/new/deep/f", "g")
+        self.apply()
+        gone.unlink()
+        self.apply()
+        self.assertFalse((self.tree / "x").exists())
+
+    def test_a_directory_that_holds_other_files_stays(self):
+        gone = self.put("x/new/f", "g")
+        self.apply()
+        (self.tree / "x/new/build_output").write_text("not ours")
+        gone.unlink()
+        self.apply()
+        self.assertTrue((self.tree / "x/new/build_output").exists())
+
+    def test_an_upstream_file_the_overlay_never_placed_is_never_deleted(self):
+        self.upstream("a/upstream.cc", "upstream")
+        gone = self.put("a/mine.cc", "mine")
+        self.apply()
+        gone.unlink()
+        self.apply()
+        self.assertEqual((self.tree / "a/upstream.cc").read_text(), "upstream")
+        self.assertFalse((self.tree / "a/mine.cc").exists())
+
+    def test_a_placed_file_reached_through_a_symlink_is_not_deleted(self):
+        gone = self.put("d/f", "x")
+        self.apply()
+        outside = Path(self._tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "f").write_text("keep")
+        (self.tree / "d/f").unlink()
+        (self.tree / "d").rmdir()
+        os.symlink(outside, self.tree / "d")
+        gone.unlink()
+        with self.assertRaisesRegex(layers.LayerError, "symlink|outside"):
+            self.apply()
+        self.assertEqual((outside / "f").read_text(), "keep")
+
+    def test_a_manifest_entry_outside_the_tree_is_not_deleted(self):
+        self.put("a/f", "x")
+        self.apply()
+        outside = Path(self._tmp.name) / "outside.txt"
+        outside.write_text("keep")
+        manifest = self.store / layers.MANIFEST
+        entries = json.loads(manifest.read_text())
+        entries["../outside.txt"] = {"present": False, "sha256": None, "mode": None}
+        manifest.write_text(json.dumps(entries))
+        with self.assertRaises(layers.LayerError):
+            self.apply()
+        self.assertEqual(outside.read_text(), "keep")
+
+    def test_a_created_directory_reached_through_a_symlink_is_not_removed(self):
+        gone = self.put("d/sub/f", "x")
+        self.apply()
+        outside = Path(self._tmp.name) / "outside"
+        (outside / "sub").mkdir(parents=True)
+        (self.tree / "d/sub/f").unlink()
+        (self.tree / "d/sub").rmdir()
+        (self.tree / "d").rmdir()
+        os.symlink(outside, self.tree / "d")
+        gone.unlink()
+        self.apply()
+        self.assertTrue((outside / "sub").is_dir())
+
+    def apply_logged(self):
+        return layers.apply_layers(
+            self.tree, self.store, [overlay.OverlayLayer(self.root, self.logs.append)], self.stage,
+            log=self.logs.append)
+
+    def test_a_missing_manifest_deletes_nothing_and_says_so(self):
+        gone = self.put("a/f", "x")
+        self.apply()
+        shutil.rmtree(self.store)
+        gone.unlink()
+        self.apply_logged()
+        self.assertTrue((self.tree / "a/f").exists())
+        self.assertTrue(any("manifest" in line for line in self.logs), self.logs)
+
+    def test_an_unreadable_manifest_deletes_nothing_and_says_so(self):
+        gone = self.put("a/f", "x")
+        self.apply()
+        (self.store / layers.MANIFEST).write_text("{not json")
+        gone.unlink()
+        with self.assertRaisesRegex(layers.LayerError, "manifest"):
+            self.apply_logged()
+        self.assertTrue((self.tree / "a/f").exists())
+        self.assertTrue(any("manifest" in line for line in self.logs), self.logs)
 
     def test_an_overlay_file_edited_in_the_tree_is_put_back(self):
         self.put("a/f", "one")

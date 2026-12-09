@@ -5,9 +5,10 @@ Aerie's own code (the Filter Engine component, for a start) lives in the
 Aerie layer (see layers.py): it runs after the patch series and before the
 Helium -> Aerie substitution, and it gets the same pristine and restore
 behavior as the other layers. A file that leaves the overlay is deleted from
-the tree on the next run. That keeps big, Aerie-only code reviewable as
-ordinary files, while upstream files still change only through small hook
-patches (see CONTRIBUTING.md).
+the tree on the next run, and so are the directories it created once they are
+empty. That keeps big, Aerie-only code reviewable as ordinary files, while
+upstream files still change only through small hook patches (see
+CONTRIBUTING.md).
 
 Rules:
 
