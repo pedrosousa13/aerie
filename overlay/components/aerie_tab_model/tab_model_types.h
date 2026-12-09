@@ -88,6 +88,11 @@ struct Workspace : Record {
   std::string mode;
 };
 
+// A Workspace record with the defaults every new one gets: `name` and the
+// preset or custom `colour`, the "ring" icon, and the default theme and mode
+// (the home Workspace of a fresh profile and "New workspace" alike).
+Workspace NewWorkspace(std::string name, std::string colour);
+
 // Which folder auto-filed a tab, and by which rule (issue #139). Set when the
 // auto-filing controller files the tab, and cleared when the tab leaves that
 // folder by any other way (Undo, a move, a delete).

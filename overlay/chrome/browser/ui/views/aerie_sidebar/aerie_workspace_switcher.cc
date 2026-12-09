@@ -193,8 +193,7 @@ AerieWorkspaceSwitcher::AerieWorkspaceSwitcher(
                 aerie::tokens::kSizeWorkspaceNewButton));
   new_button_->SetImageHorizontalAlignment(views::ImageButton::ALIGN_CENTER);
   new_button_->SetImageVerticalAlignment(views::ImageButton::ALIGN_MIDDLE);
-  new_button_->SetTooltipText(
-      l10n_util::GetStringUTF16(IDS_AERIE_WORKSPACE_NEW));
+  // The tooltip says whether the button can make one: Update() sets it.
   new_button_->GetViewAccessibility().SetName(
       l10n_util::GetStringUTF16(IDS_AERIE_WORKSPACE_NEW));
   AerieSidebarFocusRing::InstallOnButton(new_button_, aerie::tokens::kRadiusMd);

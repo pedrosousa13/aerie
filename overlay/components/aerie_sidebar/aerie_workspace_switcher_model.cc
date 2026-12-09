@@ -69,21 +69,26 @@ NewWorkspaceDefaults PickNewWorkspaceDefaults(
     const std::vector<std::string>& colours,
     base::FunctionRef<std::string(int)> default_name) {
   NewWorkspaceDefaults defaults;
-  // At most names.size() numbers are taken, so the search ends by then.
-  defaults.number = 1;
+  const size_t count = names.size();
+  // The count after the add, or the next number that no Workspace's name
+  // holds. At most `count` numbers are taken, so the search ends by then.
+  defaults.number = static_cast<int>(count) + 1;
   while (std::ranges::find(names, default_name(defaults.number)) !=
          names.end()) {
     ++defaults.number;
   }
-  for (const char* preset : aerie::tokens::kWorkspacePresetIds) {
+  // The preset at the count, or the next one after it that no Workspace has.
+  // With every preset in use, the one at the count.
+  const size_t presets = aerie::tokens::kWorkspacePresetCount;
+  defaults.colour = aerie::tokens::kWorkspacePresetIds[count % presets];
+  for (size_t step = 0; step < presets; ++step) {
+    const char* preset = aerie::tokens::kWorkspacePresetIds[(count + step) %
+                                                            presets];
     if (std::ranges::find(colours, preset) == colours.end()) {
       defaults.colour = preset;
-      return defaults;
+      break;
     }
   }
-  defaults.colour =
-      aerie::tokens::kWorkspacePresetIds[colours.size() %
-                                         aerie::tokens::kWorkspacePresetCount];
   return defaults;
 }
 

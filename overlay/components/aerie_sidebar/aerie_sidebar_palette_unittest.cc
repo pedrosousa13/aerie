@@ -216,6 +216,27 @@ TEST(AerieSidebarPaletteTest, ThePopoverColoursAreReadableOnThePopoverSurface) {
   }
 }
 
+// The letter on a Workspace icon (issue #349) is `text-on-accent`, or the
+// readable one of black and white where the token is not: it reads on the
+// accent fill in every theme, mode and preset (ADR 0007, the contrast floor).
+TEST(AerieSidebarPaletteTest, TheTextOnTheAccentIsReadableOnIt) {
+  for (int t = 0; t < aerie::tokens::kThemeCount; ++t) {
+    const ThemeId theme = static_cast<ThemeId>(t);
+    const double floor = theme == ThemeId::kHighContrast ? 7.0 : 4.5;
+    for (ColorMode mode : {ColorMode::kLight, ColorMode::kDark}) {
+      for (int i = 0; i < aerie::tokens::kWorkspacePresetCount; ++i) {
+        const char* colour = aerie::tokens::kWorkspacePresetIds[i];
+        const SidebarPalette p = ResolveSidebarPalette(theme, mode, colour);
+        EXPECT_EQ(p.on_accent,
+                  aerie_frame::ResolveChromeColors(theme, mode, colour).on_accent)
+            << t << " " << colour;
+        EXPECT_GE(aerie_frame::ContrastRatio(p.on_accent, p.accent), floor)
+            << t << " " << colour << " mode " << static_cast<int>(mode);
+      }
+    }
+  }
+}
+
 TEST(AerieSidebarPaletteTest, ThePopoverSurfaceChangesWithTheColourMode) {
   const SidebarPalette light =
       ResolveSidebarPalette(ThemeId::kVivid, ColorMode::kLight, "dusk");

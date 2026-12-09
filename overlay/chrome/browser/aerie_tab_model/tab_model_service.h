@@ -80,9 +80,11 @@ class TabModelService : public KeyedService, public TabModelObserver {
 
   // Workspaces (issues #343 and #349, ADR 0006).
   //
-  // The Workspace that a tab with no source tab and no window opens in: the
-  // home Workspace (or the test override). Always a valid id.
-  std::string active_workspace_id() const;
+  // The Workspace of what has no window to ask: a tab with no source tab and
+  // no window, and the checks that must not erase or unlist it. The home
+  // Workspace (or the test override), never a window's active one: that is
+  // active_workspace_id(browser). Always a valid id.
+  std::string windowless_workspace_id() const;
   // The active Workspace of `browser` (issue #349): what its sidebar shows and
   // what a new tab of the window opens in. Always a valid id; the home
   // Workspace for a null browser.
@@ -94,10 +96,6 @@ class TabModelService : public KeyedService, public TabModelObserver {
   // partition. False, and nothing happens, for an unknown id or the Workspace
   // that is active already.
   bool SwitchWorkspace(BrowserWindowInterface* browser, const std::string& id);
-  // The window's active Workspace follows its selected tab: selecting a tab of
-  // another Workspace (Ctrl+Tab, a restored archived tab) switches there.
-  // Called by the sidebar when the selection changes.
-  void FollowSelectedTab(BrowserWindowInterface* browser);
   // The Workspace of `tab`: its record's, else its partition's. Empty for a
   // tab in no Workspace.
   std::string WorkspaceOfTab(tabs::TabInterface* tab) const;

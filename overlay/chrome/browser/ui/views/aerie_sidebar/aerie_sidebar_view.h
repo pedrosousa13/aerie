@@ -81,6 +81,7 @@ class WorkspaceSwitcherModel;
 namespace aerie_tab_model {
 class PinnedTabsController;
 class TabModel;
+class TabModelService;
 }  // namespace aerie_tab_model
 
 namespace ui {
@@ -344,6 +345,15 @@ class AerieSidebarView : public views::View,
   // Workspaces (issue #349). The Workspace this window shows: its lists, its
   // colour, the one a new tab opens in.
   std::string ActiveWorkspaceId() const;
+  // The Tab Model service when this window has Workspaces, else null: an
+  // Incognito window has none (ADR 0006, constraint 9), though its profile has
+  // a Tab Model. TabModelService::ForWorkspaceWindow decides; every Workspace
+  // feature of the sidebar (the switcher, its keys, tab cycling) asks here.
+  aerie_tab_model::TabModelService* WorkspaceService() const;
+  // Whether `tab` belongs to the Workspace the window shows. Every tab does in
+  // a window with no Workspaces. Ctrl+Tab and the recent tabs cards stay
+  // among these tabs.
+  bool IsTabInShownWorkspace(tabs::TabInterface* tab) const;
   // Switches the window to Workspace `id`, as a click on its icon does.
   void SwitchToWorkspace(const std::string& id);
   // "New workspace": a Workspace with the defaults ("Workspace N", the next
@@ -987,6 +997,12 @@ class AerieSidebarView : public views::View,
   // Ctrl+Shift+1 to 9, Ctrl+Shift+[ and ]. Returns true: the keys are the
   // switcher's even when there is nowhere to go (no wrap-around).
   bool OnWorkspaceKey(const ui::Accelerator& accelerator);
+  // Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp go along the tab
+  // order, as Chromium's commands do, but only among the tabs of the shown
+  // Workspace (maintainer, 2026-12-09): they never select a tab of another
+  // Workspace and never switch. False, so Chromium's command runs, when every
+  // tab of the window is in the shown Workspace.
+  bool OnTabCycleKey(const ui::Accelerator& accelerator);
   // The slide of the tab-list panes (aerie_sidebar::WorkspaceSwitchMotion):
   // BeginPaneSlide keeps the pixels of the outgoing pane in a layer of their
   // own before the lists change, RunPaneSlide moves (or fades) both panes, and

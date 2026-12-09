@@ -202,9 +202,12 @@ size_t AerieSidebarRecentTabs::MaxCards() const {
 bool AerieSidebarRecentTabs::Start(bool backwards) {
   TabStripModel* model = browser_->GetTabStripModel();
   std::vector<int> ids;
+  // Only the tabs of the Workspace the window shows (issue #349): Ctrl+Tab
+  // never goes to a tab of another Workspace.
   for (int id : order_.Order()) {
     tabs::TabInterface* tab = TabOf(id);
-    if (tab && model->GetIndexOfTab(tab) != TabStripModel::kNoTab) {
+    if (tab && model->GetIndexOfTab(tab) != TabStripModel::kNoTab &&
+        host_->IsTabInShownWorkspace(tab)) {
       ids.push_back(id);
     }
   }

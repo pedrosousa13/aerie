@@ -26,10 +26,12 @@ struct NewWorkspaceDefaults {
 };
 
 // The defaults of the next "New workspace", from the names and colours of the
-// Workspaces that exist (in any order). `number` is the lowest N from 1 that no
-// Workspace is named `default_name(N)`, so the number of a removed Workspace is
-// free again. `colour` is the first preset, in the design's order, that no
-// Workspace has; with every preset in use, the presets cycle by the count.
+// Workspaces that exist. `number` is the count after the add (the second
+// Workspace is "Workspace 2"), or the next number after it that no Workspace
+// is named `default_name(N)` with, so a name in use never repeats after a
+// Workspace in the middle is removed. `colour` is the preset at the count in
+// the design's order, or the next one after it that no Workspace has; with
+// every preset in use, the one at the count.
 NewWorkspaceDefaults PickNewWorkspaceDefaults(
     const std::vector<std::string>& names,
     const std::vector<std::string>& colours,

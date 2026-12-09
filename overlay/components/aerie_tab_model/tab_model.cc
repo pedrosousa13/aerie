@@ -28,15 +28,10 @@ TabModel::TabModel(const base::Clock* clock,
   // The Workspace of a fresh profile. Its creation is logged when the read of
   // state.json finds nothing (MergeLoaded), so a stored one is not logged twice.
   base::Time now = clock_->Now();
-  Workspace home;
+  Workspace home = NewWorkspace("Personal", "dusk");
   home.id = kDefaultWorkspaceId;
   home.created = now;
   home.modified = now;
-  home.name = "Personal";
-  home.icon = "ring";
-  home.colour = "dusk";
-  home.theme = "default";
-  home.mode = "default";
   home_workspace_id_ = home.id;
   workspaces_.push_back(std::move(home));
 }

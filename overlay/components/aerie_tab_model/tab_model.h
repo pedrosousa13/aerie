@@ -85,6 +85,10 @@ class TabModel {
   void ForgetWindow(WindowId window);
   // True when some window shows Workspace `id`.
   bool IsActiveInAnyWindow(const std::string& id) const;
+  // Where a window that shows Workspace `id` goes when it is removed: the
+  // Workspace before it in the list, else the one after it, else the home
+  // Workspace (also for an unknown id).
+  std::string NeighbourOf(const std::string& id) const;
 
   const TabRecord* GetTab(const std::string& id) const;
   const FolderRecord* GetFolder(const std::string& id) const;
@@ -215,8 +219,6 @@ class TabModel {
                         const std::string& parent) const;
   void NotifyChanged();
   Workspace* MutableWorkspace(const std::string& id);
-  // The Workspace before `id` in the list, else the one after it.
-  std::string NeighbourOf(const std::string& id) const;
 
   const raw_ptr<const base::Clock> clock_;
   IdGenerator id_generator_;

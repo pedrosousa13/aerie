@@ -94,7 +94,7 @@ TabModelService::TabModelService(Profile* profile)
   // The home Workspace exists from the start, before the Tab Model is read.
   if (!profile_->IsOffTheRecord()) {
     if (std::optional<WorkspaceId> home =
-            WorkspaceId::FromString(active_workspace_id())) {
+            WorkspaceId::FromString(windowless_workspace_id())) {
       aerie_workspaces::WorkspaceList(profile_->GetPrefs()).Add(*home);
     }
   }
@@ -211,7 +211,7 @@ TabModelService* TabModelService::ForWorkspaceWindow(
   return TabModelServiceFactory::GetForProfile(profile);
 }
 
-std::string TabModelService::active_workspace_id() const {
+std::string TabModelService::windowless_workspace_id() const {
 #if BUILDFLAG(AERIE_TEST_WORKSPACES)
   if (!test_active_workspace_.empty()) {
     return test_active_workspace_;
@@ -296,28 +296,10 @@ bool TabModelService::SwitchWorkspace(BrowserWindowInterface* browser,
   return true;
 }
 
-void TabModelService::FollowSelectedTab(BrowserWindowInterface* browser) {
-  if (!browser) {
-    return;
-  }
-  const std::string workspace =
-      WorkspaceOfTab(browser->GetTabStripModel()->GetActiveTab());
-  if (workspace.empty() || !model_.GetWorkspace(workspace)) {
-    return;
-  }
-  model_.SetActiveWorkspace(browser->GetSessionID().id(), workspace);
-}
-
 std::string TabModelService::AddWorkspace(const std::string& name,
                                           const std::string& colour) {
-  Workspace workspace;
-  workspace.name = name;
-  workspace.colour = colour;
-  workspace.icon = "ring";
-  workspace.theme = "default";
-  workspace.mode = "default";
   // The model enforces the cap and the name length; OnWorkspaceAdded lists it.
-  return model_.AddWorkspace(std::move(workspace));
+  return model_.AddWorkspace(NewWorkspace(name, colour));
 }
 
 bool TabModelService::RemoveWorkspace(const std::string& id,
@@ -328,12 +310,7 @@ bool TabModelService::RemoveWorkspace(const std::string& id,
   }
   // No window may show the Workspace while it is erased: each one switches to
   // its neighbour, which selects one of that Workspace's tabs.
-  const std::vector<Workspace>& list = model_.workspaces();
-  auto it = std::ranges::find(list, id, &Workspace::id);
-  const std::string neighbour =
-      it != list.begin() ? std::prev(it)->id
-      : std::next(it) != list.end() ? std::next(it)->id
-                                    : home_workspace_id();
+  const std::string neighbour = model_.NeighbourOf(id);
   for (BrowserWindowInterface* browser : GetAllBrowserWindowInterfaces()) {
     if (browser->GetProfile() == profile_ &&
         model_.active_workspace_id(browser->GetSessionID().id()) == id) {
@@ -361,7 +338,7 @@ bool TabModelService::WorkspaceExists(std::string_view id) const {
   if (!workspace) {
     return false;
   }
-  if (workspace->value() == active_workspace_id() ||
+  if (workspace->value() == windowless_workspace_id() ||
       workspace->value() == home_workspace_id()) {
     return true;
   }
@@ -404,7 +381,7 @@ void TabModelService::OnModelLoaded(LoadStatus status) {
 
 void TabModelService::UnlistWorkspace(const WorkspaceId& workspace_id) {
   if (profile_->IsOffTheRecord() ||
-      workspace_id.value() == active_workspace_id() ||
+      workspace_id.value() == windowless_workspace_id() ||
       workspace_id.value() == home_workspace_id()) {
     return;
   }
@@ -423,7 +400,7 @@ std::vector<WorkspaceId> TabModelService::UsedWorkspaceIds() const {
 bool TabModelService::IsHomeOrActiveWorkspace(
     const WorkspaceId& workspace_id) const {
   return workspace_id.value() == home_workspace_id() ||
-         workspace_id.value() == active_workspace_id() ||
+         workspace_id.value() == windowless_workspace_id() ||
          model_.IsActiveInAnyWindow(workspace_id.value());
 }
 

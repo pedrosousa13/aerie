@@ -5,6 +5,7 @@
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_view.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <string>
@@ -37,6 +38,7 @@
 #include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+#include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
 #include "chrome/browser/ui/views/aerie_adblock/aerie_guard_image.h"
 #include "chrome/browser/ui/views/aerie_adblock/aerie_guard_page_action_controller.h"
 #include "chrome/browser/ui/views/aerie_look/aerie_look.h"
@@ -411,6 +413,11 @@ class AerieSidebarView::SlideObserver : public ui::LayerAnimationObserver {
 // the focus is and while the sidebar is hidden. Mouse back and forward and
 // Alt+Left and Alt+Right are not here: they are page Back and Forward and never
 // switch Workspace.
+//
+// With them, the tab cycling keys, so that they stay inside the shown
+// Workspace: registered after the window's own, they come before Chromium's
+// commands (and after the recent tabs switcher's Ctrl+Tab, which has the
+// high priority). Only a window with Workspaces registers any of them.
 class AerieSidebarView::WorkspaceKeys : public ui::AcceleratorTarget {
  public:
   explicit WorkspaceKeys(AerieSidebarView* view) : view_(view) {}
@@ -423,8 +430,15 @@ class AerieSidebarView::WorkspaceKeys : public ui::AcceleratorTarget {
       return;
     }
     Detach();
+    if (!view_->WorkspaceService()) {
+      return;
+    }
     focus_manager_ = focus_manager;
     for (const ui::Accelerator& key : aerie_workspace_keys::All()) {
+      focus_manager_->RegisterAccelerator(
+          key, ui::AcceleratorManager::kNormalPriority, this);
+    }
+    for (const ui::Accelerator& key : TabCycleKeys()) {
       focus_manager_->RegisterAccelerator(
           key, ui::AcceleratorManager::kNormalPriority, this);
     }
@@ -439,13 +453,31 @@ class AerieSidebarView::WorkspaceKeys : public ui::AcceleratorTarget {
 
   // ui::AcceleratorTarget:
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override {
+    if (std::ranges::find(TabCycleKeys(), accelerator) !=
+        TabCycleKeys().end()) {
+      return view_->OnTabCycleKey(accelerator);
+    }
     return view_->OnWorkspaceKey(accelerator);
   }
   bool CanHandleAccelerators() const override {
-    return view_->model_ != nullptr;
+    return view_->model_ != nullptr && view_->WorkspaceService() != nullptr;
   }
 
  private:
+  // Ctrl+Tab and Ctrl+PageDown go to the next tab, Ctrl+Shift+Tab and
+  // Ctrl+PageUp to the one before: Chromium's IDC_SELECT_NEXT_TAB and
+  // IDC_SELECT_PREVIOUS_TAB keys on Linux and Windows.
+  static const std::vector<ui::Accelerator>& TabCycleKeys() {
+    static const base::NoDestructor<std::vector<ui::Accelerator>> keys(
+        std::vector<ui::Accelerator>{
+            ui::Accelerator(ui::VKEY_TAB, ui::EF_CONTROL_DOWN),
+            ui::Accelerator(ui::VKEY_TAB,
+                            ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN),
+            ui::Accelerator(ui::VKEY_NEXT, ui::EF_CONTROL_DOWN),
+            ui::Accelerator(ui::VKEY_PRIOR, ui::EF_CONTROL_DOWN)});
+    return *keys;
+  }
+
   const raw_ptr<AerieSidebarView> view_;
   raw_ptr<views::FocusManager> focus_manager_ = nullptr;
 };
@@ -720,7 +752,7 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
       base::BindRepeating(&AerieSidebarView::CreateWorkspace,
                           base::Unretained(this))));
   workspace_switcher_->SetVisible(model_ != nullptr &&
-                                  !browser_->GetProfile()->IsOffTheRecord());
+                                  WorkspaceService() != nullptr);
 
   // Bottom bar: the Archive button, and the toolbar's remaining buttons. The toolbar's remaining buttons (extensions, profile, menu)
   // sit in it so that they stay reachable.
@@ -4606,14 +4638,6 @@ void AerieSidebarView::OnTabStripModelChanged(
     ScheduleSync();
   }
   if (selection.active_tab_changed()) {
-    // The window shows the Workspace of the tab it selects (issue #349): a tab
-    // of another Workspace (Ctrl+Tab, a link, a restored tab) switches there.
-    if (auto* service = aerie_tab_model::TabModelServiceFactory::GetForProfile(
-            browser_->GetProfile());
-        service && model_ && browser_->GetType() ==
-                                 BrowserWindowInterface::TYPE_NORMAL) {
-      service->FollowSelectedTab(browser_);
-    }
     UpdateRows();
     UpdateTabStop();
   }
@@ -4653,17 +4677,65 @@ std::string AerieSidebarView::ActiveWorkspaceId() const {
   return model_->active_workspace_id(browser_->GetSessionID().id());
 }
 
+aerie_tab_model::TabModelService* AerieSidebarView::WorkspaceService() const {
+  return aerie_tab_model::TabModelService::ForWorkspaceWindow(browser_);
+}
+
+bool AerieSidebarView::IsTabInShownWorkspace(tabs::TabInterface* tab) const {
+  aerie_tab_model::TabModelService* service = WorkspaceService();
+  return !service || !model_ ||
+         service->WorkspaceOfTab(tab) == ActiveWorkspaceId();
+}
+
+bool AerieSidebarView::OnTabCycleKey(const ui::Accelerator& accelerator) {
+  if (!WorkspaceService() || !model_) {
+    return false;
+  }
+  TabStripModel* strip = browser_->GetTabStripModel();
+  std::vector<int> shown;
+  for (int i = 0; i < strip->count(); ++i) {
+    if (IsTabInShownWorkspace(strip->GetTabAtIndex(i))) {
+      shown.push_back(i);
+    }
+  }
+  if (static_cast<int>(shown.size()) == strip->count()) {
+    // Nothing of another Workspace to step over: Chromium's own command, with
+    // its settings (the most-recently-used order among them).
+    return false;
+  }
+  if (shown.empty()) {
+    return true;
+  }
+  const bool forward = accelerator.key_code() == ui::VKEY_NEXT ||
+                       (accelerator.key_code() == ui::VKEY_TAB &&
+                        !accelerator.IsShiftDown());
+  // Along the strip order and round at the ends, as Chromium's command goes,
+  // over the shown Workspace's tabs only.
+  const int active = strip->active_index();
+  auto after = std::ranges::upper_bound(shown, active);
+  int target;
+  if (forward) {
+    target = after == shown.end() ? shown.front() : *after;
+  } else {
+    auto before = std::ranges::lower_bound(shown, active);
+    target = before == shown.begin() ? shown.back() : *std::prev(before);
+  }
+  if (target != active) {
+    strip->ActivateTabAt(
+        target, TabStripUserGestureDetails(
+                    TabStripUserGestureDetails::GestureType::kKeyboard));
+  }
+  return true;
+}
+
 void AerieSidebarView::SwitchToWorkspace(const std::string& id) {
-  auto* service = aerie_tab_model::TabModelServiceFactory::GetForProfile(
-      browser_->GetProfile());
-  if (service) {
+  if (aerie_tab_model::TabModelService* service = WorkspaceService()) {
     service->SwitchWorkspace(browser_, id);
   }
 }
 
 void AerieSidebarView::CreateWorkspace() {
-  auto* service = aerie_tab_model::TabModelServiceFactory::GetForProfile(
-      browser_->GetProfile());
+  aerie_tab_model::TabModelService* service = WorkspaceService();
   if (!service || !model_) {
     return;
   }
@@ -4695,7 +4767,7 @@ void AerieSidebarView::CreateWorkspace() {
 }
 
 bool AerieSidebarView::OnWorkspaceKey(const ui::Accelerator& accelerator) {
-  if (!model_) {
+  if (!model_ || !WorkspaceService()) {
     return false;
   }
   const std::optional<std::string> target = aerie_workspace_keys::Target(

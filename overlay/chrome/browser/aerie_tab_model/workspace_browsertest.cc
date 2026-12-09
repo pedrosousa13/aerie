@@ -401,7 +401,7 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,
   EXPECT_EQ(
       AerieWorkspacePartition::WorkspaceIdOf(
           instance->GetSecurityPrincipal().GetStoragePartitionConfig()),
-      service_->active_workspace_id());
+      service_->windowless_workspace_id());
 }
 
 IN_PROC_BROWSER_TEST_F(AerieWorkspaceBrowserTest,

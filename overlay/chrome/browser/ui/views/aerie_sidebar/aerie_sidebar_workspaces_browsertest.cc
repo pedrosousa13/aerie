@@ -37,6 +37,8 @@
 #include "chrome/browser/ui/color/aerie/aerie_color_mixer.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/aerie_frame/frame_tint_view.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_recent_tabs.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_recent_tabs_overlay.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_view.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_switcher.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -278,9 +280,10 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   const std::string work = AddWorkspace("Work");
   const std::string home_tab = OpenIn(home_, "/title1.html");
   const std::string work_tab = OpenIn(work, "/title2.html");
-  // Opening a tab in Work selected it, and the window followed.
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return sidebar()->ActiveWorkspaceId() == work; }));
+  // Selecting a tab never switches the window (maintainer, 2026-12-09): it
+  // goes to Work by the switcher.
+  sidebar()->SwitchToWorkspace(work);
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), work);
   sidebar()->EndPaneSlideForTesting();
   EXPECT_EQ(TodayRows(), std::vector<std::string>{work_tab});
 
@@ -357,9 +360,85 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   EXPECT_EQ(
       incognito_model->active_workspace_id(incognito->GetSessionID().id()),
       before);
+  // Nor does its sidebar show the switcher.
+  AerieSidebarView* incognito_sidebar = FindDescendant<AerieSidebarView>(
+      BrowserView::GetBrowserViewForBrowser(incognito)
+          ->vertical_tab_strip_region_view_for_testing());
+  if (incognito_sidebar) {
+    EXPECT_FALSE(incognito_sidebar->workspace_switcher()->GetVisible());
+  }
   // The regular window still has the keys.
   AddWorkspace("Work");
   EXPECT_TRUE(CtrlShift(ui::VKEY_OEM_6));
+}
+
+// Tab cycling stays inside the Workspace the window shows (maintainer,
+// 2026-12-09): Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp go
+// round the shown Workspace's tabs in the strip order, step over the tabs of
+// another Workspace and never switch the window. The recent tabs switcher
+// shows only the shown Workspace's tabs.
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       TabCyclingStaysInsideTheActiveWorkspace) {
+  const std::string work = AddWorkspace("Work");
+  OpenIn(work, "/title1.html");
+  OpenIn(home_, "/title2.html");
+  OpenIn(work, "/title3.html");
+  sidebar()->SwitchToWorkspace(home_);
+  sidebar()->EndPaneSlideForTesting();
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+  std::vector<int> home_tabs;
+  for (int i = 0; i < strip()->count(); ++i) {
+    if (service_->WorkspaceOfTab(strip()->GetTabAtIndex(i)) == home_) {
+      home_tabs.push_back(i);
+    }
+  }
+  ASSERT_EQ(home_tabs.size(), 2u);
+  ASSERT_EQ(strip()->count(), 4);
+  strip()->ActivateTabAt(home_tabs[0]);
+
+  // Along the tab order, as with the recent tabs switcher off.
+  browser()->GetProfile()->GetPrefs()->SetBoolean(
+      aerie_sidebar::kRecentTabSwitcherPref, false);
+  const struct {
+    ui::KeyboardCode key;
+    int flags;
+  } kKeys[] = {
+      {ui::VKEY_TAB, ui::EF_CONTROL_DOWN},
+      {ui::VKEY_TAB, ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN},
+      {ui::VKEY_NEXT, ui::EF_CONTROL_DOWN},
+      {ui::VKEY_PRIOR, ui::EF_CONTROL_DOWN},
+  };
+  for (const auto& press : kKeys) {
+    for (int round = 0; round < 3; ++round) {
+      SCOPED_TRACE(testing::Message() << press.key << " " << press.flags
+                                      << " round " << round);
+      const int before = strip()->active_index();
+      EXPECT_TRUE(PressKey(press.key, press.flags));
+      // The other home tab, every time: never a tab of Work.
+      EXPECT_NE(strip()->active_index(), before);
+      EXPECT_NE(std::ranges::find(home_tabs, strip()->active_index()),
+                home_tabs.end());
+      EXPECT_EQ(ActiveTabWorkspace(), home_);
+      EXPECT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+    }
+  }
+
+  // In Work, the same keys stay among Work's tabs.
+  sidebar()->SwitchToWorkspace(work);
+  sidebar()->EndPaneSlideForTesting();
+  for (int round = 0; round < 3; ++round) {
+    EXPECT_TRUE(PressKey(ui::VKEY_NEXT, ui::EF_CONTROL_DOWN));
+    EXPECT_EQ(ActiveTabWorkspace(), work);
+    EXPECT_EQ(sidebar()->ActiveWorkspaceId(), work);
+  }
+
+  // The recent tabs switcher: its cards are Work's two tabs only.
+  browser()->GetProfile()->GetPrefs()->SetBoolean(
+      aerie_sidebar::kRecentTabSwitcherPref, true);
+  EXPECT_TRUE(PressKey(ui::VKEY_TAB, ui::EF_CONTROL_DOWN));
+  ASSERT_TRUE(sidebar()->recent_tabs()->showing());
+  ASSERT_TRUE(sidebar()->recent_tabs()->overlay());
+  EXPECT_EQ(sidebar()->recent_tabs()->overlay()->card_count(), 2u);
 }
 
 // The frame tint and the focus ring of the address field (the mixer's accent)
@@ -402,8 +481,8 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
                        BackAndForwardNeverSwitch) {
   const std::string work = AddWorkspace("Work");
   OpenIn(work, "/title1.html");
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return sidebar()->ActiveWorkspaceId() == work; }));
+  sidebar()->SwitchToWorkspace(work);
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), work);
   ASSERT_TRUE(content::WaitForLoadStop(strip()->GetActiveWebContents()));
   ASSERT_TRUE(content::NavigateToURL(
       strip()->GetActiveWebContents(),
@@ -426,8 +505,8 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   const std::string work = AddWorkspace("Work");
   AddWorkspace("Side");
   OpenIn(work, "/title1.html");
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return sidebar()->ActiveWorkspaceId() == work; }));
+  sidebar()->SwitchToWorkspace(work);
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), work);
   sidebar()->EndPaneSlideForTesting();
   UseARealWindowSize();
   AerieWorkspaceSwitcher* switcher = sidebar()->workspace_switcher();
@@ -506,8 +585,8 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
       gfx::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
   const std::string work = AddWorkspace("Work");
   OpenIn(work, "/title2.html");
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return sidebar()->ActiveWorkspaceId() == work; }));
+  sidebar()->SwitchToWorkspace(work);
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), work);
   sidebar()->EndPaneSlideForTesting();
   browser_view()->GetWidget()->LayoutRootViewIfNecessary();
 
@@ -623,8 +702,8 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
                        RemovingAWorkspaceLeavesNothingBehind) {
   const std::string work = AddWorkspace("Work");
   const std::string tab = OpenIn(work, "/title1.html");
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return sidebar()->ActiveWorkspaceId() == work; }));
+  sidebar()->SwitchToWorkspace(work);
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), work);
   sidebar()->EndPaneSlideForTesting();
   const aerie_workspaces::WorkspaceId id =
       *aerie_workspaces::WorkspaceId::FromString(work);

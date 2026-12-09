@@ -277,6 +277,16 @@ bool IsDebugHost(std::string_view host) {
 
 }  // namespace
 
+Workspace NewWorkspace(std::string name, std::string colour) {
+  Workspace workspace;
+  workspace.name = std::move(name);
+  workspace.icon = "ring";
+  workspace.colour = std::move(colour);
+  workspace.theme = "default";
+  workspace.mode = "default";
+  return workspace;
+}
+
 bool IsRestorableArchiveUrl(std::string_view url) {
   if (url.size() > url::kMaxURLChars) {
     return false;

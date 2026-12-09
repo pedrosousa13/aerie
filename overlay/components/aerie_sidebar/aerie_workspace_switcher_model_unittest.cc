@@ -71,35 +71,38 @@ std::string DefaultName(int number) {
   return "Workspace " + std::to_string(number);
 }
 
-TEST(WorkspaceSwitcherModelTest, ANewWorkspaceTakesTheFirstFreeNumberAndPreset) {
-  // A fresh profile: only the home Workspace, "Personal" in dusk.
-  NewWorkspaceDefaults first =
+TEST(WorkspaceSwitcherModelTest, ANewWorkspaceIsNumberedAndTakesTheNextPreset) {
+  // A fresh profile: only the home Workspace, "Personal" in dusk. The second
+  // Workspace is "Workspace 2", in the preset after dusk.
+  NewWorkspaceDefaults second =
       PickNewWorkspaceDefaults({"Personal"}, {"dusk"}, DefaultName);
-  EXPECT_EQ(first.number, 1);
-  EXPECT_EQ(first.colour, "tide");
-  NewWorkspaceDefaults next = PickNewWorkspaceDefaults(
-      {"Personal", "Workspace 1", "Workspace 2"}, {"dusk", "tide", "moss"},
+  EXPECT_EQ(second.number, 2);
+  EXPECT_EQ(second.colour, "tide");
+  NewWorkspaceDefaults fourth = PickNewWorkspaceDefaults(
+      {"Personal", "Workspace 2", "Workspace 3"}, {"dusk", "tide", "moss"},
       DefaultName);
-  EXPECT_EQ(next.number, 3);
-  EXPECT_EQ(next.colour, "ember");
+  EXPECT_EQ(fourth.number, 4);
+  EXPECT_EQ(fourth.colour, "ember");
 }
 
-TEST(WorkspaceSwitcherModelTest, ANewWorkspaceReusesWhatARemovedOneFreed) {
-  // "Workspace 2" in moss was removed from the middle: its number and its
-  // preset are free again, and nothing in use repeats.
+TEST(WorkspaceSwitcherModelTest,
+     AfterAMiddleWorkspaceIsRemovedNoNameOrPresetRepeats) {
+  // Personal, Workspace 2 (tide), Workspace 3 (moss), Workspace 4 (ember);
+  // Workspace 2 was removed. By the count alone the next one would be a second
+  // "Workspace 4" in a second ember: it takes the next unused of each.
   NewWorkspaceDefaults defaults = PickNewWorkspaceDefaults(
-      {"Personal", "Workspace 1", "Workspace 3"}, {"dusk", "tide", "ember"},
+      {"Personal", "Workspace 3", "Workspace 4"}, {"dusk", "moss", "ember"},
       DefaultName);
-  EXPECT_EQ(defaults.number, 2);
-  EXPECT_EQ(defaults.colour, "moss");
+  EXPECT_EQ(defaults.number, 5);
+  EXPECT_EQ(defaults.colour, "lilac");
 }
 
 TEST(WorkspaceSwitcherModelTest, ANameTheUserGaveDoesNotTakeANumber) {
   NewWorkspaceDefaults defaults = PickNewWorkspaceDefaults(
-      {"Personal", "Workspace 1 old", "Work"}, {"dusk", "#123456", "tide"},
+      {"Personal", "Workspace 3 old", "Work"}, {"dusk", "#123456", "tide"},
       DefaultName);
-  EXPECT_EQ(defaults.number, 1);
-  EXPECT_EQ(defaults.colour, "moss");
+  EXPECT_EQ(defaults.number, 4);
+  EXPECT_EQ(defaults.colour, "ember");
 }
 
 TEST(WorkspaceSwitcherModelTest, WithEveryPresetInUseThePresetsCycle) {
@@ -109,12 +112,12 @@ TEST(WorkspaceSwitcherModelTest, WithEveryPresetInUseThePresetsCycle) {
                                             "ember", "lilac", "slate",
                                             "sand",  "mint"};
   std::vector<std::string> names = {"Personal"};
-  for (int i = 1; i < 8; ++i) {
+  for (int i = 2; i <= 8; ++i) {
     names.push_back(DefaultName(i));
   }
   NewWorkspaceDefaults ninth =
       PickNewWorkspaceDefaults(names, colours, DefaultName);
-  EXPECT_EQ(ninth.number, 8);
+  EXPECT_EQ(ninth.number, 9);
   EXPECT_EQ(ninth.colour, "dusk");
 }
 
