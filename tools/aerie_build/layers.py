@@ -71,6 +71,14 @@ def _check_rel(rel: str) -> None:
         raise LayerError(f"unsafe tree path: {rel!r}")
 
 
+def _is_safe_rel(rel: str) -> bool:
+    try:
+        _check_rel(rel)
+    except LayerError:
+        return False
+    return True
+
+
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -142,8 +150,12 @@ class Workspace:
         self.reader.staged[rel] = data
 
     def known_paths(self) -> set[str]:
-        """Paths the store or earlier layers know about, apart from the files in the tree."""
-        return set(self.reader.snapshotted) | set(self.reader.staged)
+        """Paths the store or earlier layers know about, apart from the files in the tree.
+
+        A manifest entry that leaves the tree is left out: it cannot be read, and the
+        store skips it with a log line instead of stopping the run.
+        """
+        return {rel for rel in self.reader.snapshotted if _is_safe_rel(rel)} | set(self.reader.staged)
 
     def materialize(self, rels: Iterable[str]) -> None:
         """Write the current content of each path under stage_dir, for external tools."""

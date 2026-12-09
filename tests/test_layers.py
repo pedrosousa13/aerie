@@ -487,6 +487,17 @@ class SubstitutionLayerTest(Fixture):
         self.run_layers()
         self.assertEqual(self.text("chrome/s.grd"), substitution.substitute_grd_text(GRD, fake_fp)[0])
 
+    def test_a_string_file_entry_outside_the_tree_is_skipped_not_a_stop(self):
+        self.run_layers()
+        manifest = self.store / layers.MANIFEST
+        entries = json.loads(manifest.read_text())
+        for rel in ("../outside.grd", "../outside_de.xtb"):
+            entries[rel] = {"present": False, "sha256": None, "mode": None}
+        manifest.write_text(json.dumps(entries))
+        self.run_layers()
+        self.assertIn("Aerie", self.text("chrome/s.grd"))
+        self.assertIn("../outside.grd", json.loads(manifest.read_text()))
+
     def test_ignored_directories_are_left_alone(self):
         self.write("ash/x.grd", GRD)
         self.write("out/Default/y.grd", GRD)
