@@ -254,8 +254,11 @@ class Store:
             raise LayerError(message) from exc
 
     def save(self) -> None:
-        write_atomic(self.dir / MANIFEST, (json.dumps(self.entries, indent=1, sort_keys=True) + "\n").encode())
+        # Directories first: a crash in between leaves a recorded directory with no manifest entry
+        # (harmless, it is removed once empty), never a new manifest entry whose directories are
+        # not recorded (only a new entry records its directories, so they would stay forever).
         write_atomic(self.dir / CREATED_DIRS, (json.dumps(sorted(self.created_dirs), indent=1) + "\n").encode())
+        write_atomic(self.dir / MANIFEST, (json.dumps(self.entries, indent=1, sort_keys=True) + "\n").encode())
 
     def reader(self, tree: Path) -> Reader:
         return Reader(tree, self.files_dir, frozenset(self.entries))

@@ -576,6 +576,27 @@ class StoreCleanupTest(unittest.TestCase):
         self.place_paths({})
         self.assertTrue((outside / "sub").is_dir())
 
+    def test_a_crash_between_the_two_store_files_still_removes_the_new_directories_later(self):
+        real = layers.write_atomic
+        for name in (layers.MANIFEST, layers.CREATED_DIRS):
+            with self.subTest(crash_at=name):
+                shutil.rmtree(self.tree)
+                self.tree.mkdir()
+                shutil.rmtree(self.store, ignore_errors=True)
+                self.place_paths({"a/f": "x"})
+
+                def flaky(path, data, **kw):
+                    if path.name == name:
+                        raise KeyboardInterrupt("simulated interrupt")
+                    real(path, data, **kw)
+
+                with mock.patch.object(layers, "write_atomic", flaky):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.place_paths({"a/f": "x", "b/c/g": "y"})
+                self.place_paths({"a/f": "x", "b/c/g": "y"})
+                self.place_paths({})
+                self.assertFalse((self.tree / "b").exists())
+
     def test_a_missing_manifest_deletes_nothing_and_says_so(self):
         self.place_paths({"a/f": "x"})
         shutil.rmtree(self.store)
