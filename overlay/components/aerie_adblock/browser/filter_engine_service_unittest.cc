@@ -5,6 +5,7 @@
 #include "components/aerie_adblock/browser/filter_engine_service.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -305,8 +306,36 @@ TEST_F(FilterEngineServiceTest, DestroyingTheServiceDuringABuildIsSafe) {
         base::BindLambdaForTesting([&](BuildResult) { replaced = true; }));
     EXPECT_TRUE(builds->HasPendingTask());
   }
-  // The build finishes after the service is gone: its engine is dropped.
+  // The build finishes after the service is gone: its engine is dropped, on
+  // the build sequence, not on the UI thread.
   builds->RunPendingTasks();
+  task_environment_.RunUntilIdle();
+  EXPECT_FALSE(replaced);
+  EXPECT_TRUE(builds->HasPendingTask());
+  builds->RunPendingTasks();
+  EXPECT_FALSE(builds->HasPendingTask());
+}
+
+// The build is done and the swap is posted to the engine's sequence, then the
+// service goes: |callback| never runs, as the header says.
+TEST_F(FilterEngineServiceTest, DestroyingTheServiceBeforeTheSwapAnswersDropsTheCallback) {
+  static const std::string kEngine = SerializedEngine("||ads.example^\n");
+  auto engine_sequence = base::MakeRefCounted<base::TestSimpleTaskRunner>();
+  auto builds = base::MakeRefCounted<base::TestSimpleTaskRunner>();
+  bool replaced = false;
+  auto owned = std::make_unique<FilterEngineService>(engine_sequence);
+  owned->Start(kEngine);
+  engine_sequence->RunPendingTasks();
+  task_environment_.RunUntilIdle();
+  owned->SetBuildTaskRunnerForTesting(builds);
+  owned->ReplaceLists(
+      {{"||other.example^\n", {}}},
+      base::BindLambdaForTesting([&](BuildResult) { replaced = true; }));
+  builds->RunPendingTasks();
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(engine_sequence->HasPendingTask());  // The swap.
+  owned.reset();
+  engine_sequence->RunPendingTasks();
   task_environment_.RunUntilIdle();
   EXPECT_FALSE(replaced);
 }

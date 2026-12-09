@@ -510,8 +510,8 @@ impl<'a> ListFilter<'a> {
 /// match a probe address, so the probe would say no:
 ///
 /// * a host-anchored rule (`@@||host...`, a literal first character);
-/// * a rule whose pattern (the text before the last `$`, as `adblock` splits
-///   it) is plain text: no `*` or `^`, no `|` anchor, not a `/regex/`. `adblock`
+/// * a rule whose pattern (`rule_pattern`: the text before the last `$`, as
+///   `adblock` splits it) is plain text: no `*` or `^`, no `|` anchor, not a `/regex/`. `adblock`
 ///   matches such a pattern as a substring of the lower-case URL, and options
 ///   only narrow it, so it matches a probe address only when the address
 ///   contains it. `@@x123` is not probed; `@@http`, `@@.` and `@@e` are, and
@@ -523,15 +523,14 @@ fn exception_needs_probe(line: &str) -> bool {
     let Some(rest) = line.trim().strip_prefix("@@") else {
         return false;
     };
-    let first = rest.split('$').next().unwrap_or("");
-    if first
+    let pattern = rule_pattern(rest);
+    if pattern
         .strip_prefix("||")
         .and_then(|p| p.chars().next())
         .is_some_and(|c| c.is_ascii_alphanumeric())
     {
         return false;
     }
-    let pattern = rest.rfind('$').map_or(rest, |i| &rest[..i]);
     let plain = !pattern.contains(['*', '^', '|'])
         && !(pattern.len() > 1 && pattern.starts_with('/') && pattern.ends_with('/'));
     if !plain {
@@ -539,6 +538,17 @@ fn exception_needs_probe(line: &str) -> bool {
     }
     let pattern = pattern.to_ascii_lowercase();
     PROBE_URLS.iter().any(|(url, _)| url.contains(pattern.as_str()))
+}
+
+/// The URL pattern of a network rule (the `@@` already cut off): the text
+/// before the last `$`, where `adblock` cuts the options off
+/// (`AbstractNetworkFilter::parse`). `exception_needs_probe` must split as the
+/// engine does, or skipping the probe would not be exact. The other splits
+/// here each err to their own safe side: `split_options` keeps a `$` with a `/`
+/// after it in the pattern (a longer regex to bound), and `option_tokens` reads
+/// after every `$` (more options to refuse).
+fn rule_pattern(rule: &str) -> &str {
+    rule.rfind('$').map_or(rule, |i| &rule[..i])
 }
 
 #[cfg(test)]

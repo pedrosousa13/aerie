@@ -1568,3 +1568,70 @@ fn the_first_party_engine_shares_the_probes_of_the_rebuild() {
     assert!(all.should_block(&built_in_only));
     assert!(!first_party.should_block(&built_in_only));
 }
+
+/// The check of every list shares the rebuild's `budget`; `sanitize_budget`
+/// bounds only the sanitize step after it, as before issue #332. A list whose
+/// check takes longer than `sanitize_budget` still builds.
+#[test]
+fn a_check_longer_than_the_sanitize_budget_still_builds() {
+    let mut list = probed_exception_list(MAX_PROBED_EXCEPTIONS);
+    for i in 0..20_000 {
+        list.push_str(&format!("||ads{i}.example^\n"));
+    }
+    let input = ListInput { bytes: list.as_bytes(), own: false, origin: ListOrigin::BuiltIn };
+    let start = std::time::Instant::now();
+    check_list(list.as_bytes(), std::time::Duration::from_secs(60), ListOrigin::BuiltIn).unwrap();
+    let check_time = start.elapsed();
+    let built = FilterEngine::from_checked_lists_within(
+        [input],
+        std::time::Duration::from_secs(60),
+        check_time / 4,
+    );
+    let (e, checks) = built.unwrap_or_else(|e| panic!("{e:?} (check took {check_time:?})"));
+    assert_eq!(checks[0].network_rules, 20_001 + MAX_PROBED_EXCEPTIONS);
+    assert!(e.should_block(&req("https://ads7.example/a.js", "ads7.example", "news.test", RequestKind::Script, true)));
+}
+
+/// The bundled lists must stay far from `MAX_PROBED_EXCEPTIONS`: past it a
+/// real exception of theirs would be ignored without a word.
+#[test]
+fn the_bundled_lists_need_well_under_the_probe_cap() {
+    for name in ["easylist.txt", "easyprivacy.txt"] {
+        let Some(text) = bundled_list(name) else { return };
+        let before = probe_count();
+        let check = check_list(text.as_bytes(), std::time::Duration::from_secs(600), ListOrigin::BuiltIn).unwrap();
+        let probes = probe_count() - before;
+        assert!(check.network_rules > 10_000, "{name}: is the test still looking at it?");
+        assert!(probes <= MAX_PROBED_EXCEPTIONS / 2, "{name} needs {probes} probes");
+    }
+}
+
+/// Skipping the probe is exact: wherever `exception_needs_probe` says no, the
+/// probe says the rule does not match every address. The lines have more than
+/// one `$`, or a `$` inside what looks like a regex, where the pattern and the
+/// options are easy to split in the wrong place.
+#[test]
+fn skipping_the_probe_never_changes_the_answer() {
+    for line in [
+        "@@||$a$script",
+        "@@||ads.example$x$script",
+        "@@e$x$script",
+        "@@x1$domain=a.example$script",
+        "@@http$x$script",
+        "@@.$third-party$script",
+        "@@/.$/",
+        "@@/x$/$script",
+        "@@aerie$csp=a$b",
+        "@@probe$domain=a/b",
+        "@@x1$removeparam=/q/",
+    ] {
+        if !exception_needs_probe(line) {
+            assert!(!probe_exception(line), "{line} skips the probe but matches every address");
+        }
+    }
+    assert!(!exception_needs_probe("@@||ads.example$x$script"));
+    assert!(!exception_needs_probe("@@e$x$script"));
+    // `adblock` cuts the options at the last `$`: the pattern is `http$x`.
+    assert!(!exception_needs_probe("@@http$x$script"));
+    assert!(exception_needs_probe("@@http$script"));
+}

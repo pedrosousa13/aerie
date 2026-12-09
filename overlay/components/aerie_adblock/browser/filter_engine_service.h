@@ -18,6 +18,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
+#include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/threading/sequence_bound.h"
 #include "components/aerie_adblock/browser/adblock_engine.h"
@@ -149,7 +150,8 @@ class FilterEngineService {
   // the failure and the list's index; the old rules, which keep blocking,
   // stay. A list that is not essential and would take the lists over the size
   // cap, by the size of its text, is left out (BuildResult::skipped). When the
-  // service is destroyed first, |callback| never runs.
+  // service is destroyed first, at any point before |callback| would run, it
+  // never runs, and a finished engine is freed on the build sequence.
   void ReplaceLists(std::vector<ListInput> lists, ReplaceCallback callback);
 
   // Runs the builds of ReplaceLists() on |task_runner| from now on. Tests hold
@@ -269,6 +271,8 @@ class FilterEngineService {
   CosmeticPolicyCallback cosmetic_policy_;
   BlockingLevelPolicyCallback level_policy_;
   bool started_ = false;
+  // The UI sequence, where the service is made and used.
+  SEQUENCE_CHECKER(sequence_checker_);
   base::WeakPtrFactory<FilterEngineService> weak_factory_{this};
 };
 

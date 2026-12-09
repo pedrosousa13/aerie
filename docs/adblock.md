@@ -238,12 +238,16 @@ How it works:
   narrow it, so skipping gives the same answer. `@@x123` is not probed; `@@http`, `@@.` and `@@e`
   are, and are dropped. A list may probe at most 100 rules (`MAX_PROBED_EXCEPTIONS`); the rules
   past the cap that would need a probe are ignored and counted in `ignored_exceptions`, so a list
-  loses an exception, never a block. The bundled lists need 5 (EasyList) and 1 (EasyPrivacy).
-  A rebuild checks and sanitizes each list in one pass, so no line is probed twice, and the
+  loses an exception, never a block. The bundled lists need 5 (EasyList) and 1 (EasyPrivacy);
+  a test fails when either needs more than half the cap, so a list that grows is caught before it
+  loses a real exception.
+  A rebuild judges each line once: the check keeps the lines, and the sanitize step only joins
+  them, so no line is probed twice. The checks share the rebuild's budget; the sanitize step of
+  each list keeps its own `SANITIZE_BUDGET`, as before. The
   first-party engine (custom lists alone) is compiled from that same checked text. A list of
   150 000 `@@x<N>` lines (1.4 MB) took 8 s to check and 16 s per rebuild before; it now checks and
-  builds in about 0.2 s. Known gap: the custom-rules report judges each line alone, so it does not
-  apply the cap; past 100 probed exceptions it can say a rule counts that the engine ignores.
+  builds in about 0.2 s. The custom-rules report applies the cap too, to the same lines in the same
+  order, so it says a rule past the cap is ignored, as the engine does.
 
   Known limit: the probe set is fixed and public, so a rule written to dodge it gets through. A
   rule that matches every address except those five probes (for example `@@.com^`, or a regex

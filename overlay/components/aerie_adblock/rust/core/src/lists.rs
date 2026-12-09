@@ -73,7 +73,7 @@ pub struct ListCheck {
     pub title: Option<String>,
 }
 
-fn looks_like_html(text: &str) -> bool {
+pub(crate) fn looks_like_html(text: &str) -> bool {
     text.lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
@@ -99,8 +99,7 @@ pub fn check_list(
     check_list_with(bytes, Instant::now() + budget, true, MAX_LINE_BYTES, origin)
 }
 
-/// `check_list` with an explicit `deadline` and line cap; the custom-rules
-/// report calls it directly. With `require_rules` false a text with no network
+/// `check_list` with an explicit `deadline` and line cap. With `require_rules` false a text with no network
 /// rule passes too and a line with a NUL byte is skipped, not fatal (the user's
 /// own rules). The other refusals stay.
 pub(crate) fn check_list_with(
@@ -113,20 +112,20 @@ pub(crate) fn check_list_with(
     scan_list(bytes, deadline, require_rules, max_line_bytes, origin, None)
 }
 
-/// `check_list_with` that, when `sanitized` is given, also writes there the
-/// text `sanitize_list_report_with` would keep. The rebuild uses it, so each
+/// `check_list_with` that, when `sanitized` is given, also puts there the
+/// lines `sanitize_list_report_with` would keep. The rebuild uses it, so each
 /// line is judged once, and probed at most once (issue #332): the check and
-/// the text cannot disagree, and a list costs one pass, not two. A list that
-/// passes the check is UTF-8 with no NUL (or, for the user's own rules, its NUL
-/// lines are skipped by both), so the text is the same as the sanitize pass
-/// gives.
-fn scan_list(
-    bytes: &[u8],
+/// the text cannot disagree, and the costly part of a list runs once, not
+/// twice. A list that passes the check is UTF-8 with no NUL (or, for the user's
+/// own rules, its NUL lines are skipped by both), so the lines are those the
+/// sanitize pass keeps.
+fn scan_list<'t>(
+    bytes: &'t [u8],
     deadline: Instant,
     require_rules: bool,
     max_line_bytes: usize,
     origin: ListOrigin<'_>,
-    mut sanitized: Option<&mut String>,
+    mut sanitized: Option<&mut Vec<&'t str>>,
 ) -> Result<ListCheck, ListError> {
     if bytes.len() > MAX_LIST_BYTES {
         return Err(ListError::TooLarge);
@@ -164,10 +163,9 @@ fn scan_list(
         if let Ok(ParsedLine::Network(_)) = parse_filter(line, false, parse_options()) {
             network_rules += 1;
         }
-        if let Some(out) = sanitized.as_deref_mut() {
+        if let Some(kept) = sanitized.as_deref_mut() {
             if keeps_line(line) {
-                out.push_str(line);
-                out.push('\n');
+                kept.push(line);
             }
         }
     }
@@ -224,19 +222,18 @@ impl FilterEngine {
     }
 
     /// `from_checked_lists_with`, and `sanitize_budget` is the time each list
-    /// gets on top of the shared `budget`. Running out of either is
-    /// `ListError::Timeout`, so a list is never built from a truncated text.
+    /// gets for its sanitize step after its check. The checks of all the lists
+    /// share `budget`; the sanitize steps do not count against it. Running out
+    /// of either is `ListError::Timeout`, so a list is never built from a
+    /// truncated text.
     pub(crate) fn from_checked_lists_within<'a>(
         lists: impl IntoIterator<Item = ListInput<'a>>,
         budget: Duration,
         sanitize_budget: Duration,
     ) -> Result<(Self, Vec<ListCheck>), (usize, ListError)> {
-        let (texts, checks) = checked_texts(lists, budget, sanitize_budget)?;
-        let mut set = FilterSet::new(false);
-        for text in texts {
-            set.add_filter_list(text, parse_options());
-        }
-        Ok((Self::from_filter_set(set), checks))
+        let lists = lists.into_iter().map(|list| (list, false));
+        let (all, _, checks) = Self::from_checked_lists_split_within(lists, budget, sanitize_budget)?;
+        Ok((all, checks))
     }
 
     /// Like `from_checked_lists_with`, and also builds, from the same checked
@@ -247,12 +244,18 @@ impl FilterEngine {
         lists: impl IntoIterator<Item = (ListInput<'a>, bool)>,
         budget: Duration,
     ) -> Result<(Self, Self, Vec<ListCheck>), (usize, ListError)> {
-        let mut marked = Vec::new();
-        let inputs = lists.into_iter().map(|(list, second)| {
-            marked.push(second);
-            list
-        });
-        let (texts, checks) = checked_texts(inputs, budget, SANITIZE_BUDGET)?;
+        Self::from_checked_lists_split_within(lists, budget, SANITIZE_BUDGET)
+    }
+
+    /// `from_checked_lists_split` with the sanitize budget of
+    /// `from_checked_lists_within`.
+    fn from_checked_lists_split_within<'a>(
+        lists: impl IntoIterator<Item = (ListInput<'a>, bool)>,
+        budget: Duration,
+        sanitize_budget: Duration,
+    ) -> Result<(Self, Self, Vec<ListCheck>), (usize, ListError)> {
+        let (inputs, marked): (Vec<ListInput<'a>>, Vec<bool>) = lists.into_iter().unzip();
+        let (texts, checks) = checked_texts(inputs, budget, sanitize_budget)?;
         let mut all = FilterSet::new(false);
         let mut second = FilterSet::new(false);
         for (text, also_second) in texts.into_iter().zip(marked) {
@@ -265,9 +268,12 @@ impl FilterEngine {
     }
 }
 
-/// Check every list and keep its sanitized text, in one pass per list
-/// (`scan_list`). The lists share `budget`; each also gets at most
-/// `sanitize_budget`. On a failure the error carries the index of the list.
+/// Check every list, then sanitize it, as `check_list_with` and
+/// `sanitize_list_report_until` would, but with each line judged (and probed)
+/// once: the check keeps the lines (`scan_list`), and the sanitize step joins
+/// them into the text. The checks share `budget`, one deadline for all the
+/// lists; each sanitize step gets `sanitize_budget` of its own, from when its
+/// check ends. On a failure the error carries the index of the list.
 fn checked_texts<'a>(
     lists: impl IntoIterator<Item = ListInput<'a>>,
     budget: Duration,
@@ -282,10 +288,18 @@ fn checked_texts<'a>(
         } else {
             MAX_LINE_BYTES
         };
-        let list_deadline = deadline.min(Instant::now() + sanitize_budget);
-        let mut text = String::with_capacity(list.bytes.len());
-        let check = scan_list(list.bytes, list_deadline, !list.own, max_line, list.origin, Some(&mut text))
+        let mut kept = Vec::new();
+        let check = scan_list(list.bytes, deadline, !list.own, max_line, list.origin, Some(&mut kept))
             .map_err(|e| (index, e))?;
+        let sanitize_deadline = Instant::now() + sanitize_budget;
+        let mut text = String::with_capacity(list.bytes.len());
+        for line in kept {
+            if Instant::now() >= sanitize_deadline {
+                return Err((index, ListError::Timeout));
+            }
+            text.push_str(line);
+            text.push('\n');
+        }
         texts.push(text);
         checks.push(check);
     }

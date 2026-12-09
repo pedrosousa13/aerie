@@ -181,18 +181,21 @@ FilterEngineService::FilterEngineService(
       on_load_failure_(std::move(on_load_failure)) {}
 
 FilterEngineService::~FilterEngineService() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (g_process_instance == this) {
     g_process_instance = nullptr;
   }
 }
 
 void FilterEngineService::SetAsProcessInstance() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(!g_process_instance || g_process_instance == this);
   g_process_instance = this;
 }
 
 
 void FilterEngineService::Start(std::string_view data) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (started_) {
     return;
   }
@@ -210,34 +213,53 @@ void FilterEngineService::Start(std::string_view data) {
 
 void FilterEngineService::ReplaceLists(std::vector<ListInput> lists,
                                        ReplaceCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   build_task_runner_->PostTaskAndReplyWithResult(
       FROM_HERE, base::BindOnce(&BuildEngine, std::move(lists)),
       base::BindOnce(
-          [](base::WeakPtr<FilterEngineService> self, ReplaceCallback callback,
-             BuiltEngine built) {
+          [](base::WeakPtr<FilterEngineService> self,
+             scoped_refptr<base::SequencedTaskRunner> build_task_runner,
+             ReplaceCallback callback, BuiltEngine built) {
             if (self) {
               self->OnBuilt(std::move(callback), std::move(built.engine),
                             std::move(built.result));
+              return;
+            }
+            // The service is gone. Freeing a compiled engine takes time:
+            // not on the UI thread.
+            if (built.engine) {
+              build_task_runner->DeleteSoon(FROM_HERE, std::move(built.engine));
             }
           },
-          weak_factory_.GetWeakPtr(), std::move(callback)));
+          weak_factory_.GetWeakPtr(), build_task_runner_,
+          std::move(callback)));
 }
 
 void FilterEngineService::OnBuilt(ReplaceCallback callback,
                                   std::unique_ptr<AdblockEngine> engine,
                                   BuildResult result) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   host_.AsyncCall(&Host::Install)
       .WithArgs(std::move(engine))
-      .Then(base::BindOnce(std::move(callback), std::move(result)));
+      .Then(base::BindOnce(
+          [](base::WeakPtr<FilterEngineService> self, ReplaceCallback callback,
+             BuildResult result) {
+            if (self) {
+              std::move(callback).Run(std::move(result));
+            }
+          },
+          weak_factory_.GetWeakPtr(), std::move(callback), std::move(result)));
 }
 
 void FilterEngineService::SetExceptions(std::set<std::string> hosts) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   exceptions_ = std::move(hosts);
   ReleaseHeldRequests();
 }
 
 void FilterEngineService::SetSessionExceptions(SessionKey session,
                                                std::set<std::string> hosts) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (session.is_regular()) {
     return;  // Regular profiles use SetExceptions().
   }
@@ -261,6 +283,7 @@ bool FilterEngineService::IsExcepted(std::string_view host,
 }
 
 void FilterEngineService::ReleaseHeldRequests() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   holding_ = false;
   auto held = std::move(held_);
   held_.clear();
@@ -275,6 +298,7 @@ void FilterEngineService::ReleaseHeldRequests() {
 }
 
 void FilterEngineService::SetBlockedRequestCallback(BlockedCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   blocked_callback_ = std::move(callback);
 }
 
@@ -288,6 +312,7 @@ void FilterEngineService::RecordBlocked(
 
 void FilterEngineService::ShouldBlock(ClassifiedRequest request,
                                       VerdictCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (holding_) {
     held_.emplace_back(std::move(request), std::move(callback));
     return;
@@ -308,6 +333,7 @@ void FilterEngineService::GetCosmeticStylesheet(const GURL& top_level_url,
                                                 const GURL& page_url,
                                                 StylesheetCallback callback,
                                                 SessionKey session) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (holding_) {
     held_cosmetic_.push_back(base::BindOnce(
         &FilterEngineService::GetCosmeticStylesheet, base::Unretained(this),
@@ -330,6 +356,7 @@ void FilterEngineService::GetGenericStylesheet(const GURL& top_level_url,
                                                std::string ids,
                                                StylesheetCallback callback,
                                                SessionKey session) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (holding_) {
     held_cosmetic_.push_back(base::BindOnce(
         &FilterEngineService::GetGenericStylesheet, base::Unretained(this),
@@ -374,6 +401,7 @@ bool FilterEngineService::IsCosmeticFilteringEnabled(
 }
 
 void FilterEngineService::OnLoaded(bool ok, base::TimeDelta elapsed) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   base::UmaHistogramBoolean("Aerie.Adblock.EngineLoadSuccess", ok);
   if (!ok) {
     LOG(ERROR) << "aerie_adblock: the filter engine could not be loaded";

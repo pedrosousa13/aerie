@@ -438,3 +438,29 @@ fn the_engine_built_from_the_raw_text_agrees_with_the_report() {
         from_report.cosmetic_stylesheet("https://a.test/")
     );
 }
+
+/// The report and the engine apply `MAX_PROBED_EXCEPTIONS` in the same order
+/// (issue #332): the exceptions past the cap that need a probe are ignored by
+/// both, and the report says so.
+#[test]
+fn the_report_applies_the_probe_cap_as_the_engine_does() {
+    let extra = 3;
+    let mut text = String::from("||ads.example^\n");
+    for i in 0..crate::MAX_PROBED_EXCEPTIONS + extra {
+        text.push_str(&format!("@@/zz{i}q*.js\n"));
+    }
+    let rules = analyze(&text);
+    assert_eq!(rules.network_rules, 1 + crate::MAX_PROBED_EXCEPTIONS);
+    assert_eq!(rules.ignored_exceptions, extra);
+    let first_ignored = crate::MAX_PROBED_EXCEPTIONS + 2;
+    assert_eq!(
+        reasons(&rules),
+        (first_ignored..first_ignored + extra)
+            .map(|line| (line, RuleReason::MatchesEveryAddress))
+            .collect::<Vec<_>>()
+    );
+    let (_, checks) =
+        FilterEngine::from_checked_lists_with([own(rules.text.as_bytes())], BUDGET).unwrap();
+    assert_eq!(checks[0].ignored_exceptions, 0);
+    assert_eq!(checks[0].network_rules, rules.network_rules);
+}
