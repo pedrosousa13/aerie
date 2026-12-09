@@ -227,8 +227,10 @@ fn has_positive_domain_option(line: &str) -> bool {
 }
 
 /// Splits a network rule (the `@@` already cut off) into its pattern and its
-/// `$options`. Options follow the last `$` and never contain a `/`; without
-/// them the whole line is the pattern.
+/// `$options`, the text after the last `$`. When that text holds a `/`, it is
+/// taken as part of the pattern (a `/regex/` may hold a `$`), and the line has
+/// no options: an option value with a `/` (`$removeparam=/re/`) hides them
+/// all. `option_tokens` is the scan that does not miss them.
 fn split_options(line: &str) -> (&str, Option<&str>) {
     match line.rfind('$') {
         Some(i) if !line[i + 1..].contains('/') => (&line[..i], Some(&line[i + 1..])),
@@ -346,36 +348,51 @@ impl ListOrigin<'_> {
     }
 }
 
+/// Every `,`-separated token after any `$` of a network rule: its options,
+/// and maybe some text that is not one. Not `split_options`: an option value
+/// may hold a `/` (`$removeparam=/re/,badfilter`,
+/// `$csp=... https://x,domain=com`), and then that finds no options at all.
+/// Only for `ListOrigin::refuses`, where a false match only drops a rule from
+/// a list Aerie does not ship.
+fn option_tokens(line: &str) -> impl Iterator<Item = &str> {
+    line.split('$').skip(1).flat_map(|tail| tail.split(','))
+}
+
 /// Is this a network rule with the `$badfilter` option?
 fn is_badfilter_rule(line: &str) -> bool {
     let line = line.trim();
     if line.starts_with('!') || !matches!(classify_line(line), LineKind::Network) {
         return false;
     }
-    // Not `split_options`: an option value may hold a `/`
-    // (`$removeparam=/re/,badfilter`, `$csp=... https://x,badfilter`), and
-    // then it finds no options at all. Any `,`-separated token after any `$`
-    // counts; a false match only drops a rule from a list Aerie does not ship.
-    line.split('$').skip(1).any(|tail| {
-        tail.split(',')
-            .any(|option| option.trim().eq_ignore_ascii_case("badfilter"))
-    })
+    option_tokens(line).any(|option| option.trim().eq_ignore_ascii_case("badfilter"))
 }
 
 /// The names that scope an exception rule: the host of its `||host` anchor and
 /// each positive `$domain=` (or `from=`) entry, in lower case, without a
-/// trailing dot (and the host without a leading `*` or dot). Entity entries (`site.*`) are left out: they name a site on
-/// every suffix, not a suffix. Nothing for a line that is not an exception.
+/// trailing dot. The host is the dotted part after its last `*`
+/// (`||ads*.example.com^` is `example.com`), without a leading dot; when no
+/// dot is left there, it is the part before the first `*`. Entity entries
+/// (`site.*`) are left out: they name a site on every suffix, not a suffix.
+/// Nothing for a line that is not an exception.
 fn line_scope_names(line: &str) -> impl Iterator<Item = String> + '_ {
-    let rule = line.trim().strip_prefix("@@");
-    let (pattern, options) = rule.map(split_options).unwrap_or(("", None));
+    let rule = line.trim().strip_prefix("@@").unwrap_or("");
+    let pattern = rule.split('$').next().unwrap_or("");
+    let options = option_tokens(rule);
     let host = pattern.strip_prefix("||").and_then(|rest| {
         // `||*.com^`, `||.com^` and `||*com^` reach every host on `com`: a
         // leading wildcard or dot adds nothing to the scope.
         let rest = rest.trim_start_matches(['*', '.']);
-        let end = rest
-            .find(['^', '/', '*', '|', ':', '?', '$'])
+        let token_end = rest
+            .find(['^', '/', '|', ':', '?', '$'])
             .unwrap_or(rest.len());
+        // `||ads*.example.com^` reaches only hosts on `example.com`.
+        if let Some((_, tail)) = rest[..token_end].rsplit_once('*') {
+            let tail = tail.trim_start_matches('.');
+            if tail.contains('.') {
+                return Some(tail);
+            }
+        }
+        let end = rest[..token_end].find('*').unwrap_or(token_end);
         let host = &rest[..end];
         // `||ads.*` is a label prefix (`ads.` then anything), not a suffix.
         if host.ends_with('.') && rest[end..].starts_with('*') {
@@ -384,8 +401,6 @@ fn line_scope_names(line: &str) -> impl Iterator<Item = String> + '_ {
         Some(host)
     });
     let domains = options
-        .into_iter()
-        .flat_map(|options| options.split(','))
         .filter_map(|option| {
             option
                 .strip_prefix("domain=")

@@ -100,7 +100,7 @@ pub fn check_list(
 }
 
 /// `check_list` with an explicit `deadline` and line cap; the rebuild
-/// (`from_checked_lists_with`) and the custom-rules report call it directly.
+/// (`from_checked_lists_within`) and the custom-rules report call it directly.
 /// With `require_rules` false a text with no network rule passes too and a
 /// line with a NUL byte is skipped, not fatal (the user's own rules). The
 /// other refusals stay.

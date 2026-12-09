@@ -241,7 +241,10 @@ How it works:
   - Exception rules whose `||host` anchor, or any positive `$domain=` (or `from=`) entry, is a
     public suffix: `@@||com^`, `@@||co.uk^`, `@@$domain=com|net|org`, `@@$script,domain=com`,
     `@@$domain=uk`. A leading `*` or dot on the host adds nothing (`@@||*.com^` and `@@||.com^`
-    count as `@@||com^`). A name with no dot always counts. The core has no suffix list: it lists the
+    count as `@@||com^`). A `*` inside the host scopes it to the dotted part after the last `*`
+    (`@@||ads*.example.com^` is `example.com`, so it is kept). The `$domain=` entries are found
+    after any `$` too, also when another option holds a `/`
+    (`@@||x^$removeparam=/re/,domain=com` is ignored). A name with no dot always counts. The core has no suffix list: it lists the
     names with a dot (`exception_scope_names`), the browser asks `//net`'s registry
     (`HostIsRegistryIdentifier`, private registries included, so `github.io` counts too; an IP
     address does not), and passes back the suffixes. Entity entries (`domain=site.*`) are not

@@ -683,8 +683,13 @@ fn scoped_exceptions_in_a_downloaded_list_are_still_honoured() {
     let list = "\
 ||ads.example^
 ||cdn.example.com^
+||ads1.example.com^
+||cdn-1.example.net^
 @@||cdn.example.com^
 @@||ads.example^$domain=news.example.com
+@@||ads*.example.com^
+@@||cdn-*.example.net^
+@@$domain=shop.example.org
 ";
     let (ignored, reported, e) = downloaded(list);
     assert_eq!(ignored, 0);
@@ -695,6 +700,23 @@ fn scoped_exceptions_in_a_downloaded_list_are_still_honoured() {
     assert!(!blocked("https://ads.example/a.js", "ads.example", "www.news.example.com"));
     assert!(blocked("https://ads.example/a.js", "ads.example", "news.com"));
     assert!(blocked("https://ads.example/a.js", "ads.example", "other.example.com"));
+    assert!(!blocked("https://ads1.example.com/a.js", "ads1.example.com", "news.com"));
+    assert!(!blocked("https://cdn-1.example.net/a.js", "cdn-1.example.net", "news.com"));
+    assert!(!blocked("https://ads.example/a.js", "ads.example", "shop.example.org"));
+}
+
+#[test]
+fn a_public_suffix_domain_after_an_option_with_a_slash_is_still_ignored_in_a_downloaded_list() {
+    for bad in [
+        "@@||x.example^$removeparam=/a/,domain=com",
+        "@@||x.example^$csp=default-src https://x,domain=com",
+        "@@||x.example^$removeparam=/a/,domain=co.uk",
+    ] {
+        let list = format!("||ads.example^\n{bad}\n");
+        let (ignored, reported, _) = downloaded(&list);
+        assert_eq!(ignored, 1, "{bad}: check count");
+        assert_eq!(reported, [bad], "{bad}: rebuild report");
+    }
 }
 
 #[test]
