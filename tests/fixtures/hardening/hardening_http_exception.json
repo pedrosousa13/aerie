@@ -239,7 +239,7 @@
    }
   },
   {
-   "name": "real_train_issue305_second_host_net_error",
+   "name": "real_train131full3_second_host_net_error",
    "expect": "fail",
    "detail_contains": "not an exception leak",
    "real": "Recorded on a real Aerie build, run 3 of the #131 full Bench runs (bench-131/full-3/results.json). Its fixture requests and NetLog hold no http request for other.bench.test: only the https upgrade attempt, which failed with -107 as in the passing runs 1 and 2.",

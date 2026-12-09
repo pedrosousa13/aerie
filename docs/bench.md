@@ -770,10 +770,9 @@ Notes:
   `hardening_pref_defaults` covers it through the preloading pref.
 - A check that cannot show its own negative control fails. It never passes
   because nothing was seen.
-- The HTTPS-only warning page is a navigation that fails with
-  `ERR_BLOCKED_BY_CLIENT`. CDP reports the failure before the error page is in
-  place, so after a failed navigation the HTTPS checks wait until
-  `chrome-error://chromewebdata/` has loaded before they read the page (issue #305).
+- After a failed navigation, the HTTPS checks wait for a new error page before
+  they read the page (issue #305). `ERROR_PAGE_JS` in
+  `tools/aerie_bench/checks/hardening/common.py` explains why.
 - `tests/fixtures/hardening/*.json` hold the observations that `judge()` is
   tested against. They were written from what each browser feature is meant to
   do, before a hardened build existed. Replace them with observations from a

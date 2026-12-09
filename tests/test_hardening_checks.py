@@ -889,6 +889,82 @@ class FingerprintPopupTest(unittest.TestCase):
         self.assertTrue(fake.opened and all(gesture for _, gesture in fake.opened), "window.open needs a user gesture")
 
 
+class DelayedErrorPage(FakeSession):
+    """A FakeSession whose failed navigations commit their error page late, as in Chromium: CDP reports the
+    error while the previous document is still in place, and the error page commits only while something
+    waits for it. ``marked`` is a flag on the current document; a newly committed document does not carry it."""
+
+    def __init__(self, pages, **kwargs):
+        super().__init__(pages, **kwargs)
+        self.current = {}
+        self.pending = None
+        self.marked = False
+
+    def navigate_url(self, url, wait=None):
+        previous = self.current
+        nav = super().navigate_url(url, wait)
+        if nav["error"]:
+            self.pending, self.current = dict(self.current), previous
+        else:
+            self.pending, self.marked = None, False
+        return nav
+
+    def evaluate(self, expression, await_promise=False, user_gesture=False):
+        if expression == common.MARK_DOCUMENT_JS:
+            self.marked = True
+            return True
+        return super().evaluate(expression, await_promise, user_gesture)
+
+    def error_page_ready(self):
+        state = (self.current or {}).get("state") or {}
+        return state.get("href") == "chrome-error://chromewebdata/" and not self.marked
+
+    def wait_for(self, expression, timeout=15.0, interval=0.25):
+        if expression != common.ERROR_PAGE_JS:
+            return super().wait_for(expression, timeout, interval)
+        for _ in range(2):  # poll, let the pending document commit, poll again
+            if self.error_page_ready():
+                return True
+            if self.pending is not None:
+                self.current, self.pending, self.marked = self.pending, None, False
+        return False
+
+
+class StaleErrorPageTest(unittest.TestCase):
+    """Issue #305: back-to-back failed navigations. The first leaves a chrome-error page; the second must not
+    be read from it."""
+
+    WARNING = {"title": "Site is not secure", "href": "chrome-error://chromewebdata/", "interstitial": True,
+               "type": "HTTPS_ONLY", "proceed_visible": True}
+    REFUSED = {"title": "127.0.0.2", "href": "chrome-error://chromewebdata/", "interstitial": False}
+
+    def test_a_stale_error_page_does_not_end_the_wait(self):
+        fake = DelayedErrorPage({
+            "strict.bench.test": {"error": "net::ERR_BLOCKED_BY_CLIENT", "state": self.WARNING},
+            "127.0.0.2": {"error": "net::ERR_CONNECTION_REFUSED", "state": self.REFUSED},
+        })
+        first = common.navigate_state(fake, "http://strict.bench.test:41000/index.html")
+        second = common.navigate_state(fake, "http://127.0.0.2:41000/index.html")
+        self.assertEqual(first["outcome"], "interstitial")
+        self.assertEqual(second["state"], self.REFUSED)
+        self.assertEqual(second["outcome"], "net_error")
+        self.assertTrue(second["error_page"])
+
+    def test_the_wait_expression_is_false_on_the_marked_document_and_true_on_a_new_one(self):
+        script = f"""
+const run = (win, expr) => new Function('window', 'location', 'document', 'return (' + expr + ')')(
+  win, win.location, win.document);
+const page = () => ({{location: {{href: 'chrome-error://chromewebdata/'}}, document: {{readyState: 'complete'}}}});
+const old = page();
+run(old, {json.dumps(common.MARK_DOCUMENT_JS)});
+console.log(JSON.stringify([!!run(old, {json.dumps(common.ERROR_PAGE_JS)}),
+                            !!run(page(), {json.dumps(common.ERROR_PAGE_JS)})]));
+"""
+        proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout), [False, True])
+
+
 class HttpExceptionSecondHostTest(unittest.TestCase):
     """Issue #305: what the second host ended in decides the failure text."""
 
@@ -916,40 +992,35 @@ class HttpExceptionSecondHostTest(unittest.TestCase):
 
 
 class HttpExceptionDriverTest(unittest.TestCase):
-    """Issue #305: the HTTPS-only warning page is a navigation that fails with ERR_BLOCKED_BY_CLIENT. CDP
-    reports that failure before the error page is in place, so a probe sent at once can read the page
-    that was there before. The check must wait for the error page, not read whatever is there."""
+    """Issue #305: the check must wait for the warning page, not read the page that was there before
+    (see ERROR_PAGE_JS in common.py)."""
 
     WARNING = {"title": "Site is not secure", "href": "chrome-error://chromewebdata/", "interstitial": True,
                "type": "HTTPS_ONLY", "proceed_visible": True}
 
-    class Browser:
-        """Settings list, exception per host, and a warning page that appears only once the error document
-        has committed: until something waits for it, a probe reads the previous page."""
+    class Browser(DelayedErrorPage):
+        """Settings list and an exception per host. With ``leak``, allowing one host opens every host."""
 
         def __init__(self, leak=False):
-            self.fixtures = FakeFixtures()
             self.allowed, self.leak = set(), leak
-            self.document = {"title": "", "href": "about:blank", "interstitial": False}
-            self.pending = None
-            self.host = None
+            super().__init__({"chrome://": {}, "bench.test": {"on_navigate": self.open, "on_click": self.allow}})
 
-        def navigate_url(self, url, wait=None):
-            self.document = {"title": "", "href": "about:blank", "interstitial": False}
-            if url.startswith("chrome://"):
-                self.host = None
-                return {"url": url, "error": None}
+        def open(self, s):
+            url = self.log[-1]
             self.host = url.split("//")[1].split(":")[0]
-            if self.host in self.allowed or self.leak and self.allowed:
+            if self.host in self.allowed or (self.leak and self.allowed):
                 self.fixtures.requests.append({"host": url.split("//")[1].split("/")[0], "path": "/index.html"})
-                self.document = {"title": common.FIXTURE_TITLE, "href": url, "interstitial": False}
-                return {"url": url, "error": None}
-            self.pending = dict(HttpExceptionDriverTest.WARNING)
-            return {"url": url, "error": "net::ERR_BLOCKED_BY_CLIENT"}
+                self.current.update(error=None, clickable=False,
+                                    state={"title": common.FIXTURE_TITLE, "href": url, "interstitial": False})
+            else:
+                self.current.update(error="net::ERR_BLOCKED_BY_CLIENT", clickable=True, loads_after_click=True,
+                                    state=dict(HttpExceptionDriverTest.WARNING))
 
-        def _commit(self):
-            if self.pending:
-                self.document, self.pending = self.pending, None
+        def allow(self, s):
+            self.allowed.add(self.host)
+            self.fixtures.requests.append({"host": f"{self.host}:41000", "path": "/index.html"})
+            self.current.update(clickable=False,
+                                state={"title": common.FIXTURE_TITLE, "href": "http://x/", "interstitial": False})
 
         def evaluate(self, expression, await_promise=False, user_gesture=False):
             if "deepQueryAll(document, '.http-exception')" in expression:
@@ -957,24 +1028,7 @@ class HttpExceptionDriverTest(unittest.TestCase):
             if "remove-http-exception" in expression:
                 self.allowed.discard(https.EXCEPTION_HOST)
                 return True
-            if "#proceed-button" in expression and "click()" in expression:
-                if not self.document.get("interstitial"):
-                    return False
-                self.allowed.add(self.host)
-                self.fixtures.requests.append({"host": f"{self.host}:41000", "path": "/index.html"})
-                self.document = {"title": common.FIXTURE_TITLE, "href": "http://x/", "interstitial": False}
-                return True
-            if expression.startswith("(() => {\n  const proceed"):
-                return dict(self.document)
-            return None
-
-        def wait_for(self, expression, timeout=15.0, interval=0.25):
-            if "chrome-error://" in expression:
-                self._commit()
-                return True
-            if expression.startswith("document.title ==="):
-                return self.document.get("title") == common.FIXTURE_TITLE
-            return True
+            return super().evaluate(expression, await_promise, user_gesture)
 
     def run_check(self, browser):
         with unittest.mock.patch("time.sleep"):

@@ -11,6 +11,7 @@ from .common import (DEEP_JS, FIXTURE_TITLE, HardeningCheck, Verdict, fixture_hi
 
 SETTINGS_URL = "chrome://settings/privacy/hardening"
 CLICKJACK_WAIT = 0.8  # the warning page ignores clicks for 500 ms after it loads
+LOAD_AFTER_CLICK_WAIT = 10.0  # seconds for the http page to load after Continue to site
 
 # Each check uses its own names: an exception that one check creates must not change another's result.
 STRICT_HOST = "strict.bench.test"
@@ -65,7 +66,8 @@ class HttpsOnly(HardeningCheck):
         loaded = False
         if first["outcome"] == "interstitial":
             clicked = bool(session.evaluate(CLICK_PROCEED_JS))
-            loaded = bool(clicked and session.wait_for(f"document.title === {FIXTURE_TITLE!r}", timeout=10))
+            loaded = bool(clicked and session.wait_for(f"document.title === {FIXTURE_TITLE!r}",
+                                                       timeout=LOAD_AFTER_CLICK_WAIT))
         return {"host": host, "first": first, "hits_before_click": before,
                 "click": {"clicked": clicked, "loaded": loaded},
                 "hits_after_click": len(fixture_hits(session, host, "/index.html"))}
@@ -149,7 +151,8 @@ class HttpException(HardeningCheck):
         first = navigate_state(session, f"http://{host}:{port}/index.html")
         time.sleep(CLICKJACK_WAIT)
         clicked = bool(session.evaluate(CLICK_PROCEED_JS)) if first["outcome"] == "interstitial" else False
-        loaded = bool(clicked and session.wait_for(f"document.title === {FIXTURE_TITLE!r}", timeout=10))
+        loaded = bool(clicked and session.wait_for(f"document.title === {FIXTURE_TITLE!r}",
+                                                   timeout=LOAD_AFTER_CLICK_WAIT))
         other_nav = navigate_state(session, f"http://{other}:{port}/index.html")
         other_hits = len(fixture_hits(session, f"{other}:{port}", "/index.html"))
         list_after_click = read_exceptions(session)
@@ -174,11 +177,11 @@ class HttpException(HardeningCheck):
                             f"and the first load was {obs['first']}")
         if not (obs["clicked"] and obs["loaded_after_click"]):
             return "fail", "one click on Continue to site did not load the page over http"
-        other, other_site = obs["other_host"], obs["other_site"]
+        other, other_site, other_hits = obs["other_host"], obs["other_site"], obs.get("other_hits", 0)
         # A leak is a page that opened: it loaded, or its http request reached the fixture server.
-        if other_site == "loaded" or obs.get("other_hits", 0):
+        if other_site == "loaded" or other_hits:
             return "fail", (f"allowing {host} also opened {other} ({other_site}, "
-                            f"{obs.get('other_hits', 0)} http request(s) reached the server); "
+                            f"{other_hits} http request(s) reached the server); "
                             "exceptions must be per site")
         if other_site == "net_error":
             return "fail", (f"{other} ended in a network error ({obs.get('other_error')}), not the warning "

@@ -109,16 +109,27 @@ def classify(nav_error: str | None, state: dict | None) -> str:
 
 
 # A failed navigation (also the HTTPS-only warning page, which is a navigation cancelled with
-# ERR_BLOCKED_BY_CLIENT) ends in an error document at this URL. CDP answers Page.navigate with the error
-# before that document is in place, so a probe sent at once can read the page that was there before
-# (issue #305). Wait until the error document has committed and finished loading.
-ERROR_PAGE_JS = "location.href === 'chrome-error://chromewebdata/' && document.readyState === 'complete'"
+# ERR_BLOCKED_BY_CLIENT) ends in an error document at chrome-error://chromewebdata/. CDP answers
+# Page.navigate with the error before that document is in place, so a probe sent at once can read the page
+# that was there before (issue #305). The URL alone does not prove the error document is new: after
+# back-to-back failed navigations the previous page is a chrome-error page too. So navigate_state marks the
+# current document before it navigates, and after a failure waits for an error document that has finished
+# loading and does not carry the mark. A newly committed document has a new window, without the mark.
+STALE_DOCUMENT_FLAG = "__aerieBenchStaleDocument"
+MARK_DOCUMENT_JS = f"window.{STALE_DOCUMENT_FLAG} = true"
+ERROR_PAGE_JS = (f"!window.{STALE_DOCUMENT_FLAG} && location.href === 'chrome-error://chromewebdata/' "
+                 "&& document.readyState === 'complete'")
 ERROR_PAGE_WAIT = 10.0
 
 
 def navigate_state(session: Session, url: str) -> dict:
-    """Navigate and describe the result: {url, outcome, error, state}. After a failed navigation,
-    ``error_page`` says whether the error document appeared before the state was read."""
+    """Navigate and describe the result: {url, outcome, error, state, error_page}. ``error_page`` is None
+    after a navigation with no net error; after one, it says whether a new error document appeared before
+    the state was read."""
+    try:
+        session.evaluate(MARK_DOCUMENT_JS)
+    except Exception:  # a page that refuses script: the wait below then checks the URL and load state only
+        pass
     nav = session.navigate_url(url)
     error_page = None
     if nav["error"] and nav["error"].startswith("net::"):
@@ -127,7 +138,5 @@ def navigate_state(session: Session, url: str) -> dict:
         state = session.evaluate(INTERSTITIAL_JS)
     except Exception as exc:  # an error page that refuses script is still data
         state = {"title": None, "interstitial": False, "script_error": str(exc)}
-    result = {"url": url, "outcome": classify(nav["error"], state), "error": nav["error"], "state": state}
-    if error_page is not None:
-        result["error_page"] = error_page
-    return result
+    return {"url": url, "outcome": classify(nav["error"], state), "error": nav["error"], "state": state,
+            "error_page": error_page}
