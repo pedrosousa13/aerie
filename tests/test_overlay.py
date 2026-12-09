@@ -1,8 +1,6 @@
 """The overlay: Aerie-owned files, staged into the source tree as a layer."""
 
-import json
 import os
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,9 +35,11 @@ class OverlayLayerTest(unittest.TestCase):
         os.utime(path, ns=(OLD_NS, OLD_NS))
         return path
 
-    def apply(self, extra=()):
+    def apply(self, extra=(), log=None):
+        kwargs = {} if log is None else {"log": log}
         return layers.apply_layers(
-            self.tree, self.store, [overlay.OverlayLayer(self.root, self.logs.append), *extra], self.stage)
+            self.tree, self.store, [overlay.OverlayLayer(self.root, self.logs.append), *extra], self.stage,
+            **kwargs)
 
     def test_copies_files_into_the_tree(self):
         self.put("components/a/BUILD.gn", "one")
@@ -143,70 +143,6 @@ class OverlayLayerTest(unittest.TestCase):
         self.apply()
         self.assertEqual((self.tree / "a/upstream.cc").read_text(), "upstream")
         self.assertFalse((self.tree / "a/mine.cc").exists())
-
-    def test_a_placed_file_reached_through_a_symlink_is_not_deleted(self):
-        gone = self.put("d/f", "x")
-        self.apply()
-        outside = Path(self._tmp.name) / "outside"
-        outside.mkdir()
-        (outside / "f").write_text("keep")
-        (self.tree / "d/f").unlink()
-        (self.tree / "d").rmdir()
-        os.symlink(outside, self.tree / "d")
-        gone.unlink()
-        with self.assertRaisesRegex(layers.LayerError, "symlink|outside"):
-            self.apply()
-        self.assertEqual((outside / "f").read_text(), "keep")
-
-    def test_a_manifest_entry_outside_the_tree_is_not_deleted(self):
-        self.put("a/f", "x")
-        self.apply()
-        outside = Path(self._tmp.name) / "outside.txt"
-        outside.write_text("keep")
-        manifest = self.store / layers.MANIFEST
-        entries = json.loads(manifest.read_text())
-        entries["../outside.txt"] = {"present": False, "sha256": None, "mode": None}
-        manifest.write_text(json.dumps(entries))
-        with self.assertRaises(layers.LayerError):
-            self.apply()
-        self.assertEqual(outside.read_text(), "keep")
-
-    def test_a_created_directory_reached_through_a_symlink_is_not_removed(self):
-        gone = self.put("d/sub/f", "x")
-        self.apply()
-        outside = Path(self._tmp.name) / "outside"
-        (outside / "sub").mkdir(parents=True)
-        (self.tree / "d/sub/f").unlink()
-        (self.tree / "d/sub").rmdir()
-        (self.tree / "d").rmdir()
-        os.symlink(outside, self.tree / "d")
-        gone.unlink()
-        self.apply()
-        self.assertTrue((outside / "sub").is_dir())
-
-    def apply_logged(self):
-        return layers.apply_layers(
-            self.tree, self.store, [overlay.OverlayLayer(self.root, self.logs.append)], self.stage,
-            log=self.logs.append)
-
-    def test_a_missing_manifest_deletes_nothing_and_says_so(self):
-        gone = self.put("a/f", "x")
-        self.apply()
-        shutil.rmtree(self.store)
-        gone.unlink()
-        self.apply_logged()
-        self.assertTrue((self.tree / "a/f").exists())
-        self.assertTrue(any("manifest" in line for line in self.logs), self.logs)
-
-    def test_an_unreadable_manifest_deletes_nothing_and_says_so(self):
-        gone = self.put("a/f", "x")
-        self.apply()
-        (self.store / layers.MANIFEST).write_text("{not json")
-        gone.unlink()
-        with self.assertRaisesRegex(layers.LayerError, "manifest"):
-            self.apply_logged()
-        self.assertTrue((self.tree / "a/f").exists())
-        self.assertTrue(any("manifest" in line for line in self.logs), self.logs)
 
     def test_an_overlay_file_edited_in_the_tree_is_put_back(self):
         self.put("a/f", "one")

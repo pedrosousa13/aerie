@@ -503,5 +503,88 @@ class WorkspaceSafetyTest(Fixture):
                 ws.put(bad, b"x")
 
 
+class PlaceLayer:
+    """A layer that places the files of a dict into the tree, like the overlay does."""
+
+    name = "place"
+
+    def __init__(self, files):
+        self.files = files
+
+    def apply(self, ws):
+        for rel, text in self.files.items():
+            ws.put(rel, text.encode())
+
+
+class StoreCleanupTest(unittest.TestCase):
+    """The store deletes what a layer stops placing, and the directories it created, but never too much."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.tree = self.root / "tree"
+        self.store = self.root / "pristine"
+        self.stage = self.root / "stage"
+        self.tree.mkdir()
+        self.logs = []
+
+    def place_paths(self, files):
+        return layers.apply_layers(self.tree, self.store, [PlaceLayer(files)], self.stage, log=self.logs.append)
+
+    def logged(self, *words):
+        return any(all(w in line for w in words) for line in self.logs)
+
+    def test_a_placed_file_reached_through_a_symlink_is_not_deleted(self):
+        self.place_paths({"d/f": "x"})
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "f").write_text("keep")
+        (self.tree / "d/f").unlink()
+        (self.tree / "d").rmdir()
+        os.symlink(outside, self.tree / "d")
+        with self.assertRaisesRegex(layers.LayerError, "symlink|outside"):
+            self.place_paths({})
+        self.assertEqual((outside / "f").read_text(), "keep")
+
+    def test_a_manifest_entry_outside_the_tree_is_not_deleted(self):
+        self.place_paths({"a/f": "x"})
+        outside = self.root / "outside.txt"
+        outside.write_text("keep")
+        manifest = self.store / layers.MANIFEST
+        entries = json.loads(manifest.read_text())
+        entries["../outside.txt"] = {"present": False, "sha256": None, "mode": None}
+        manifest.write_text(json.dumps(entries))
+        with self.assertRaises(layers.LayerError):
+            self.place_paths({})
+        self.assertEqual(outside.read_text(), "keep")
+
+    def test_a_created_directory_reached_through_a_symlink_is_not_removed(self):
+        self.place_paths({"d/sub/f": "x"})
+        outside = self.root / "outside"
+        (outside / "sub").mkdir(parents=True)
+        (self.tree / "d/sub/f").unlink()
+        (self.tree / "d/sub").rmdir()
+        (self.tree / "d").rmdir()
+        os.symlink(outside, self.tree / "d")
+        self.place_paths({})
+        self.assertTrue((outside / "sub").is_dir())
+
+    def test_a_missing_manifest_deletes_nothing_and_says_so(self):
+        self.place_paths({"a/f": "x"})
+        shutil.rmtree(self.store)
+        self.place_paths({})
+        self.assertTrue((self.tree / "a/f").exists())
+        self.assertTrue(self.logged("manifest"), self.logs)
+
+    def test_an_unreadable_manifest_deletes_nothing_and_says_so(self):
+        self.place_paths({"a/f": "x"})
+        (self.store / layers.MANIFEST).write_text("{not json")
+        with self.assertRaisesRegex(layers.LayerError, "manifest"):
+            self.place_paths({})
+        self.assertTrue((self.tree / "a/f").exists())
+        self.assertTrue(self.logged("manifest"), self.logs)
+
+
 if __name__ == "__main__":
     unittest.main()
