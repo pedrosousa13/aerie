@@ -218,8 +218,15 @@ void FilterEngineService::Start(std::string_view data) {
 void FilterEngineService::ReplaceLists(std::vector<ListInput> lists,
                                        ReplaceCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  base::OnceCallback<BuiltEngine()> build =
+      base::BindOnce(&BuildEngine, std::move(lists));
+  if (fail_next_build_) {
+    build = base::BindOnce(
+        [](BuildResult result) { return BuiltEngine{nullptr, result}; },
+        *std::exchange(fail_next_build_, std::nullopt));
+  }
   build_task_runner_->PostTaskAndReplyWithResult(
-      FROM_HERE, base::BindOnce(&BuildEngine, std::move(lists)),
+      FROM_HERE, std::move(build),
       base::BindOnce(
           [](base::WeakPtr<FilterEngineService> self,
              scoped_refptr<base::SequencedTaskRunner> build_task_runner,

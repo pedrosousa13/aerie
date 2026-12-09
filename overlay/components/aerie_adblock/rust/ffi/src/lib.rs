@@ -60,6 +60,9 @@ mod ffi {
         NotText,
         LooksLikeHtml,
         NoRules,
+        /// A build only: the lists together ran out of the time they share;
+        /// the list named is not too slow on its own (issue #333).
+        SharedTimeout,
     }
 
     /// The result of checking one list.
@@ -274,6 +277,7 @@ fn status_from_error(e: ListError) -> ListStatus {
         ListError::NotText => ListStatus::NotText,
         ListError::LooksLikeHtml => ListStatus::LooksLikeHtml,
         ListError::NoRules => ListStatus::NoRules,
+        ListError::SharedTimeout => ListStatus::SharedTimeout,
     }
 }
 

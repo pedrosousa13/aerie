@@ -121,8 +121,14 @@ How it works:
   only with `--aerie-test-allow-loopback-filter-lists` (the Bench), like the extension proxy.
 - **A check** (`check_list` in `aerie_adblock_core`) runs before a download replaces anything:
   UTF-8 text without NUL, not an HTML page, at least one network rule (an ignored exception rule does not count), 10 s to parse. A list that
-  fails keeps the old copy; its error shows on the page. A saved copy that fails to build later is
-  dropped and the built-in list goes back to the shipped text.
+  fails keeps the old copy; its error shows on the page. A saved copy whose text fails to build
+  later (not text, a web page, no rules) is dropped and the built-in list goes back to the shipped
+  text. A rebuild that runs out of time drops no copy (issue #333). Each list's check gets 10 s
+  of its own (`LIST_BUDGET`) inside the 30 s the lists share. A list past its own 10 s is too
+  slow: it shows the timeout error, keeps its file, and is left out (a built-in list uses the
+  shipped text) until a new copy is saved or the browser restarts. When the shared 30 s runs out
+  first, no list is blamed: nothing changes, the old rules keep blocking, and the next rebuild
+  tries again.
 - **Schedule.** With automatic updates on (the default), all lists are fetched once a day while the
   browser runs. A fresh install waits a day for the first check, so a new profile makes no request
   at all (the Bench check `zero_traffic` depends on this). The only servers contacted are the

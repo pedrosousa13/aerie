@@ -101,6 +101,8 @@ ListFailure FromRust(ListStatus status) {
       return ListFailure::kLooksLikeHtml;
     case ListStatus::NoRules:
       return ListFailure::kNoRules;
+    case ListStatus::SharedTimeout:
+      return ListFailure::kTimeout;
   }
   return ListFailure::kNotText;
 }
@@ -263,6 +265,7 @@ BuildResult AdblockEngine::LoadLists(const std::vector<std::string>& lists,
   BuildResult result;
   result.failure = FromRust(report.status);
   result.failed_index = report.failed_index;
+  result.shared_budget_spent = report.status == ListStatus::SharedTimeout;
   if (result.failure != ListFailure::kNone) {
     return result;
   }

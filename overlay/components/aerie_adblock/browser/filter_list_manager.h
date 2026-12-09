@@ -342,6 +342,10 @@ class FilterListManager {
   // automatic retry after a cached copy failed to build.
   void Rebuild(bool retry = true);
   void OnRebuilt(std::vector<std::string> ids, bool retry, BuildResult result);
+  // OnRebuilt() for a build that ran out of time (issue #333).
+  void OnRebuildTimedOut(const std::vector<std::string>& ids,
+                         bool retry,
+                         const BuildResult& result);
   void Begin() { ++pending_; }
   void End();
 
@@ -366,6 +370,11 @@ class FilterListManager {
   std::map<std::string, size_t> reserved_bytes_;
   // Lists the last rebuild left out for the size cap.
   std::set<std::string> over_budget_;
+  // Lists whose saved copy is too slow to check on its own (issue #333). A
+  // rebuild leaves them out (a built-in list uses the shipped text) until a
+  // new copy is saved. The copy stays on disk. Memory only: after a restart
+  // the copy is tried again.
+  std::set<std::string> too_slow_;
   // Off-the-record sessions' own blocking levels. Memory only.
   std::map<SessionKey, std::map<std::string, BlockingLevel>> session_levels_;
   // The user's own rules. |custom_save_id_| counts the saves, so an analysis

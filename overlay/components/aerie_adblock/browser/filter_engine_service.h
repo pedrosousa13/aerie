@@ -7,6 +7,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -157,6 +158,13 @@ class FilterEngineService {
   // already posted. It is never freed on the UI sequence.
   void ReplaceLists(std::vector<ListInput> lists, ReplaceCallback callback);
 
+  // The next ReplaceLists() builds nothing and answers |result| (a failure),
+  // as a build that failed would: the old rules stay. Tests use it for
+  // failures they cannot make happen on time, such as a timeout.
+  void FailNextBuildForTesting(BuildResult result) {
+    fail_next_build_ = std::move(result);
+  }
+
   // Runs the builds of ReplaceLists() on |task_runner| from now on. Tests hold
   // a build with it.
   void SetBuildTaskRunnerForTesting(
@@ -274,6 +282,7 @@ class FilterEngineService {
   CosmeticPolicyCallback cosmetic_policy_;
   BlockingLevelPolicyCallback level_policy_;
   bool started_ = false;
+  std::optional<BuildResult> fail_next_build_;
   // The UI sequence, where the service is made and used.
   SEQUENCE_CHECKER(sequence_checker_);
   base::WeakPtrFactory<FilterEngineService> weak_factory_{this};

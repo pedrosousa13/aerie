@@ -67,6 +67,10 @@ CustomRulesAnalysis AnalyzeCustomRules(base::span<const uint8_t> text,
 struct BuildResult {
   ListFailure failure = ListFailure::kNone;
   size_t failed_index = 0;  // Which list failed, when |failure| is not kNone.
+  // With kTimeout: the lists together ran out of the time they share, and the
+  // list at |failed_index| was still within its own (issue #333). Nothing is
+  // wrong with that list. False: that list, measured alone, is too slow.
+  bool shared_budget_spent = false;
   // Exception rules, over all the lists, that match every address and were
   // ignored. Set when |failure| is kNone.
   size_t ignored_exceptions = 0;
