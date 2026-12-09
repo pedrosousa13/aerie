@@ -929,6 +929,28 @@ TEST_F(FilterListManagerTest, AnUpdatedListReportsItsIgnoredExceptions) {
   EXPECT_EQ(2, entry->ignored_exceptions);
 }
 
+// Issue #331: the publisher's copy of a built-in list is still built in, so
+// its `$badfilter` rules are kept, at the download check and at the rebuild.
+TEST_F(FilterListManagerTest, APublisherUpdateOfABuiltInListKeepsItsBadfilter) {
+  // A first update builds the engine from the lists, EasyPrivacy's shipped
+  // copy among them.
+  network_.AddResponse(kEasyListUrl, "||new-one.example^\n");
+  auto manager = MakeManager();
+  manager->UpdateList(kEasyListId);
+  WaitUntilIdle(*manager);
+  ASSERT_TRUE(Blocks("builtin-two.example"));
+
+  network_.AddResponse(kEasyListUrl,
+                       "||new-one.example^\n||builtin-two.example^$badfilter\n");
+  manager->UpdateList(kEasyListId);
+  WaitUntilIdle(*manager);
+  const FilterListEntry* entry = manager->state().Find(kEasyListId);
+  EXPECT_EQ("", entry->error);
+  EXPECT_EQ(0, entry->ignored_exceptions);
+  EXPECT_TRUE(Blocks("new-one.example"));
+  EXPECT_FALSE(Blocks("builtin-two.example"));
+}
+
 // The user's own rules (issue #107).
 class CustomRulesTest : public FilterListManagerTest {
  protected:
@@ -1000,6 +1022,20 @@ TEST_F(CustomRulesTest, ABroadExceptionIsReportedAsIgnored) {
   EXPECT_TRUE(rules.issues[0].ignored);
   EXPECT_EQ(1, rules.ignored_exceptions);
   EXPECT_EQ(1, manager->state().Find(kCustomRulesId)->ignored_exceptions);
+}
+
+// Issue #331: a `$badfilter` rule would switch a rule off in every list.
+TEST_F(CustomRulesTest, ABadfilterRuleIsReportedAsIgnored) {
+  auto manager = MakeManager();
+  ASSERT_EQ(CustomRulesFailure::kNone,
+            Save(*manager, "||mine.example^\n||builtin-one.example^$badfilter\n"));
+  EXPECT_TRUE(Blocks("builtin-one.example"));
+  const CustomRules& rules = manager->custom_rules();
+  ASSERT_EQ(1u, rules.issues.size());
+  EXPECT_EQ(2, rules.issues[0].line);
+  EXPECT_EQ("matches_every_address", rules.issues[0].reason);
+  EXPECT_TRUE(rules.issues[0].ignored);
+  EXPECT_EQ(1, rules.ignored_exceptions);
 }
 
 TEST_F(CustomRulesTest, ATextOverTheLimitsIsRefusedAndChangesNothing) {

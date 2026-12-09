@@ -309,6 +309,13 @@ TEST(AdblockEngineListsTest, OnlyABuiltInListKeepsItsBadfilterRules) {
       {list_a, list_b}, base::Seconds(5), {}, {}, /*built_in=*/{true, false});
   EXPECT_EQ(downloaded.ignored_exceptions, 1u);
   EXPECT_TRUE(engine.ShouldBlock(ad));
+  // A list the user added: it is also built into the custom-only engine.
+  BuildResult custom =
+      engine.LoadLists({list_a, list_b}, base::Seconds(5),
+                       /*custom=*/{false, true}, {}, /*built_in=*/{true, false});
+  EXPECT_EQ(custom.failure, ListFailure::kNone);
+  EXPECT_EQ(custom.ignored_exceptions, 1u);
+  EXPECT_TRUE(engine.ShouldBlock(ad));
   engine.LoadLists({list_a, list_b}, base::Seconds(5), {}, {},
                    /*built_in=*/{true, true});
   EXPECT_FALSE(engine.ShouldBlock(ad));

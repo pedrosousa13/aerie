@@ -149,6 +149,23 @@ fn a_domain_scoped_empty_pattern_exception_is_kept_and_an_unscoped_one_is_ignore
 }
 
 #[test]
+fn a_badfilter_rule_in_the_users_own_rules_is_reported_as_ignored() {
+    let rules = analyze(
+        "||ads.test^\n||ads.test^$badfilter\n||cdn.test^$removeparam=/^utm_/,badfilter\n",
+    );
+    assert_eq!(
+        reasons(&rules),
+        [
+            (2, RuleReason::MatchesEveryAddress),
+            (3, RuleReason::MatchesEveryAddress)
+        ]
+    );
+    assert_eq!(rules.ignored_exceptions, 2);
+    assert_eq!(rules.network_rules, 1);
+    assert!(!rules.text.contains("badfilter"), "{}", rules.text);
+}
+
+#[test]
 fn a_line_over_four_kib_is_dropped_but_a_line_of_four_kib_is_kept() {
     let ok = format!("||{}.test^", "a".repeat(MAX_CUSTOM_LINE_BYTES - 8));
     assert_eq!(ok.len(), MAX_CUSTOM_LINE_BYTES);

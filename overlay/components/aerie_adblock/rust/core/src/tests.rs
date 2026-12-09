@@ -659,6 +659,11 @@ fn a_downloaded_exception_for_a_whole_public_suffix_is_ignored_and_counted() {
         "@@|$domain=com",
         "@@$script,domain=com",
         "@@$domain=uk",
+        "@@||*.com^",
+        "@@||.com^",
+        "@@||*.co.uk^",
+        "@@||.co.uk^",
+        "@@||*com^",
     ] {
         let (ignored, reported, e) = downloaded(&list_for(bad));
         assert_eq!(ignored, 1, "{bad}: check count");
@@ -750,6 +755,19 @@ fn badfilter_in_a_downloaded_list_cannot_cancel_a_built_in_lists_rules() {
 }
 
 #[test]
+fn badfilter_after_an_option_with_a_slash_is_still_ignored_in_a_downloaded_list() {
+    for bad in [
+        "||ads.example^$removeparam=/^utm_/,badfilter",
+        "||ads.example^$csp=script-src https://cdn.example,badfilter",
+    ] {
+        let list = format!("||ads.example^\n{bad}\n");
+        let (ignored, reported, _) = downloaded(&list);
+        assert_eq!(ignored, 1, "{bad}: check count");
+        assert_eq!(reported, [bad], "{bad}: rebuild report");
+    }
+}
+
+#[test]
 fn badfilter_in_a_built_in_list_still_cancels_its_target() {
     let b = ListInput {
         bytes: LIST_B.as_bytes(),
@@ -770,11 +788,21 @@ fn exception_scope_names_lists_the_names_the_browser_must_look_up() {
 @@$domain=News.example.org|~not.example|com|google.*
 @@||ads.*.example^
 @@||ads.example^$from=a.example
+@@||*.Wild.example.net^
+@@||.dot.example.net^
 ";
     let names: Vec<String> = exception_scope_names(list.as_bytes()).into_iter().collect();
     assert_eq!(
         names,
-        ["a.example", "ads.example", "cdn.example.com", "co.uk", "news.example.org"]
+        [
+            "a.example",
+            "ads.example",
+            "cdn.example.com",
+            "co.uk",
+            "dot.example.net",
+            "news.example.org",
+            "wild.example.net",
+        ]
     );
 }
 

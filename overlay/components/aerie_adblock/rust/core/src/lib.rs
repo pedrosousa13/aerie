@@ -352,23 +352,27 @@ fn is_badfilter_rule(line: &str) -> bool {
     if line.starts_with('!') || !matches!(classify_line(line), LineKind::Network) {
         return false;
     }
-    let rule = line.strip_prefix("@@").unwrap_or(line);
-    let (_, Some(options)) = split_options(rule) else {
-        return false;
-    };
-    options
-        .split(',')
-        .any(|option| option.trim().eq_ignore_ascii_case("badfilter"))
+    // Not `split_options`: an option value may hold a `/`
+    // (`$removeparam=/re/,badfilter`, `$csp=... https://x,badfilter`), and
+    // then it finds no options at all. Any `,`-separated token after any `$`
+    // counts; a false match only drops a rule from a list Aerie does not ship.
+    line.split('$').skip(1).any(|tail| {
+        tail.split(',')
+            .any(|option| option.trim().eq_ignore_ascii_case("badfilter"))
+    })
 }
 
 /// The names that scope an exception rule: the host of its `||host` anchor and
 /// each positive `$domain=` (or `from=`) entry, in lower case, without a
-/// trailing dot. Entity entries (`site.*`) are left out: they name a site on
+/// trailing dot (and the host without a leading `*` or dot). Entity entries (`site.*`) are left out: they name a site on
 /// every suffix, not a suffix. Nothing for a line that is not an exception.
 fn line_scope_names(line: &str) -> impl Iterator<Item = String> + '_ {
     let rule = line.trim().strip_prefix("@@");
     let (pattern, options) = rule.map(split_options).unwrap_or(("", None));
     let host = pattern.strip_prefix("||").and_then(|rest| {
+        // `||*.com^`, `||.com^` and `||*com^` reach every host on `com`: a
+        // leading wildcard or dot adds nothing to the scope.
+        let rest = rest.trim_start_matches(['*', '.']);
         let end = rest
             .find(['^', '/', '*', '|', ':', '?', '$'])
             .unwrap_or(rest.len());

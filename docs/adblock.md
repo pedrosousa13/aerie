@@ -235,11 +235,13 @@ How it works:
   (`check_list`), at the build (`sanitize_list`) and in the custom-rules report, and each counts in
   `ignored_exceptions` (reason `matches_every_address` for the user's own rules):
   - `$badfilter` rules. `adblock` cancels the identical rule in every list of the engine, so one
-    list could cancel all of EasyList. A built-in list's own `$badfilter` rules still work. The
-    shipped copies (7 Nov 2026) have none; on 9 Dec 2026 EasyList had 0 and EasyPrivacy 1.
+    list could cancel all of EasyList. `badfilter` counts in any `,`-separated option after any
+    `$`, also when another option holds a `/` (`$removeparam=/re/,badfilter`). A built-in list's
+    own `$badfilter` rules still work. The shipped copies (7 Nov 2026) have none; on 9 Dec 2026 EasyList had 0 and EasyPrivacy 1.
   - Exception rules whose `||host` anchor, or any positive `$domain=` (or `from=`) entry, is a
     public suffix: `@@||com^`, `@@||co.uk^`, `@@$domain=com|net|org`, `@@$script,domain=com`,
-    `@@$domain=uk`. A name with no dot always counts. The core has no suffix list: it lists the
+    `@@$domain=uk`. A leading `*` or dot on the host adds nothing (`@@||*.com^` and `@@||.com^`
+    count as `@@||com^`). A name with no dot always counts. The core has no suffix list: it lists the
     names with a dot (`exception_scope_names`), the browser asks `//net`'s registry
     (`HostIsRegistryIdentifier`, private registries included, so `github.io` counts too; an IP
     address does not), and passes back the suffixes. Entity entries (`domain=site.*`) are not

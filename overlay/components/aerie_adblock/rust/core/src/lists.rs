@@ -99,9 +99,11 @@ pub fn check_list(
     check_list_with(bytes, Instant::now() + budget, true, MAX_LINE_BYTES, origin)
 }
 
-/// `check_list_until`, and with `require_rules` false a text with no network
-/// rule passes too and a line with a NUL byte is skipped, not fatal (the
-/// user's own rules). The other refusals stay.
+/// `check_list` with an explicit `deadline` and line cap; the rebuild
+/// (`from_checked_lists_with`) and the custom-rules report call it directly.
+/// With `require_rules` false a text with no network rule passes too and a
+/// line with a NUL byte is skipped, not fatal (the user's own rules). The
+/// other refusals stay.
 pub(crate) fn check_list_with(
     bytes: &[u8],
     deadline: Instant,
