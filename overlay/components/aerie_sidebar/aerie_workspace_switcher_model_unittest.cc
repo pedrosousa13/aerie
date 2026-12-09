@@ -45,14 +45,12 @@ TEST(WorkspaceSwitcherModelTest, ShortcutNumbersPickByOrder) {
   EXPECT_EQ(WorkspaceSwitcherModel(Ids(9), "ws0").AtNumber(9), "ws8");
 }
 
-TEST(WorkspaceSwitcherModelTest, OneWorkspaceHidesTheIconsAndMoveToWorkspace) {
+TEST(WorkspaceSwitcherModelTest, OneWorkspaceHidesTheIcons) {
   WorkspaceSwitcherModel one(Ids(1), "ws0");
   EXPECT_FALSE(one.ShowsIcons());
-  EXPECT_FALSE(one.ShowsMoveToWorkspace());
   EXPECT_TRUE(one.CanCreate());
   WorkspaceSwitcherModel two(Ids(2), "ws0");
   EXPECT_TRUE(two.ShowsIcons());
-  EXPECT_TRUE(two.ShowsMoveToWorkspace());
 }
 
 TEST(WorkspaceSwitcherModelTest, NineWorkspacesRefuseNewWorkspace) {

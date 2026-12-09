@@ -218,7 +218,7 @@ bool AerieSidebarRecentTabs::Start(bool backwards) {
   for (int id : order_.Order()) {
     tabs::TabInterface* tab = TabOf(id);
     if (tab && model->GetIndexOfTab(tab) != TabStripModel::kNoTab &&
-        host_->IsTabInShownWorkspace(tab)) {
+        host_->IsTabInActiveWorkspace(tab)) {
       ids.push_back(id);
     }
   }

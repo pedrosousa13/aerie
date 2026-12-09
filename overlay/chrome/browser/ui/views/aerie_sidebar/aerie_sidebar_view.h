@@ -353,7 +353,7 @@ class AerieSidebarView : public views::View,
   // Whether `tab` belongs to the Workspace the window shows. Every tab does in
   // a window with no Workspaces. Ctrl+Tab and the recent tabs cards stay
   // among these tabs.
-  bool IsTabInShownWorkspace(tabs::TabInterface* tab) const;
+  bool IsTabInActiveWorkspace(tabs::TabInterface* tab) const;
   // Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp go along the tab
   // order, as Chromium's commands do, but only among the tabs of the shown
   // Workspace (maintainer, 2026-12-09): they never select a tab of another

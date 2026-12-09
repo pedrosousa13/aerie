@@ -558,7 +558,8 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
   layout->SetFlexForView(pane_host_, 1);
 
   // Favorites (issue #180): a grid of tiles, hidden while it has none.
-  favorites_grid_ = pane->AddChildView(std::make_unique<AerieSidebarFavoritesGrid>());
+  favorites_grid_ =
+      pane->AddChildView(std::make_unique<AerieSidebarFavoritesGrid>());
   favorites_grid_->SetFocusHandler(base::BindRepeating(
       &AerieSidebarView::FocusTileStop, base::Unretained(this)));
   favorites_grid_->GetViewAccessibility().SetRole(ax::mojom::Role::kGrid);
@@ -751,8 +752,8 @@ AerieSidebarView::AerieSidebarView(BrowserWindowInterface* browser,
   workspace_switcher_->SetVisible(model_ != nullptr &&
                                   WorkspaceService() != nullptr);
 
-  // Bottom bar: the Archive button, and the toolbar's remaining buttons. The toolbar's remaining buttons (extensions, profile, menu)
-  // sit in it so that they stay reachable.
+  // Bottom bar: the Archive button, then the toolbar's remaining buttons
+  // (extensions, profile, menu), which sit here so that they stay reachable.
   bottom_bar_ = AddChildView(std::make_unique<views::View>());
   auto* bottom_layout =
       bottom_bar_->SetLayoutManager(std::make_unique<views::BoxLayout>(
@@ -4678,7 +4679,7 @@ aerie_tab_model::TabModelService* AerieSidebarView::WorkspaceService() const {
   return aerie_tab_model::TabModelService::ForWorkspaceWindow(browser_);
 }
 
-bool AerieSidebarView::IsTabInShownWorkspace(tabs::TabInterface* tab) const {
+bool AerieSidebarView::IsTabInActiveWorkspace(tabs::TabInterface* tab) const {
   aerie_tab_model::TabModelService* service = WorkspaceService();
   return !service || !model_ ||
          service->WorkspaceOfTab(tab) == ActiveWorkspaceId();
@@ -4691,7 +4692,7 @@ bool AerieSidebarView::OnTabCycleKey(const ui::Accelerator& accelerator) {
   TabStripModel* strip = browser_->GetTabStripModel();
   std::vector<int> shown;
   for (int i = 0; i < strip->count(); ++i) {
-    if (IsTabInShownWorkspace(strip->GetTabAtIndex(i))) {
+    if (IsTabInActiveWorkspace(strip->GetTabAtIndex(i))) {
       shown.push_back(i);
     }
   }

@@ -10,9 +10,9 @@
 // The Workspace switch slide (issue #349, docs/sidebar-design.md,
 // "Switching"), as data next to aerie_sidebar_motion.h. The outgoing and the
 // incoming tab-list panes sit side by side as a strip, and both move one pane
-// width over `motion-duration-workspace-switch` (250 ms) on
+// width over `motion-duration-workspace-switch` on
 // `motion-easing-spring-settle`. Only those two panes move, and only their
-// transform. Reduced motion: a crossfade over the reduced duration (140 ms),
+// transform. Reduced motion: a crossfade over the reduced duration,
 // and nothing moves.
 namespace aerie_sidebar {
 

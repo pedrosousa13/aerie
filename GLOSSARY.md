@@ -5,7 +5,7 @@ Domain terms for Aerie. Use these words in issues, code, tests and docs. Design 
 ## Sidebar
 
 **Sidebar**
-The vertical panel with the address pill, Favorites, Pinned, Today, and the bottom bar (Archive, Workspace switcher). It is the default tab layout (spec #1, story 50). It is native Views. It can sit on the left or right and has four Densities. The classic horizontal layout is a separate option (story 51).
+The vertical panel with the address pill, Favorites, Pinned, Today, and the Workspace switcher row, and the bottom bar (Archive, toolbar buttons). It is the default tab layout (spec #1, story 50). It is native Views. It can sit on the left or right and has four Densities. The classic horizontal layout is a separate option (story 51).
 
 **Favorites**
 Icon tiles at the top of the Sidebar. They belong to one Workspace (story 52). Not the same as bookmarks.

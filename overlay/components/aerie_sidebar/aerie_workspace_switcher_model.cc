@@ -56,10 +56,6 @@ bool WorkspaceSwitcherModel::ShowsIcons() const {
   return ids_.size() > 1;
 }
 
-bool WorkspaceSwitcherModel::ShowsMoveToWorkspace() const {
-  return ids_.size() > 1;
-}
-
 bool WorkspaceSwitcherModel::CanCreate() const {
   return ids_.size() < aerie_tab_model::kMaxWorkspaces;
 }

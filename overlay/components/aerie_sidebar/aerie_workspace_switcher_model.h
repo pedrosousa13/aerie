@@ -62,7 +62,6 @@ class WorkspaceSwitcherModel {
   // hidden, only "New workspace" shows, and "Move to workspace" is hidden from
   // the tab menus.
   bool ShowsIcons() const;
-  bool ShowsMoveToWorkspace() const;
   // False at kMaxWorkspaces (9): "New workspace" refuses. The Tab Model
   // enforces the same cap.
   bool CanCreate() const;
