@@ -100,6 +100,9 @@ class AerieSidebarSleepBrowserTest : public InProcessBrowserTest {
             ->vertical_tab_strip_region_view_for_testing());
   }
   TabStripModel* strip() { return browser()->tab_strip_model(); }
+  // Runs the layout the sidebar asked for, which otherwise waits for the next
+  // frame.
+  void FlushLayout() { sidebar()->GetWidget()->LayoutRootViewIfNecessary(); }
 
   // A loaded tab behind the selected one; returns its index.
   int OpenBackgroundTab() {
@@ -195,14 +198,14 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarSleepBrowserTest,
   EXPECT_TRUE(sidebar()->sleeping_summary()->GetVisible());
   EXPECT_TRUE(sidebar()->sleeping_summary()->GetText().starts_with(u"1 asleep"));
   // The header that just showed is given its bounds by the next layout.
-  sidebar()->GetWidget()->LayoutRootViewIfNecessary();
+  FlushLayout();
   EXPECT_EQ(sidebar()->sleeping_summary()->GetTooltipText(),
             l10n_util::GetStringUTF16(IDS_AERIE_SIDEBAR_SLEEPING_TOOLTIP));
   SleepTab(second);
   EXPECT_TRUE(sidebar()->sleeping_summary()->GetText().starts_with(u"2 asleep"));
   // The tooltip stays after the header is laid out again for the new text: a
   // Label computes its tooltip on every layout (issue #324).
-  sidebar()->GetWidget()->LayoutRootViewIfNecessary();
+  FlushLayout();
   EXPECT_EQ(sidebar()->sleeping_summary()->GetTooltipText(),
             l10n_util::GetStringUTF16(IDS_AERIE_SIDEBAR_SLEEPING_TOOLTIP));
 
