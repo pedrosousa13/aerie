@@ -222,10 +222,12 @@ class AerieSidebarRecentTabsUiTest : public InProcessBrowserTest {
              ui_controls::kKeyPress | ui_controls::kKeyRelease,
              ui_controls::kNoAccelerator);
   }
-  void PressEscape() {
-    SendKeys(ui::VKEY_ESCAPE, ui_controls::kKeyPress | ui_controls::kKeyRelease,
+  // `key` is pressed and let go, with no modifier.
+  void PressKey(ui::KeyboardCode key) {
+    SendKeys(key, ui_controls::kKeyPress | ui_controls::kKeyRelease,
              ui_controls::kNoAccelerator);
   }
+  void PressEscape() { PressKey(ui::VKEY_ESCAPE); }
 
   std::u16string SelectedTitle() {
     return std::u16string(
@@ -489,8 +491,7 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarRecentTabsUiTest,
   WaitForPageFocus(page);
   // A last key the page does get: the page handles its keys in order, so once
   // it has this one, an Escape sent to it before would be in its list too.
-  SendKeys(ui::VKEY_A, ui_controls::kKeyPress | ui_controls::kKeyRelease,
-           ui_controls::kNoAccelerator);
+  PressKey(ui::VKEY_A);
   EXPECT_EQ(true, content::EvalJs(page, "waitForKey('a')"));
   EXPECT_EQ(false, content::EvalJs(page, "window.keys.includes('Escape')"));
   EXPECT_EQ(page, tabs()->GetActiveWebContents());
