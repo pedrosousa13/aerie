@@ -63,6 +63,16 @@ pub const MAX_REGEX_COMPILED_BYTES: usize = 1024 * 1024;
 /// 128 x (1 MiB + 2 MiB DFA cache), a few hundred MiB, not GiB.
 pub const MAX_REGEX_RULES: usize = 128;
 
+/// Most exception rules of one list that are compiled and probed to learn
+/// whether they match every address (`probe_exception`). Each
+/// probe costs about 50 µs, so a list of 150 000 of them cost 8 s to check
+/// (issue #332). Most exceptions are never probed: a host-anchored rule, and a
+/// rule whose pattern is plain text that no probe address contains, cannot
+/// match every address. The bundled lists need 5 and 1 probes. The exceptions
+/// past the cap that would need a probe are ignored and counted, as if they
+/// matched every address: a list loses an exception, never a block.
+pub const MAX_PROBED_EXCEPTIONS: usize = 100;
+
 /// How long `sanitize_list` may run before it stops and drops the rest of the
 /// list.
 pub const SANITIZE_BUDGET: Duration = Duration::from_secs(10);
@@ -195,7 +205,7 @@ pub(crate) fn parse_options() -> ParseOptions {
 /// kept. A `$domain=` that only negates (`~a.example`) applies everywhere
 /// else and counts as unscoped.
 ///
-/// This only knows the empty forms. `is_ignored_exception` also catches
+/// This only knows the empty forms. `ListFilter::fate` also catches
 /// the rules that match every URL by another pattern.
 pub(crate) fn is_match_all_exception(line: &str) -> bool {
     let Some(rule) = line.strip_prefix("@@") else {
@@ -446,6 +456,8 @@ pub(crate) enum LineFate {
 pub(crate) struct ListFilter<'a> {
     origin: ListOrigin<'a>,
     regex_rules: usize,
+    /// How many exception rules `fate` probed (`MAX_PROBED_EXCEPTIONS`).
+    probed_exceptions: usize,
     /// How many `/regex/` rules `fate` dropped.
     pub(crate) dropped_regex_rules: usize,
 }
@@ -455,6 +467,7 @@ impl<'a> ListFilter<'a> {
         ListFilter {
             origin,
             regex_rules: 0,
+            probed_exceptions: 0,
             dropped_regex_rules: 0,
         }
     }
@@ -475,14 +488,73 @@ impl<'a> ListFilter<'a> {
             self.dropped_regex_rules += 1;
             return LineFate::DroppedRegex;
         }
-        if self.origin.refuses(line) || is_ignored_exception(line) {
+        if self.origin.refuses(line) || is_match_all_exception(line) {
+            return LineFate::IgnoredException;
+        }
+        if !exception_needs_probe(line) {
+            return LineFate::Keep;
+        }
+        if self.probed_exceptions >= MAX_PROBED_EXCEPTIONS {
+            return LineFate::IgnoredException;
+        }
+        self.probed_exceptions += 1;
+        if probe_exception(line) {
             return LineFate::IgnoredException;
         }
         LineFate::Keep
     }
 }
 
-/// Does this exception rule apply to arbitrary addresses?
+/// Can only a probe tell whether this exception rule matches every address?
+/// False for a line that is not an exception, and for two kinds that cannot
+/// match a probe address, so the probe would say no:
+///
+/// * a host-anchored rule (`@@||host...`, a literal first character);
+/// * a rule whose pattern (the text before the last `$`, as `adblock` splits
+///   it) is plain text: no `*` or `^`, no `|` anchor, not a `/regex/`. `adblock`
+///   matches such a pattern as a substring of the lower-case URL, and options
+///   only narrow it, so it matches a probe address only when the address
+///   contains it. `@@x123` is not probed; `@@http`, `@@.` and `@@e` are, and
+///   they match.
+///
+/// The probe is exact for these, not a guess: skipping it gives the same
+/// answer, only faster.
+fn exception_needs_probe(line: &str) -> bool {
+    let Some(rest) = line.trim().strip_prefix("@@") else {
+        return false;
+    };
+    let first = rest.split('$').next().unwrap_or("");
+    if first
+        .strip_prefix("||")
+        .and_then(|p| p.chars().next())
+        .is_some_and(|c| c.is_ascii_alphanumeric())
+    {
+        return false;
+    }
+    let pattern = rest.rfind('$').map_or(rest, |i| &rest[..i]);
+    let plain = !pattern.contains(['*', '^', '|'])
+        && !(pattern.len() > 1 && pattern.starts_with('/') && pattern.ends_with('/'));
+    if !plain {
+        return true;
+    }
+    let pattern = pattern.to_ascii_lowercase();
+    PROBE_URLS.iter().any(|(url, _)| url.contains(pattern.as_str()))
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many exception probes this thread has run. For tests: a line must be
+/// probed once per rebuild, not once per pass (issue #332).
+#[cfg(test)]
+pub(crate) fn probe_count() -> usize {
+    PROBES.with(std::cell::Cell::get)
+}
+
+/// Does this exception rule apply to arbitrary addresses? Only for a line
+/// that `exception_needs_probe`.
 ///
 /// It tests the effect, not the pattern text: the rule is compiled alone,
 /// and asked about the probe addresses above, for every request type, as
@@ -492,24 +564,18 @@ impl<'a> ListFilter<'a> {
 /// request everywhere (`@@http`, `@@.`, `@@/./`, `@@||*`, `@@*$script`).
 ///
 /// A host-anchored rule (`@@||host...`) needs a literal first character
-/// and is not tested: it is scoped by its host. A host that is a whole public
+/// and is not tested: it is scoped by its host (`exception_needs_probe`). A host that is a whole public
 /// suffix (`@@||com^`) is caught by `ListOrigin::refuses`, for the lists Aerie
 /// does not ship.
 ///
 /// The caller passes a `/regex/` exception through `ListFilter` first, so the
 /// compile here is of a regex that is already known to be small.
-pub(crate) fn exception_matches_every_address(line: &str) -> bool {
-    let Some(rest) = line.trim().strip_prefix("@@") else {
-        return false;
-    };
-    let pattern = rest.split('$').next().unwrap_or("");
-    if pattern
-        .strip_prefix("||")
-        .and_then(|p| p.chars().next())
-        .is_some_and(|c| c.is_ascii_alphanumeric())
-    {
-        return false;
-    }
+///
+/// It compiles an engine and runs 120 requests: about 50 µs. `ListFilter`
+/// caps how many a list may run (`MAX_PROBED_EXCEPTIONS`).
+fn probe_exception(line: &str) -> bool {
+    #[cfg(test)]
+    PROBES.with(|n| n.set(n.get() + 1));
     let mut set = FilterSet::new(false);
     set.add_filter_list(line.to_string(), parse_options());
     let engine = Engine::new_with_filter_set(set);
@@ -535,11 +601,6 @@ pub(crate) fn exception_matches_every_address(line: &str) -> bool {
         }
     }
     false
-}
-
-/// Is this line an exception rule that the engine must not apply?
-pub(crate) fn is_ignored_exception(line: &str) -> bool {
-    is_match_all_exception(line) || exception_matches_every_address(line)
 }
 
 /// Finds the registrable domain of a host for `adblock`'s cosmetic
@@ -853,10 +914,8 @@ pub(crate) fn sanitize_list_report_until(
                 continue;
             }
         }
-        match classify_line(line) {
-            LineKind::Network => {}
-            LineKind::PlainHide(selector) if is_safe_selector(selector) => {}
-            LineKind::PlainHide(_) | LineKind::OtherCosmetic => continue,
+        if !keeps_line(line) {
+            continue;
         }
         out.push_str(line);
         out.push('\n');
@@ -866,6 +925,16 @@ pub(crate) fn sanitize_list_report_until(
         ignored_exceptions,
         dropped_regex_rules: filter.dropped_regex_rules,
         timed_out,
+    }
+}
+
+/// After `ListFilter::fate` kept it: does the sanitized text keep this line?
+/// Network rules and comments, and plain hides with a safe selector.
+pub(crate) fn keeps_line(line: &str) -> bool {
+    match classify_line(line) {
+        LineKind::Network => true,
+        LineKind::PlainHide(selector) => is_safe_selector(selector),
+        LineKind::OtherCosmetic => false,
     }
 }
 

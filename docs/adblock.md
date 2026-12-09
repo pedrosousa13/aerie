@@ -54,7 +54,13 @@ renderer ──Mojo──> AdblockProxyingURLLoaderFactory ──> network servi
   singleton. Factories hold a `WeakPtr` and abort requests once it is gone. The
   engine lives on a thread pool sequence. The load and every query are posted to that
   sequence, so a query that comes before the load ends runs after it: requests
-  are held until the engine is ready, never let through unchecked.
+  are held until the engine is ready, never let through unchecked. A rebuild from
+  lists (`ReplaceLists`) does not run there (issue #332): the lists are read,
+  checked and compiled on a second thread pool sequence (`MayBlock`,
+  `USER_VISIBLE`), one build at a time, and the new engine is swapped in by one
+  short task on the engine's sequence. Queries during a build get the old engine;
+  the last `ReplaceLists` call is the one whose engine stays; a build that ends
+  after the service is gone is dropped.
 - **Redirects.** A judged request that is allowed is wrapped in an
   `AdblockProxyingURLLoader` (one per request). It forwards every
   `URLLoaderClient` call and `SetPriority`, and when the client answers a
@@ -108,7 +114,8 @@ How it works:
   (`enabled` in `state.json`; a missing or damaged value means on); EasyList cannot. Their text is also packed into
   `resources.pak`, because a serialized engine cannot be merged with another list. While the user
   changes nothing, the shipped serialized engine is used. After a list changes, the engine is
-  compiled from text on its own sequence (about 0.2 s), without a restart.
+  compiled from text on its own build sequence (about 0.2 s), without a restart, while the old
+  engine keeps answering.
 - **A download** (`FilterListFetcher`) is https only, with no cookies, no referrer, no cache,
   a 5 MiB cap and a 60 s timeout. A redirect that leaves https stops it. Loopback http is allowed
   only with `--aerie-test-allow-loopback-filter-lists` (the Bench), like the extension proxy.
@@ -208,7 +215,8 @@ How it works:
   them is dropped. Examples: `@@http`, `@@|http`, `@@.`, `@@://`, `@@/./`, `@@||*`, `@@*$script`,
   `@@$image`. Host-anchored rules (`@@||host...`) are scoped by their host and are not tested.
   Rules scoped by host, path or `$domain=` (`@@||ads.example/ok`, `@@/safe/$domain=news.test`) work
-  as before. The same test runs when a list is compiled (`sanitize_list`) and in `check_list`. A
+  as before. The same test runs when a list is compiled (`sanitize_list`) and in `check_list`
+  (the rebuild runs both in one pass). A
   list that has such rules still passes the check, because the engine ignores them, and
   `ListCheck::ignored_exceptions` counts them. A list made only of them has no network rules and
   fails with "no blocking rules". `aerie_adblock_compile` prints a warning on stderr for each
@@ -222,6 +230,20 @@ How it works:
   turns generic cosmetic hiding off there. `@@$generichide`, `@@$generichide,domain=~a.example`
   (only negated, so it applies everywhere else) and `@@*$image` are dropped. Option names are
   matched exactly and in lower case, as `adblock` does.
+
+  The probe costs about 50 µs per rule, so its use is bounded (issue #332). It is skipped where it
+  cannot say yes: for a host-anchored rule, and for a rule whose pattern (the text before the last
+  `$`) is plain text, with no `*`, `^` or `|` and not a `/regex/`, that none of the five probe
+  addresses contains. `adblock` matches such a pattern as a substring of the URL and options only
+  narrow it, so skipping gives the same answer. `@@x123` is not probed; `@@http`, `@@.` and `@@e`
+  are, and are dropped. A list may probe at most 100 rules (`MAX_PROBED_EXCEPTIONS`); the rules
+  past the cap that would need a probe are ignored and counted in `ignored_exceptions`, so a list
+  loses an exception, never a block. The bundled lists need 5 (EasyList) and 1 (EasyPrivacy).
+  A rebuild checks and sanitizes each list in one pass, so no line is probed twice, and the
+  first-party engine (custom lists alone) is compiled from that same checked text. A list of
+  150 000 `@@x<N>` lines (1.4 MB) took 8 s to check and 16 s per rebuild before; it now checks and
+  builds in about 0.2 s. Known gap: the custom-rules report judges each line alone, so it does not
+  apply the cap; past 100 probed exceptions it can say a rule counts that the engine ignores.
 
   Known limit: the probe set is fixed and public, so a rule written to dodge it gets through. A
   rule that matches every address except those five probes (for example `@@.com^`, or a regex

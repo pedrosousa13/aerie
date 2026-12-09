@@ -15,6 +15,7 @@
 #include "base/run_loop.h"
 #include "base/test/bind.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_simple_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "components/aerie_adblock/browser/adblock_engine.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -234,10 +235,80 @@ TEST_F(FilterEngineServiceTest, AQueryAskedBeforeReplaceListsSeesTheOldRules) {
                          before = block;
                          loop.Quit();
                        }));
-  service_.ReplaceLists({{"||other.example^\n", {}}}, base::DoNothing());
+  base::RunLoop replaced;
+  service_.ReplaceLists({{"||other.example^\n", {}}},
+                        base::BindLambdaForTesting(
+                            [&](BuildResult) { replaced.Quit(); }));
   loop.Run();
   EXPECT_TRUE(before);
+  replaced.Run();
   EXPECT_FALSE(Ask(Script("https://ads.example/a.js", "ads.example")));
+}
+
+// Issue #332: the engine is built off the sequence that answers verdicts. The
+// build runner is held here, so the build is still "running" while the
+// verdict is asked.
+TEST_F(FilterEngineServiceTest, AVerdictDuringABuildIsAnsweredWithTheOldRules) {
+  static const std::string kEngine = SerializedEngine("||ads.example^\n");
+  service_.Start(kEngine);
+  auto builds = base::MakeRefCounted<base::TestSimpleTaskRunner>();
+  service_.SetBuildTaskRunnerForTesting(builds);
+  bool replaced = false;
+  service_.ReplaceLists({{"||other.example^\n", {}}},
+                        base::BindLambdaForTesting([&](BuildResult result) {
+                          EXPECT_EQ(ListFailure::kNone, result.failure);
+                          replaced = true;
+                        }));
+  EXPECT_TRUE(builds->HasPendingTask());
+  EXPECT_TRUE(Ask(Script("https://ads.example/a.js", "ads.example")));
+  EXPECT_FALSE(Ask(Script("https://other.example/a.js", "other.example")));
+  EXPECT_FALSE(replaced);
+
+  builds->RunPendingTasks();
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(replaced);
+  EXPECT_FALSE(Ask(Script("https://ads.example/a.js", "ads.example")));
+  EXPECT_TRUE(Ask(Script("https://other.example/a.js", "other.example")));
+}
+
+TEST_F(FilterEngineServiceTest, TwoRebuildsInARowEndWithTheSecondInstalled) {
+  static const std::string kEngine = SerializedEngine("||ads.example^\n");
+  service_.Start(kEngine);
+  auto builds = base::MakeRefCounted<base::TestSimpleTaskRunner>();
+  service_.SetBuildTaskRunnerForTesting(builds);
+  std::vector<int> done;
+  service_.ReplaceLists(
+      {{"||first.example^\n", {}}},
+      base::BindLambdaForTesting([&](BuildResult) { done.push_back(1); }));
+  service_.ReplaceLists(
+      {{"||second.example^\n", {}}},
+      base::BindLambdaForTesting([&](BuildResult) { done.push_back(2); }));
+  builds->RunPendingTasks();
+  task_environment_.RunUntilIdle();
+  EXPECT_EQ((std::vector<int>{1, 2}), done);
+  EXPECT_TRUE(Ask(Script("https://second.example/a.js", "second.example")));
+  EXPECT_FALSE(Ask(Script("https://first.example/a.js", "first.example")));
+  EXPECT_FALSE(Ask(Script("https://ads.example/a.js", "ads.example")));
+}
+
+TEST_F(FilterEngineServiceTest, DestroyingTheServiceDuringABuildIsSafe) {
+  static const std::string kEngine = SerializedEngine("||ads.example^\n");
+  auto builds = base::MakeRefCounted<base::TestSimpleTaskRunner>();
+  bool replaced = false;
+  {
+    FilterEngineService owned(
+        base::ThreadPool::CreateSequencedTaskRunner({base::MayBlock()}));
+    owned.Start(kEngine);
+    owned.SetBuildTaskRunnerForTesting(builds);
+    owned.ReplaceLists(
+        {{"||other.example^\n", {}}},
+        base::BindLambdaForTesting([&](BuildResult) { replaced = true; }));
+    EXPECT_TRUE(builds->HasPendingTask());
+  }
+  // The build finishes after the service is gone: its engine is dropped.
+  builds->RunPendingTasks();
+  task_environment_.RunUntilIdle();
+  EXPECT_FALSE(replaced);
 }
 
 TEST_F(FilterEngineServiceTest, ABadListLeavesTheWorkingRulesAlone) {

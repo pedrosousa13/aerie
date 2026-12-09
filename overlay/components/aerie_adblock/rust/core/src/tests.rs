@@ -1414,3 +1414,157 @@ fn scoped_network_exception_applies_only_on_its_site_and_is_not_match_all() {
     assert!(!script("x.a.example"), "exception ignored on x.a.example");
     assert!(script("b.example"), "exception leaked to b.example");
 }
+
+// ---- The cost of the exception probe (issue #332) ----
+
+/// A list Aerie does not ship, with no public suffix known.
+fn downloaded_input<'a>(list: &'a str, suffixes: &'a PublicSuffixes) -> ListInput<'a> {
+    ListInput {
+        bytes: list.as_bytes(),
+        own: false,
+        origin: ListOrigin::Downloaded(suffixes),
+    }
+}
+
+/// The download check and the rebuild of one downloaded list, and how many
+/// exception probes the rebuild ran.
+fn rebuild_counting_probes(list: &str) -> (FilterEngine, ListCheck, usize) {
+    let suffixes = suffixes();
+    let before = probe_count();
+    let (e, mut checks) = FilterEngine::from_checked_lists_with(
+        [downloaded_input(list, &suffixes)],
+        std::time::Duration::from_secs(60),
+    )
+    .unwrap();
+    (e, checks.remove(0), probe_count() - before)
+}
+
+/// 150 000 short exceptions such as `@@x123`: 1.4 MB, under the download cap.
+fn short_exception_list(lines: usize) -> String {
+    let mut list = String::from("||ads.example^\n");
+    for i in 0..lines {
+        list.push_str(&format!("@@x{i}\n"));
+    }
+    list
+}
+
+#[test]
+fn a_list_of_150_000_short_exceptions_checks_and_builds_without_a_probe() {
+    let list = short_exception_list(150_000);
+    let suffixes = suffixes();
+    let start = std::time::Instant::now();
+    let check = check_list(list.as_bytes(), std::time::Duration::from_secs(60), ListOrigin::Downloaded(&suffixes))
+        .unwrap();
+    let (e, built, probes) = rebuild_counting_probes(&list);
+    let elapsed = start.elapsed();
+    // No `@@x<N>` is in a probe address, so none can match every address.
+    assert_eq!(probes, 0);
+    assert_eq!(check.ignored_exceptions, 0);
+    assert_eq!(check.network_rules, 150_001);
+    assert_eq!(built, check);
+    assert!(e.should_block(&req("https://ads.example/a.js", "ads.example", "news.test", RequestKind::Script, true)));
+    assert!(!e.should_block(&req("https://ads.example/x123.js", "ads.example", "news.test", RequestKind::Script, true)));
+    // Before issue #332 the check took 8 s and the rebuild 16 s (release).
+    #[cfg(not(debug_assertions))]
+    assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+    let _ = elapsed;
+}
+
+/// Exceptions that cannot be told apart from a broad one by their text (they
+/// have a wildcard), but match none of the probe addresses.
+fn probed_exception_list(lines: usize) -> String {
+    let mut list = String::from("||ads.example^\n");
+    for i in 0..lines {
+        list.push_str(&format!("@@/zz{i}q*.js\n"));
+    }
+    list
+}
+
+#[test]
+fn each_line_is_probed_once_per_rebuild() {
+    let (e, check, probes) = rebuild_counting_probes(&probed_exception_list(10));
+    assert_eq!(probes, 10);
+    assert_eq!(check.ignored_exceptions, 0);
+    assert!(!e.should_block(&req("https://ads.example/zz3q-a.js", "ads.example", "news.test", RequestKind::Script, true)));
+}
+
+#[test]
+fn exceptions_past_the_probe_cap_are_ignored_and_counted() {
+    let extra = 7;
+    let (e, check, probes) = rebuild_counting_probes(&probed_exception_list(MAX_PROBED_EXCEPTIONS + extra));
+    assert_eq!(probes, MAX_PROBED_EXCEPTIONS);
+    assert_eq!(check.ignored_exceptions, extra);
+    let blocked = |i: usize| {
+        let url = format!("https://ads.example/zz{i}q-a.js");
+        e.should_block(&req(&url, "ads.example", "news.test", RequestKind::Script, true))
+    };
+    assert!(!blocked(0));
+    assert!(!blocked(MAX_PROBED_EXCEPTIONS - 1));
+    assert!(blocked(MAX_PROBED_EXCEPTIONS));
+    assert!(blocked(MAX_PROBED_EXCEPTIONS + extra - 1));
+}
+
+/// The broad exceptions of issue #64, and the five empty forms, through the
+/// rebuild: alone, and after the probe cap is used up.
+#[test]
+fn match_all_exceptions_are_still_caught_by_the_rebuild() {
+    let empty_forms = ["@@", "@@$image", "@@*", "@@||", "@@|$script", "@@^"];
+    for bad in BROAD_EXCEPTIONS.iter().chain(empty_forms.iter()) {
+        for filler in [0, MAX_PROBED_EXCEPTIONS] {
+            let list = format!("{}{bad}\n", probed_exception_list(filler));
+            let (e, check, _) = rebuild_counting_probes(&list);
+            assert_eq!(check.ignored_exceptions, 1, "{bad} after {filler}");
+            for kind in [RequestKind::Script, RequestKind::Image] {
+                for third in [true, false] {
+                    assert!(
+                        e.should_block(&req("https://ads.example/a.js", "ads.example", "news.test", kind, third)),
+                        "{bad:?} after {filler} switched blocking off ({kind:?}, third_party={third})"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The public-suffix exceptions and `$badfilter` of issue #331, through the
+/// rebuild that now checks and sanitizes in one pass.
+#[test]
+fn public_suffix_exceptions_and_badfilter_are_still_caught_by_the_rebuild() {
+    for bad in ["@@||com^", "@@||co.uk^", "@@*$domain=com", "@@||*.co.uk^", "||ads.example^$badfilter"] {
+        let list = format!("||ads.example^\n||ads.example.com^\n||ads.example.co.uk^\n{bad}\n");
+        let (e, check, _) = rebuild_counting_probes(&list);
+        assert_eq!(check.ignored_exceptions, 1, "{bad}");
+        for (url, host) in [
+            ("https://ads.example/a.js", "ads.example"),
+            ("https://ads.example.com/a.js", "ads.example.com"),
+            ("https://ads.example.co.uk/a.js", "ads.example.co.uk"),
+        ] {
+            assert!(blocked_everywhere(&e, url, host), "{bad} unblocked {host}");
+        }
+    }
+}
+
+/// A list that is also built alone for first-party requests (a custom list)
+/// is probed once, not once per engine.
+#[test]
+fn the_first_party_engine_shares_the_probes_of_the_rebuild() {
+    let suffixes = suffixes();
+    let list = format!("{}@@http\n", probed_exception_list(10));
+    let before = probe_count();
+    let (all, first_party, checks) = FilterEngine::from_checked_lists_split(
+        [
+            (ListInput { bytes: LIST_A.as_bytes(), own: false, origin: ListOrigin::BuiltIn }, false),
+            (downloaded_input(&list, &suffixes), true),
+        ],
+        std::time::Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(probe_count() - before, 11);
+    assert_eq!(checks[1].ignored_exceptions, 1);
+    let ads = req("https://ads.example/x.js", "ads.example", "news.com", RequestKind::Script, false);
+    assert!(all.should_block(&ads));
+    assert!(first_party.should_block(&ads));
+    let built_in_only = req("https://tracker.test/p", "tracker.test", "news.com", RequestKind::Image, true);
+    assert!(all.should_block(&built_in_only));
+    assert!(!first_party.should_block(&built_in_only));
+}

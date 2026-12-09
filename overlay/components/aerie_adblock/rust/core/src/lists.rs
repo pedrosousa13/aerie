@@ -14,14 +14,14 @@
 //! patterns), so "does it parse" is not enough. A list passes when it is
 //! text (UTF-8, no NUL), does not start like an HTML page, and has at least
 //! one network rule. Exception rules that match every address are not network
-//! rules for this count: the engine ignores them (see `is_ignored_exception`),
+//! rules for this count: the engine ignores them (see `ListFilter::fate`),
 //! so a list made only of them has no rules, and a list with some of them
 //! passes with `ListCheck::ignored_exceptions` set so the caller can warn.
 
 use crate::custom::MAX_CUSTOM_LINE_BYTES;
 use crate::{
-    FilterEngine, MAX_LINE_BYTES, MAX_LIST_BYTES, LineFate, ListFilter, ListOrigin, parse_options,
-    sanitize_list_report_until, SANITIZE_BUDGET,
+    FilterEngine, MAX_LINE_BYTES, MAX_LIST_BYTES, LineFate, ListFilter, ListOrigin, keeps_line,
+    parse_options, SANITIZE_BUDGET,
 };
 use adblock::lists::{FilterSet, ParsedLine, parse_filter, read_list_metadata};
 use std::time::{Duration, Instant};
@@ -99,17 +99,34 @@ pub fn check_list(
     check_list_with(bytes, Instant::now() + budget, true, MAX_LINE_BYTES, origin)
 }
 
-/// `check_list` with an explicit `deadline` and line cap; the rebuild
-/// (`from_checked_lists_within`) and the custom-rules report call it directly.
-/// With `require_rules` false a text with no network rule passes too and a
-/// line with a NUL byte is skipped, not fatal (the user's own rules). The
-/// other refusals stay.
+/// `check_list` with an explicit `deadline` and line cap; the custom-rules
+/// report calls it directly. With `require_rules` false a text with no network
+/// rule passes too and a line with a NUL byte is skipped, not fatal (the user's
+/// own rules). The other refusals stay.
 pub(crate) fn check_list_with(
     bytes: &[u8],
     deadline: Instant,
     require_rules: bool,
     max_line_bytes: usize,
     origin: ListOrigin<'_>,
+) -> Result<ListCheck, ListError> {
+    scan_list(bytes, deadline, require_rules, max_line_bytes, origin, None)
+}
+
+/// `check_list_with` that, when `sanitized` is given, also writes there the
+/// text `sanitize_list_report_with` would keep. The rebuild uses it, so each
+/// line is judged once, and probed at most once (issue #332): the check and
+/// the text cannot disagree, and a list costs one pass, not two. A list that
+/// passes the check is UTF-8 with no NUL (or, for the user's own rules, its NUL
+/// lines are skipped by both), so the text is the same as the sanitize pass
+/// gives.
+fn scan_list(
+    bytes: &[u8],
+    deadline: Instant,
+    require_rules: bool,
+    max_line_bytes: usize,
+    origin: ListOrigin<'_>,
+    mut sanitized: Option<&mut String>,
 ) -> Result<ListCheck, ListError> {
     if bytes.len() > MAX_LIST_BYTES {
         return Err(ListError::TooLarge);
@@ -126,11 +143,13 @@ pub(crate) fn check_list_with(
     let mut network_rules = 0;
     let mut ignored_exceptions = 0;
     let mut filter = ListFilter::new(origin);
-    for line in text.lines() {
+    // As `sanitize_list_report_until` splits: every `\r` at a line end goes.
+    for line in text.split('\n') {
         // Every line: a regex line is compiled, so it is not cheap.
         if Instant::now() >= deadline {
             return Err(ListError::Timeout);
         }
+        let line = line.trim_end_matches('\r');
         if line.len() > max_line_bytes || line.contains('\0') {
             continue;
         }
@@ -144,6 +163,12 @@ pub(crate) fn check_list_with(
         }
         if let Ok(ParsedLine::Network(_)) = parse_filter(line, false, parse_options()) {
             network_rules += 1;
+        }
+        if let Some(out) = sanitized.as_deref_mut() {
+            if keeps_line(line) {
+                out.push_str(line);
+                out.push('\n');
+            }
         }
     }
     if require_rules && network_rules == 0 {
@@ -199,44 +224,72 @@ impl FilterEngine {
     }
 
     /// `from_checked_lists_with`, and `sanitize_budget` is the time each list
-    /// gets for `sanitize_list` after its check. Running out is
+    /// gets on top of the shared `budget`. Running out of either is
     /// `ListError::Timeout`, so a list is never built from a truncated text.
     pub(crate) fn from_checked_lists_within<'a>(
         lists: impl IntoIterator<Item = ListInput<'a>>,
         budget: Duration,
         sanitize_budget: Duration,
     ) -> Result<(Self, Vec<ListCheck>), (usize, ListError)> {
-        let deadline = Instant::now() + budget;
-        let mut checks = Vec::new();
-        let mut kept: Vec<(ListInput<'a>, usize)> = Vec::new();
-        for (index, list) in lists.into_iter().enumerate() {
-            let max_line = if list.own {
-                MAX_CUSTOM_LINE_BYTES
-            } else {
-                MAX_LINE_BYTES
-            };
-            checks.push(
-                check_list_with(list.bytes, deadline, !list.own, max_line, list.origin)
-                    .map_err(|e| (index, e))?,
-            );
-            kept.push((list, max_line));
-        }
+        let (texts, checks) = checked_texts(lists, budget, sanitize_budget)?;
         let mut set = FilterSet::new(false);
-        for (index, (list, max_line)) in kept.into_iter().enumerate() {
-            // Each list was checked above, so none is over `MAX_LIST_BYTES`.
-            let report = sanitize_list_report_until(
-                list.bytes,
-                max_line,
-                Instant::now() + sanitize_budget,
-                list.origin,
-            );
-            if report.timed_out {
-                return Err((index, ListError::Timeout));
-            }
-            set.add_filter_list(report.text, parse_options());
+        for text in texts {
+            set.add_filter_list(text, parse_options());
         }
         Ok((Self::from_filter_set(set), checks))
     }
+
+    /// Like `from_checked_lists_with`, and also builds, from the same checked
+    /// text, a second engine of the lists marked `true` alone (the engine that
+    /// judges first-party requests in Standard). No line is checked or probed
+    /// twice (issue #332).
+    pub fn from_checked_lists_split<'a>(
+        lists: impl IntoIterator<Item = (ListInput<'a>, bool)>,
+        budget: Duration,
+    ) -> Result<(Self, Self, Vec<ListCheck>), (usize, ListError)> {
+        let mut marked = Vec::new();
+        let inputs = lists.into_iter().map(|(list, second)| {
+            marked.push(second);
+            list
+        });
+        let (texts, checks) = checked_texts(inputs, budget, SANITIZE_BUDGET)?;
+        let mut all = FilterSet::new(false);
+        let mut second = FilterSet::new(false);
+        for (text, also_second) in texts.into_iter().zip(marked) {
+            if also_second {
+                second.add_filter_list(text.clone(), parse_options());
+            }
+            all.add_filter_list(text, parse_options());
+        }
+        Ok((Self::from_filter_set(all), Self::from_filter_set(second), checks))
+    }
+}
+
+/// Check every list and keep its sanitized text, in one pass per list
+/// (`scan_list`). The lists share `budget`; each also gets at most
+/// `sanitize_budget`. On a failure the error carries the index of the list.
+fn checked_texts<'a>(
+    lists: impl IntoIterator<Item = ListInput<'a>>,
+    budget: Duration,
+    sanitize_budget: Duration,
+) -> Result<(Vec<String>, Vec<ListCheck>), (usize, ListError)> {
+    let deadline = Instant::now() + budget;
+    let mut texts = Vec::new();
+    let mut checks = Vec::new();
+    for (index, list) in lists.into_iter().enumerate() {
+        let max_line = if list.own {
+            MAX_CUSTOM_LINE_BYTES
+        } else {
+            MAX_LINE_BYTES
+        };
+        let list_deadline = deadline.min(Instant::now() + sanitize_budget);
+        let mut text = String::with_capacity(list.bytes.len());
+        let check = scan_list(list.bytes, list_deadline, !list.own, max_line, list.origin, Some(&mut text))
+            .map_err(|e| (index, e))?;
+        texts.push(text);
+        checks.push(check);
+    }
+    Ok((texts, checks))
 }
 
 #[cfg(test)]

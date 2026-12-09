@@ -38,7 +38,9 @@ class EngineTest(unittest.TestCase):
 
     def test_the_custom_lists_are_compiled_alone_for_the_first_party_engine(self):
         engine = code(BROWSER / "adblock_engine.cc")
-        self.assertIn("custom_builder->add_list", engine)
+        # One builder checks each list once and builds both engines from it (issue #332).
+        self.assertIn("builder->add_custom_list", engine)
+        self.assertIn("build_pair_into(BudgetMs(budget), *all, *custom_only)", engine)
         self.assertIn("first_party_engine_ = std::move(custom_only)", engine)
         self.assertIn("input.custom = !entry.builtin", code(BROWSER / "filter_list_manager.cc"))
         self.assertIn("custom.push_back(input.custom)", code(BROWSER / "filter_engine_service.cc"))
