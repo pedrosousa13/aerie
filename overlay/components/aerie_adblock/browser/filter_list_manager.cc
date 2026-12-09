@@ -976,6 +976,7 @@ void FilterListManager::ApplyBuiltSizes(const std::vector<std::string>& ids,
     }
   }
   const std::string too_large = ListFailureMessage(ListFailure::kTooLarge);
+  const std::string too_slow = ListFailureMessage(ListFailure::kTimeout);
   for (size_t i = 0; i < ids.size() && i < result.sizes.size(); ++i) {
     FilterListEntry* entry = state_.Find(ids[i]);
     if (!entry) {
@@ -997,6 +998,11 @@ void FilterListManager::ApplyBuiltSizes(const std::vector<std::string>& ids,
       updated_ok_.erase(ids[i]);
     } else if (over_budget_.count(ids[i]) && entry->error == too_large) {
       entry->error.clear();  // It fits now.
+      changed = true;
+    } else if (entry->error == too_slow && !too_slow_.count(ids[i])) {
+      // Its copy built in time now, such as after a restart (issue #333). A
+      // built-in list still too slow built from the shipped text instead.
+      entry->error.clear();
       changed = true;
     }
   }
@@ -1029,6 +1035,16 @@ void FilterListManager::OnRebuilt(std::vector<std::string> ids,
   if (result.failure == ListFailure::kTimeout ||
       result.failure == ListFailure::kSharedTimeout) {
     OnRebuildTimedOut(ids, retry, more_time, result);
+    End();
+    return;
+  }
+  if (result.failure == ListFailure::kUnreadable) {
+    // The file could not be read (issue #333). That says nothing about the
+    // text, so the copy, its entry and the old rules stay, and no error is
+    // shown; the next rebuild reads the file again. A file too big to read
+    // is kTooLarge and is dropped below.
+    LOG(ERROR) << "aerie_adblock: a saved filter list could not be read; "
+                  "the old rules stay until the next rebuild";
     End();
     return;
   }

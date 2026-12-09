@@ -341,9 +341,10 @@ class FilterListManager {
   void ClearCustomRules();
   void SetError(const std::string& id, ListFailure failure);
   // Gives the service every list in use. |retry| is true for the one
-  // automatic retry after a cached copy failed to build. |more_time| gives
-  // the lists kCheckBudget each to share, not kBuildBudget, for the one retry
-  // after they ran out of the time they share (issue #333).
+  // automatic retry after a cached copy failed to build. |more_time| makes
+  // the time the lists share the larger of kBuildBudget and kCheckBudget times
+  // the number of lists, for the one retry after they ran out of the time they
+  // share (issue #333).
   void Rebuild(bool retry = true, bool more_time = false);
   void OnRebuilt(std::vector<std::string> ids,
                  bool retry,

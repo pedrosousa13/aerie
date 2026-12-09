@@ -54,7 +54,13 @@ BuiltEngine BuildEngine(std::vector<FilterEngineService::ListInput> inputs,
     if (input.text.empty() && !input.path.empty() &&
         !base::ReadFileToStringWithMaxSize(input.path, &input.text,
                                            kMaxListFileBytes)) {
-      return {nullptr, BuildResult{ListFailure::kUnreadable, i}};
+      // A file over the cap comes back cut to it: that copy is bad. Anything
+      // else is a read failure, which says nothing about the copy (issue
+      // #333).
+      const ListFailure failure = input.text.size() >= kMaxListFileBytes
+                                      ? ListFailure::kTooLarge
+                                      : ListFailure::kUnreadable;
+      return {nullptr, BuildResult{failure, i}};
     }
     // The size cap holds on what is in hand, not on what the state file
     // says about it (issue #105). A list that is not essential and would

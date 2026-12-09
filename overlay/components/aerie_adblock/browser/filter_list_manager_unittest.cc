@@ -1725,6 +1725,39 @@ TEST_F(RebuildTimeoutTest, AListTooSlowOnItsOwnShowsTheTimeoutAndKeepsItsCopy) {
   EXPECT_FALSE(Blocks("slow.example"));
 }
 
+TEST_F(RebuildTimeoutTest, ASavedTimeoutErrorClearsWhenTheListBuildsAfterARestart) {
+  AddSlowThenGood();
+  FailNextBuild(slow_.id, ListFailure::kTimeout);
+  {
+    auto manager = MakeManager();
+    ASSERT_EQ(ListFailureMessage(ListFailure::kTimeout),
+              manager->state().Find(slow_.id)->error);
+  }
+  // After a restart the copy is tried again, and this time it builds.
+  auto manager = MakeManager();
+  EXPECT_EQ("", manager->state().Find(slow_.id)->error);
+  ExpectKept(*manager, slow_);
+  EXPECT_TRUE(Blocks("slow.example"));
+  EXPECT_EQ("", filter_list_storage::LoadState(dir_.GetPath())
+                    .Find(slow_.id)
+                    ->error);
+}
+
+TEST_F(RebuildTimeoutTest, ASavedCopyThatCouldNotBeReadIsKept) {
+  AddSlowThenGood();
+  FailNextBuild(good_.id, ListFailure::kUnreadable);
+  auto manager = MakeManager();
+  ExpectKept(*manager, good_);
+  ExpectKept(*manager, slow_);
+  // A read failure says nothing about the text: no error, and the next
+  // rebuild reads the file again.
+  EXPECT_EQ("", manager->state().Find(good_.id)->error);
+  EXPECT_EQ("", manager->state().Find(slow_.id)->error);
+  // The engine keeps the rules it had.
+  EXPECT_TRUE(Blocks("good.example"));
+  EXPECT_TRUE(Blocks("slow.example"));
+}
+
 TEST_F(RebuildTimeoutTest, ASavedCopyThatIsNotTextOrHasNoRulesIsStillDeleted) {
   AddSlowThenGood();
   ASSERT_TRUE(base::WriteFile(FileOf(slow_), std::string("\xff\xfe||a.test^\n")));

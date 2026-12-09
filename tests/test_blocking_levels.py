@@ -40,8 +40,8 @@ class EngineTest(unittest.TestCase):
         engine = code(BROWSER / "adblock_engine.cc")
         # One builder checks each list once and builds both engines from it (issue #332).
         self.assertIn("builder->add_custom_list", engine)
-        self.assertIn("build_pair_into(BudgetMs(budget), BudgetMs(list_budget), *all,", engine)
-        self.assertIn("*custom_only);", engine)
+        self.assertRegex(
+            engine, r"build_pair_into\(BudgetMs\(budget\),\s*BudgetMs\(list_budget\),\s*\*all,\s*\*custom_only\);")
         self.assertIn("first_party_engine_ = std::move(custom_only)", engine)
         self.assertIn("input.custom = !entry.builtin", code(BROWSER / "filter_list_manager.cc"))
         self.assertIn("custom.push_back(input.custom)", code(BROWSER / "filter_engine_service.cc"))
