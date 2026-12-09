@@ -1557,6 +1557,7 @@ fn the_first_party_engine_shares_the_probes_of_the_rebuild() {
             (downloaded_input(&list, &suffixes), true),
         ],
         std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(5),
     )
     .unwrap();
     assert_eq!(probe_count() - before, 11);

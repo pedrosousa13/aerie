@@ -5,9 +5,9 @@
 #ifndef COMPONENTS_AERIE_ADBLOCK_BROWSER_FILTER_ENGINE_SERVICE_H_
 #define COMPONENTS_AERIE_ADBLOCK_BROWSER_FILTER_ENGINE_SERVICE_H_
 
+#include <deque>
 #include <map>
 #include <memory>
-#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -22,6 +22,7 @@
 #include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/threading/sequence_bound.h"
+#include "base/time/time.h"
 #include "components/aerie_adblock/browser/adblock_engine.h"
 #include "components/aerie_adblock/browser/blocking_level.h"
 #include "components/aerie_adblock/browser/list_failure.h"
@@ -143,6 +144,19 @@ class FilterEngineService {
   };
   using ReplaceCallback = base::OnceCallback<void(BuildResult)>;
 
+  // The time all lists of one rebuild share for checking, unless the caller
+  // gives more. EasyList and EasyPrivacy together take about 0.2 s.
+  static constexpr base::TimeDelta kBuildBudget = base::Seconds(30);
+
+  // The time a rebuild's list checks get (issue #333).
+  struct BuildBudget {
+    // Shared by the checks of all the lists.
+    base::TimeDelta shared = kBuildBudget;
+    // Each list's check alone. A list past it is too slow (kTimeout); one
+    // that runs into |shared| within it is kSharedTimeout.
+    base::TimeDelta per_list = kBuildBudget;
+  };
+
   // Compiles |lists| together and replaces the engine's rules with them. The
   // build runs on the build sequence, after every earlier build; the new
   // engine replaces the old one on the engine's sequence, and |callback| runs
@@ -156,13 +170,27 @@ class FilterEngineService {
   // never runs. A finished engine is then freed on the build sequence if the
   // build had not answered yet, or on the engine's sequence if the swap was
   // already posted. It is never freed on the UI sequence.
-  void ReplaceLists(std::vector<ListInput> lists, ReplaceCallback callback);
+  // The lists' checks get |budget|.
+  void ReplaceLists(std::vector<ListInput> lists,
+                    BuildBudget budget,
+                    ReplaceCallback callback);
+  // ReplaceLists() with the default BuildBudget.
+  void ReplaceLists(std::vector<ListInput> lists, ReplaceCallback callback) {
+    ReplaceLists(std::move(lists), BuildBudget(), std::move(callback));
+  }
 
-  // The next ReplaceLists() builds nothing and answers |result| (a failure),
-  // as a build that failed would: the old rules stay. Tests use it for
-  // failures they cannot make happen on time, such as a timeout.
+  // The next ReplaceLists() not yet armed builds nothing and answers |result|
+  // (a failure), as a build that failed would: the old rules stay. Each call
+  // arms one more. Tests use it for failures they cannot make happen on time,
+  // such as a timeout.
   void FailNextBuildForTesting(BuildResult result) {
-    fail_next_build_ = std::move(result);
+    fail_next_builds_.push_back(std::move(result));
+  }
+
+  // |observer| gets the budget of every ReplaceLists() from now on.
+  void SetReplaceListsObserverForTesting(
+      base::RepeatingCallback<void(const BuildBudget&)> observer) {
+    replace_lists_observer_ = std::move(observer);
   }
 
   // Runs the builds of ReplaceLists() on |task_runner| from now on. Tests hold
@@ -282,7 +310,8 @@ class FilterEngineService {
   CosmeticPolicyCallback cosmetic_policy_;
   BlockingLevelPolicyCallback level_policy_;
   bool started_ = false;
-  std::optional<BuildResult> fail_next_build_;
+  std::deque<BuildResult> fail_next_builds_;
+  base::RepeatingCallback<void(const BuildBudget&)> replace_lists_observer_;
   // The UI sequence, where the service is made and used.
   SEQUENCE_CHECKER(sequence_checker_);
   base::WeakPtrFactory<FilterEngineService> weak_factory_{this};

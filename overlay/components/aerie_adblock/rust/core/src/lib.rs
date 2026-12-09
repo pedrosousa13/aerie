@@ -77,13 +77,6 @@ pub const MAX_PROBED_EXCEPTIONS: usize = 100;
 /// list.
 pub const SANITIZE_BUDGET: Duration = Duration::from_secs(10);
 
-/// How long one list's check may take in a rebuild, measured alone, from when
-/// its own check starts (issue #333). The same time a new download gets to
-/// pass its check (`FilterListManager::kCheckBudget`). A list that takes
-/// longer is too slow (`ListError::Timeout`); the lists running out of the
-/// budget they share is `ListError::SharedTimeout`.
-pub const LIST_BUDGET: Duration = Duration::from_secs(10);
-
 /// Longest selector kept, in bytes.
 pub const MAX_SELECTOR_BYTES: usize = 2 * 1024;
 

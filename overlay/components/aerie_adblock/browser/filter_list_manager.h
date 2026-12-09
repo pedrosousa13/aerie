@@ -87,7 +87,9 @@ class FilterListManager {
 
   static constexpr base::TimeDelta kUpdateInterval = base::Days(1);
   static constexpr base::TimeDelta kScheduleCheckInterval = base::Hours(1);
-  // The time one list gets to parse (the build step has its own).
+  // The time one list gets to parse: a download's check, and each list's
+  // check in a rebuild (issue #333), inside the time the lists share
+  // (FilterEngineService::kBuildBudget).
   static constexpr base::TimeDelta kCheckBudget = base::Seconds(10);
 
   // |dir| holds the files. |allow_loopback| is the Bench's switch.
@@ -339,12 +341,18 @@ class FilterListManager {
   void ClearCustomRules();
   void SetError(const std::string& id, ListFailure failure);
   // Gives the service every list in use. |retry| is true for the one
-  // automatic retry after a cached copy failed to build.
-  void Rebuild(bool retry = true);
-  void OnRebuilt(std::vector<std::string> ids, bool retry, BuildResult result);
+  // automatic retry after a cached copy failed to build. |more_time| gives
+  // the lists kCheckBudget each to share, not kBuildBudget, for the one retry
+  // after they ran out of the time they share (issue #333).
+  void Rebuild(bool retry = true, bool more_time = false);
+  void OnRebuilt(std::vector<std::string> ids,
+                 bool retry,
+                 bool more_time,
+                 BuildResult result);
   // OnRebuilt() for a build that ran out of time (issue #333).
   void OnRebuildTimedOut(const std::vector<std::string>& ids,
                          bool retry,
+                         bool more_time,
                          const BuildResult& result);
   void Begin() { ++pending_; }
   void End();

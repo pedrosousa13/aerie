@@ -4,6 +4,7 @@
 
 #include "components/aerie_adblock/browser/filter_list_manager.h"
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <utility>
@@ -750,7 +751,7 @@ void FilterListManager::OnWritten(std::string id,
   FinishFetch(id);
 }
 
-void FilterListManager::Rebuild(bool retry) {
+void FilterListManager::Rebuild(bool retry, bool more_time) {
   if (!service_) {
     return;
   }
@@ -780,11 +781,19 @@ void FilterListManager::Rebuild(bool retry) {
     inputs.push_back(std::move(input));
     ids.push_back(entry.id);
   }
+  FilterEngineService::BuildBudget budget;
+  budget.per_list = kCheckBudget;
+  if (more_time) {
+    // Each list's own time, for every list: the shared time cannot run out
+    // before one list is past its own, so the build either works or names a
+    // list that is too slow alone.
+    budget.shared = std::max(budget.shared, kCheckBudget * inputs.size());
+  }
   Begin();
   service_->ReplaceLists(
-      std::move(inputs),
+      std::move(inputs), budget,
       base::BindOnce(&FilterListManager::OnRebuilt, weak_factory_.GetWeakPtr(),
-                     std::move(ids), retry));
+                     std::move(ids), retry, more_time));
 }
 
 void FilterListManager::MeasureShippedLists() {
@@ -1000,6 +1009,7 @@ void FilterListManager::ApplyBuiltSizes(const std::vector<std::string>& ids,
 
 void FilterListManager::OnRebuilt(std::vector<std::string> ids,
                                   bool retry,
+                                  bool more_time,
                                   BuildResult result) {
   if (result.failure == ListFailure::kNone) {
     if (result.ignored_exceptions > 0) {
@@ -1016,8 +1026,9 @@ void FilterListManager::OnRebuilt(std::vector<std::string> ids,
     End();
     return;
   }
-  if (result.failure == ListFailure::kTimeout) {
-    OnRebuildTimedOut(ids, retry, result);
+  if (result.failure == ListFailure::kTimeout ||
+      result.failure == ListFailure::kSharedTimeout) {
+    OnRebuildTimedOut(ids, retry, more_time, result);
     End();
     return;
   }
@@ -1053,17 +1064,23 @@ void FilterListManager::OnRebuilt(std::vector<std::string> ids,
   End();
 }
 
-
 void FilterListManager::OnRebuildTimedOut(const std::vector<std::string>& ids,
                                           bool retry,
+                                          bool more_time,
                                           const BuildResult& result) {
   // A timeout says nothing about the text, so no copy is dropped (issue #333):
   // files, dates, sizes and counts stay, and the old rules keep blocking.
-  if (result.shared_budget_spent) {
+  if (result.failure == ListFailure::kSharedTimeout) {
     // The lists together ran out of the time they share. The list that was
-    // running is not to blame, so no error is shown. Retrying now would take
-    // as long again; the next rebuild (an update, a change, a restart) tries
-    // again.
+    // running is not to blame, so no error is shown. One retry gives them
+    // more time; if that runs out too, the next rebuild (an update, a change,
+    // a restart) tries again.
+    if (!more_time) {
+      LOG(WARNING) << "aerie_adblock: the filter lists together took too "
+                      "long to build; trying again with more time";
+      Rebuild(retry, /*more_time=*/true);
+      return;
+    }
     LOG(WARNING) << "aerie_adblock: the filter lists together took too long "
                     "to build; the old rules stay until the next rebuild";
     return;
@@ -1085,7 +1102,7 @@ void FilterListManager::OnRebuildTimedOut(const std::vector<std::string>& ids,
   updated_ok_.erase(id);
   Save();
   if (retry) {
-    Rebuild(/*retry=*/false);
+    Rebuild(/*retry=*/false, more_time);
   }
 }
 

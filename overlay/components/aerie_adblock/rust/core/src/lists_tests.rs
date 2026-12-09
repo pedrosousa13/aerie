@@ -221,10 +221,11 @@ fn build_on(
 
 #[test]
 fn a_good_list_after_a_slow_one_is_not_blamed_for_the_shared_budget() {
-    // A list of n rules reads the clock about n times to check and n times
-    // to sanitize. The slow list ends near tick 84, within its own 90; the
-    // good list starts with about 16 of the shared 100 left and needs 21.
-    let slow = rules("slow", 40);
+    // A list of n rules reads the clock about n times to check (and n times
+    // to sanitize, which the shared time does not count). The slow list's
+    // check ends near tick 81, within its own 90; the good list starts with
+    // about 19 of the shared 100 left and needs 21.
+    let slow = rules("slow", 80);
     let good = rules("good", 20);
     assert_eq!(build_on(&[&slow, &good], 100, 90), Err((1, ListError::SharedTimeout)));
 }
@@ -249,4 +250,19 @@ fn lists_within_their_budgets_build() {
     let a = rules("a", 10);
     let b = rules("b", 10);
     assert_eq!(build_on(&[&a, &b], 10_000, 10_000), Ok(()));
+}
+
+#[test]
+fn with_a_shared_budget_of_each_lists_budget_times_the_lists_no_list_is_blamed_for_it() {
+    // The retry of a rebuild that ran out of the shared time (issue #333):
+    // two lists that each take just under their own budget, then a good one,
+    // all build. The sanitize steps do not count against the shared time.
+    let list_budget_ms = 100;
+    let slow_a = rules("a", 90);
+    let slow_b = rules("b", 90);
+    let good = rules("good", 5);
+    let lists = [slow_a.as_str(), slow_b.as_str(), good.as_str()];
+    assert_eq!(build_on(&lists, list_budget_ms * 3, list_budget_ms), Ok(()));
+    // Each of the slow lists is within its own budget.
+    assert_eq!(build_on(&[&slow_a], 10_000, list_budget_ms), Ok(()));
 }

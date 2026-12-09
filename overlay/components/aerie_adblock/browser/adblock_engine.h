@@ -66,11 +66,10 @@ CustomRulesAnalysis AnalyzeCustomRules(base::span<const uint8_t> text,
 
 struct BuildResult {
   ListFailure failure = ListFailure::kNone;
-  size_t failed_index = 0;  // Which list failed, when |failure| is not kNone.
-  // With kTimeout: the lists together ran out of the time they share, and the
-  // list at |failed_index| was still within its own (issue #333). Nothing is
-  // wrong with that list. False: that list, measured alone, is too slow.
-  bool shared_budget_spent = false;
+  // Which list failed, when |failure| is not kNone. With kTimeout that list,
+  // measured alone, is too slow; with kSharedTimeout it was running when the
+  // lists together ran out of time, and nothing is wrong with it (issue #333).
+  size_t failed_index = 0;
   // Exception rules, over all the lists, that match every address and were
   // ignored. Set when |failure| is kNone.
   size_t ignored_exceptions = 0;
@@ -122,6 +121,15 @@ class AdblockEngine {
                         const std::vector<bool>& custom = {},
                         const std::vector<bool>& own = {},
                         const std::vector<bool>& built_in = {});
+  // LoadLists(), and each list's check also gets |list_budget| of its own
+  // (issue #333): a list past it is too slow (kTimeout); one that runs into
+  // the shared |budget| within it is kSharedTimeout.
+  BuildResult LoadListsWithListBudget(const std::vector<std::string>& lists,
+                                      base::TimeDelta budget,
+                                      base::TimeDelta list_budget,
+                                      const std::vector<bool>& custom = {},
+                                      const std::vector<bool>& own = {},
+                                      const std::vector<bool>& built_in = {});
 
   // Replaces the rules with one built-in list and one custom list. For tests.
   // Returns the failure, kNone when the lists compiled.

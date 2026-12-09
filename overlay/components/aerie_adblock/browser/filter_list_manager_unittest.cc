@@ -1631,12 +1631,13 @@ class RebuildTimeoutTest : public FilterListManagerTest {
     return index;
   }
 
-  void FailNextBuild(const std::string& id, bool shared_budget_spent) {
+  // |failure| is kTimeout (|id| is too slow alone) or kSharedTimeout (the
+  // lists together ran out of time while |id| was being checked).
+  void FailNextBuild(const std::string& id, ListFailure failure) {
     const FilterListState state = filter_list_storage::LoadState(dir_.GetPath());
     BuildResult result;
-    result.failure = ListFailure::kTimeout;
+    result.failure = failure;
     result.failed_index = BuildIndex(state, id);
-    result.shared_budget_spent = shared_budget_spent;
     service_.FailNextBuildForTesting(result);
   }
 
@@ -1653,26 +1654,66 @@ class RebuildTimeoutTest : public FilterListManagerTest {
     EXPECT_EQ(before.rules, entry->rules) << before.id;
   }
 
+  // From now on, budgets_ gets the budget of every build.
+  void RecordBudgets() {
+    service_.SetReplaceListsObserverForTesting(base::BindLambdaForTesting(
+        [this](const FilterEngineService::BuildBudget& budget) {
+          budgets_.push_back(budget);
+        }));
+  }
+
   FilterListEntry slow_;
   FilterListEntry good_;
+  std::vector<FilterEngineService::BuildBudget> budgets_;
 };
 
-TEST_F(RebuildTimeoutTest, AGoodListAfterASlowOneKeepsItsCopyWhenTheSharedTimeRunsOut) {
+TEST_F(RebuildTimeoutTest, ASharedTimeoutIsRetriedOnceWithMoreTimeAndTheGoodListGoesInForce) {
   AddSlowThenGood();
-  FailNextBuild(good_.id, /*shared_budget_spent=*/true);
+  // A new rule of the same size: only a build that reads the file again
+  // blocks it.
+  ASSERT_TRUE(base::WriteFile(FileOf(good_),
+                              "||good.example^\n||good-new.example^\n"));
+  FailNextBuild(good_.id, ListFailure::kSharedTimeout);
+  RecordBudgets();
   auto manager = MakeManager();
+  // Two built-in lists, the slow one and the good one.
+  ASSERT_EQ(4u, manager->state().lists().size());
+  ASSERT_EQ(2u, budgets_.size());
+  EXPECT_EQ(base::Seconds(30), budgets_[0].shared);
+  EXPECT_EQ(base::Seconds(10), budgets_[0].per_list);
+  // The retry: each list's 10 s times the 4 lists, so the shared time cannot
+  // run out before a list is past its own.
+  EXPECT_EQ(base::Seconds(40), budgets_[1].shared);
+  EXPECT_EQ(base::Seconds(10), budgets_[1].per_list);
+  ExpectKept(*manager, good_);
+  ExpectKept(*manager, slow_);
+  EXPECT_EQ("", manager->state().Find(good_.id)->error);
+  EXPECT_EQ("", manager->state().Find(slow_.id)->error);
+  EXPECT_TRUE(Blocks("good-new.example"));
+  EXPECT_TRUE(Blocks("slow.example"));
+}
+
+TEST_F(RebuildTimeoutTest, ARetryThatRunsOutOfSharedTimeAgainKeepsTheOldRulesAndStops) {
+  AddSlowThenGood();
+  ASSERT_TRUE(base::WriteFile(FileOf(good_),
+                              "||good.example^\n||good-new.example^\n"));
+  FailNextBuild(good_.id, ListFailure::kSharedTimeout);
+  FailNextBuild(good_.id, ListFailure::kSharedTimeout);
+  RecordBudgets();
+  auto manager = MakeManager();
+  EXPECT_EQ(2u, budgets_.size());
   ExpectKept(*manager, good_);
   ExpectKept(*manager, slow_);
   EXPECT_EQ("", manager->state().Find(good_.id)->error);
   EXPECT_EQ("", manager->state().Find(slow_.id)->error);
   // The engine keeps the rules it had.
-  EXPECT_TRUE(Blocks("good.example"));
-  EXPECT_TRUE(Blocks("slow.example"));
+  EXPECT_TRUE(Blocks("good-two.example"));
+  EXPECT_FALSE(Blocks("good-new.example"));
 }
 
 TEST_F(RebuildTimeoutTest, AListTooSlowOnItsOwnShowsTheTimeoutAndKeepsItsCopy) {
   AddSlowThenGood();
-  FailNextBuild(slow_.id, /*shared_budget_spent=*/false);
+  FailNextBuild(slow_.id, ListFailure::kTimeout);
   auto manager = MakeManager();
   ExpectKept(*manager, slow_);
   ExpectKept(*manager, good_);
