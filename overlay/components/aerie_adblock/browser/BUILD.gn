@@ -150,6 +150,10 @@ source_set("engine") {
     "//base",
     "//components/aerie_adblock:aerie_adblock_ffi",
   ]
+  deps = [
+    "//net",
+    "//url",
+  ]
 }
 
 # The Filter Engine service: one engine per process, on its own sequence.

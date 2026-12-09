@@ -38,7 +38,15 @@ struct ListCheck {
 // Decides whether |text| is a usable filter list: text, not an HTML page, at
 // least one network rule, under the size limit, parsed within |budget|. Builds
 // nothing and keeps nothing; safe on any thread. See aerie_adblock_core.
-ListCheck CheckList(base::span<const uint8_t> text, base::TimeDelta budget);
+//
+// |built_in| is true for a list Aerie ships (EasyList, EasyPrivacy), also when
+// its publisher served the copy. Any other list may not hold `$badfilter`
+// rules, or exception rules whose `||host` anchor or `$domain=` names a public
+// suffix ("com", "co.uk", per //net's registry): they are ignored and counted
+// in |ignored_exceptions| (issue #331).
+ListCheck CheckList(base::span<const uint8_t> text,
+                    base::TimeDelta budget,
+                    bool built_in = false);
 
 // What AnalyzeCustomRules() found.
 struct CustomRulesAnalysis {
@@ -50,8 +58,9 @@ struct CustomRulesAnalysis {
 
 // Bounds and parses the user's own rules (issue #107): at most 256 KiB and
 // 10 000 lines, a line over 4 KiB dropped, parsed within |budget|. Says which
-// lines are dropped or ignored, and why. Builds nothing and keeps nothing;
-// safe on any thread. See aerie_adblock_core::custom.
+// lines are dropped or ignored, and why. The rules are never built in (see
+// CheckList()). Builds nothing and keeps nothing; safe on any thread. See
+// aerie_adblock_core::custom.
 CustomRulesAnalysis AnalyzeCustomRules(base::span<const uint8_t> text,
                                        base::TimeDelta budget);
 
@@ -101,10 +110,14 @@ class AdblockEngine {
   // |own| says, per list, whether it is the user's own rules (issue #107):
   // such a list may hold hide rules only, and is not compiled into the custom
   // engine. An index past the end of either vector is a list that is not.
+  //
+  // |built_in| says, per list, whether Aerie ships it (see CheckList()). An
+  // index past its end is a list that is not built in.
   BuildResult LoadLists(const std::vector<std::string>& lists,
                         base::TimeDelta budget,
                         const std::vector<bool>& custom = {},
-                        const std::vector<bool>& own = {});
+                        const std::vector<bool>& own = {},
+                        const std::vector<bool>& built_in = {});
 
   // Replaces the rules with one built-in list and one custom list. For tests.
   // Returns the failure, kNone when the lists compiled.

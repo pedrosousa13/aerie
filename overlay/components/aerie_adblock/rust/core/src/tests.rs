@@ -614,6 +614,170 @@ fn ignored_exceptions_are_reported_for_logging() {
     assert!(!report.text.contains("@@http"));
 }
 
+// ---- Exceptions for a whole public suffix, and `$badfilter` (issue #331) ----
+
+/// What the browser's registry says for the names in these tests. The core
+/// also treats every name with no dot as a public suffix.
+fn suffixes() -> PublicSuffixes {
+    PublicSuffixes::from_iter(["co.uk"])
+}
+
+/// A list Aerie does not ship, through the download check and the rebuild:
+/// how many rules the check ignored, which lines the rebuild left out, and the
+/// engine built from what the rebuild kept.
+fn downloaded(list: &str) -> (usize, Vec<String>, FilterEngine) {
+    let suffixes = suffixes();
+    let origin = ListOrigin::Downloaded(&suffixes);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let check = lists::check_list_with(list.as_bytes(), deadline, true, MAX_LINE_BYTES, origin)
+        .unwrap();
+    let report = sanitize_list_report_until(list.as_bytes(), MAX_LINE_BYTES, deadline, origin);
+    let engine = FilterEngine::from_lists([report.text.as_bytes()]).unwrap();
+    (check.ignored_exceptions, report.ignored_exceptions, engine)
+}
+
+/// Blocked on a `.com` and a `.co.uk` page, as a third party, for a script and
+/// an image.
+fn blocked_everywhere(e: &FilterEngine, url: &str, host: &str) -> bool {
+    ["news.com", "www.bbc.co.uk"].iter().all(|source| {
+        [RequestKind::Script, RequestKind::Image]
+            .iter()
+            .all(|kind| e.should_block(&req(url, host, source, *kind, true)))
+    })
+}
+
+#[test]
+fn a_downloaded_exception_for_a_whole_public_suffix_is_ignored_and_counted() {
+    let list_for = |bad: &str| {
+        format!("||ads.example^\n||ads.example.com^\n||ads.example.co.uk^\n{bad}\n")
+    };
+    for bad in [
+        "@@||com^",
+        "@@||co.uk^",
+        "@@$domain=com|net|org",
+        "@@*$domain=com",
+        "@@|$domain=com",
+        "@@$script,domain=com",
+        "@@$domain=uk",
+    ] {
+        let (ignored, reported, e) = downloaded(&list_for(bad));
+        assert_eq!(ignored, 1, "{bad}: check count");
+        assert_eq!(reported, [bad], "{bad}: rebuild report");
+        for (url, host) in [
+            ("https://ads.example/a.js", "ads.example"),
+            ("https://ads.example.com/a.js", "ads.example.com"),
+            ("https://ads.example.co.uk/a.js", "ads.example.co.uk"),
+        ] {
+            assert!(blocked_everywhere(&e, url, host), "{bad} unblocked {host}");
+        }
+    }
+}
+
+#[test]
+fn scoped_exceptions_in_a_downloaded_list_are_still_honoured() {
+    let list = "\
+||ads.example^
+||cdn.example.com^
+@@||cdn.example.com^
+@@||ads.example^$domain=news.example.com
+";
+    let (ignored, reported, e) = downloaded(list);
+    assert_eq!(ignored, 0);
+    assert!(reported.is_empty(), "{reported:?}");
+    let blocked = |url, host, source| e.should_block(&req(url, host, source, RequestKind::Script, true));
+    assert!(!blocked("https://cdn.example.com/a.js", "cdn.example.com", "news.com"));
+    assert!(!blocked("https://ads.example/a.js", "ads.example", "news.example.com"));
+    assert!(!blocked("https://ads.example/a.js", "ads.example", "www.news.example.com"));
+    assert!(blocked("https://ads.example/a.js", "ads.example", "news.com"));
+    assert!(blocked("https://ads.example/a.js", "ads.example", "other.example.com"));
+}
+
+#[test]
+fn a_built_in_list_keeps_its_exceptions_for_a_public_suffix() {
+    let list = "||ads.example.com^\n@@||com^\n";
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let check = lists::check_list_with(list.as_bytes(), deadline, true, MAX_LINE_BYTES, ListOrigin::BuiltIn)
+        .unwrap();
+    assert_eq!(check.ignored_exceptions, 0);
+    let report = sanitize_list_report_until(list.as_bytes(), MAX_LINE_BYTES, deadline, ListOrigin::BuiltIn);
+    assert!(report.ignored_exceptions.is_empty());
+    let e = FilterEngine::from_lists([report.text.as_bytes()]).unwrap();
+    assert!(!blocked_everywhere(&e, "https://ads.example.com/a.js", "ads.example.com"));
+}
+
+const LIST_A: &str = "||ads.example^\n||tracker.test^$third-party\n";
+const LIST_B: &str = "||b-own-rule.example^\n||ads.example^$badfilter\n||tracker.test^$third-party,badfilter\n";
+
+/// List A built in, and list B as given, through the rebuild.
+fn built_in_a_with(b: ListInput<'_>) -> (FilterEngine, Vec<ListCheck>) {
+    let a = ListInput {
+        bytes: LIST_A.as_bytes(),
+        own: false,
+        origin: ListOrigin::BuiltIn,
+    };
+    FilterEngine::from_checked_lists_with([a, b], std::time::Duration::from_secs(5)).unwrap()
+}
+
+fn a_blocks(e: &FilterEngine) -> [bool; 2] {
+    [
+        e.should_block(&req("https://ads.example/x.js", "ads.example", "news.com", RequestKind::Script, true)),
+        e.should_block(&req("https://tracker.test/p", "tracker.test", "news.com", RequestKind::Image, true)),
+    ]
+}
+
+#[test]
+fn badfilter_in_a_downloaded_list_cannot_cancel_a_built_in_lists_rules() {
+    let suffixes = suffixes();
+    // A catalogue list or a list the user added, then the user's own rules.
+    for own in [false, true] {
+        let b = ListInput {
+            bytes: LIST_B.as_bytes(),
+            own,
+            origin: ListOrigin::Downloaded(&suffixes),
+        };
+        let (e, checks) = built_in_a_with(b);
+        assert_eq!(a_blocks(&e), [true, true], "own={own}");
+        assert_eq!(checks[1].ignored_exceptions, 2, "own={own}");
+        let report = sanitize_list_report_until(
+            LIST_B.as_bytes(),
+            MAX_LINE_BYTES,
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+            ListOrigin::Downloaded(&suffixes),
+        );
+        assert_eq!(report.ignored_exceptions.len(), 2);
+        assert!(!report.text.contains("badfilter"), "{}", report.text);
+    }
+}
+
+#[test]
+fn badfilter_in_a_built_in_list_still_cancels_its_target() {
+    let b = ListInput {
+        bytes: LIST_B.as_bytes(),
+        own: false,
+        origin: ListOrigin::BuiltIn,
+    };
+    let (e, checks) = built_in_a_with(b);
+    assert_eq!(a_blocks(&e), [false, false]);
+    assert_eq!(checks[1].ignored_exceptions, 0);
+}
+
+#[test]
+fn exception_scope_names_lists_the_names_the_browser_must_look_up() {
+    let list = "\
+||ads.example^$domain=skip.example
+@@||co.uk^
+@@||cdn.Example.com^$script
+@@$domain=News.example.org|~not.example|com|google.*
+@@||ads.*.example^
+@@||ads.example^$from=a.example
+";
+    let names: Vec<String> = exception_scope_names(list.as_bytes()).into_iter().collect();
+    assert_eq!(
+        names,
+        ["a.example", "ads.example", "cdn.example.com", "co.uk", "news.example.org"]
+    );
+}
+
 #[test]
 fn object_type_rules_apply_to_object_requests_only() {
     let e = FilterEngine::from_lists([&b"||plugin.example^$object\n"[..]]).unwrap();
@@ -1056,7 +1220,7 @@ fn a_hostile_regex_list_builds_fast_and_the_rules_are_counted() {
     assert_eq!(report.dropped_regex_rules, 200);
     assert_eq!(report.text.trim_end(), "||ads.example^");
     assert!(blocked);
-    let check = check_list(list.as_bytes(), std::time::Duration::from_secs(5)).unwrap();
+    let check = check_list(list.as_bytes(), std::time::Duration::from_secs(5), ListOrigin::BuiltIn).unwrap();
     assert_eq!(check.dropped_regex_rules, 200);
     assert_eq!(check.network_rules, 1);
 }
@@ -1091,7 +1255,12 @@ fn a_regex_exception_that_matches_everything_is_still_ignored() {
 #[test]
 fn sanitize_stops_at_its_deadline() {
     let list = "||ads.example^\n".repeat(1000);
-    let report = sanitize_list_report_until(list.as_bytes(), MAX_LINE_BYTES, std::time::Instant::now());
+    let report = sanitize_list_report_until(
+        list.as_bytes(),
+        MAX_LINE_BYTES,
+        std::time::Instant::now(),
+        ListOrigin::BuiltIn,
+    );
     assert!(report.timed_out);
     assert!(report.text.is_empty());
 }
@@ -1110,7 +1279,7 @@ fn every_regex_rule_of_the_bundled_lists_passes_the_bound() {
         let Some(text) = bundled_list(name) else { return };
         let regexes: Vec<&str> = text.lines().filter(|l| regex_pattern(l).is_some()).collect();
         assert!(!regexes.is_empty(), "{name} has no regex rule: is the test still looking at it?");
-        let mut filter = ListFilter::default();
+        let mut filter = ListFilter::new(ListOrigin::BuiltIn);
         for line in &regexes {
             assert_eq!(filter.fate(line), LineFate::Keep, "{name}: {line}");
         }
@@ -1127,7 +1296,7 @@ fn a_list_that_sanitize_cannot_finish_in_time_is_an_error_not_a_short_list() {
         Some(LoadError::Timeout)
     );
     let checked = FilterEngine::from_checked_lists_within(
-        [(list.as_bytes(), false)],
+        [ListInput { bytes: list.as_bytes(), own: false, origin: ListOrigin::BuiltIn }],
         std::time::Duration::from_secs(5),
         zero,
     );

@@ -12,6 +12,9 @@
 #include "base/containers/span_rust.h"
 #include "base/strings/string_util.h"
 #include "base/time/time.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#include "net/base/url_util.h"
+#include "url/url_canon.h"
 
 namespace aerie_adblock {
 
@@ -147,6 +150,31 @@ const char* CustomReasonCode(CustomReason reason) {
   return "unparseable";
 }
 
+// Is |name| a public suffix ("com", "co.uk", "github.io") by //net's registry?
+// The Rust core has no suffix list (issue #331). An IP address, or a name that
+// does not canonicalize, is not one.
+bool IsPublicSuffix(std::string_view name) {
+  url::CanonHostInfo info;
+  const std::string host = net::CanonicalizeHost(name, &info);
+  if (host.empty() || info.family != url::CanonHostInfo::NEUTRAL) {
+    return false;
+  }
+  return net::registry_controlled_domains::HostIsRegistryIdentifier(
+      host, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+}
+
+// The public suffixes among the names that scope the exception rules of
+// |text|, for a list that is not built in.
+rust::Vec<rust::String> PublicSuffixesIn(rust::Slice<const uint8_t> text) {
+  rust::Vec<rust::String> suffixes;
+  for (const rust::String& name : exception_scope_names(text)) {
+    if (IsPublicSuffix(std::string_view(name.data(), name.size()))) {
+      suffixes.push_back(name);
+    }
+  }
+  return suffixes;
+}
+
 int ClampCount(uint32_t count) {
   return static_cast<int>(std::min<uint32_t>(count, 100'000'000));
 }
@@ -155,8 +183,9 @@ int ClampCount(uint32_t count) {
 
 CustomRulesAnalysis AnalyzeCustomRules(base::span<const uint8_t> text,
                                        base::TimeDelta budget) {
+  const auto bytes = base::SpanToRustSlice(text);
   CustomReport report =
-      check_custom_rules(base::SpanToRustSlice(text), BudgetMs(budget));
+      check_custom_rules(bytes, BudgetMs(budget), PublicSuffixesIn(bytes));
   CustomRulesAnalysis analysis;
   analysis.failure = CustomFailureFromRust(report.status);
   if (analysis.failure != CustomRulesFailure::kNone) {
@@ -179,9 +208,13 @@ CustomRulesAnalysis AnalyzeCustomRules(base::span<const uint8_t> text,
   return analysis;
 }
 
-ListCheck CheckList(base::span<const uint8_t> text, base::TimeDelta budget) {
+ListCheck CheckList(base::span<const uint8_t> text,
+                    base::TimeDelta budget,
+                    bool built_in) {
+  const auto bytes = base::SpanToRustSlice(text);
   ListReport report =
-      check_list(base::SpanToRustSlice(text), BudgetMs(budget));
+      check_list(bytes, BudgetMs(budget), built_in,
+                 built_in ? rust::Vec<rust::String>() : PublicSuffixesIn(bytes));
   ListCheck check;
   check.failure = FromRust(report.status);
   if (check.failure == ListFailure::kNone) {
@@ -199,7 +232,8 @@ ListCheck CheckList(base::span<const uint8_t> text, base::TimeDelta budget) {
 BuildResult AdblockEngine::LoadLists(const std::vector<std::string>& lists,
                                      base::TimeDelta budget,
                                      const std::vector<bool>& custom,
-                                     const std::vector<bool>& own) {
+                                     const std::vector<bool>& own,
+                                     const std::vector<bool>& built_in) {
   // Both engines are built aside and swapped in only when both are good, so a
   // failure leaves the old rules (and the old first-party engine) alone.
   rust::Box<Engine> all = new_empty_engine();
@@ -212,14 +246,19 @@ BuildResult AdblockEngine::LoadLists(const std::vector<std::string>& lists,
     if (i < own.size() && own[i]) {
       // The user's own rules: hide rules only, and never a first-party
       // blocking list, so they stay out of the custom-only engine.
-      builder->add_own_list(bytes);
+      builder->add_own_list(bytes, PublicSuffixesIn(bytes));
       continue;
     }
-    builder->add_list(bytes);
+    if (i < built_in.size() && built_in[i]) {
+      builder->add_built_in_list(bytes);
+      continue;  // A built-in list is never a custom one (see |custom|).
+    }
+    rust::Vec<rust::String> suffixes = PublicSuffixesIn(bytes);
     if (i < custom.size() && custom[i]) {
-      custom_builder->add_list(bytes);
+      custom_builder->add_list(bytes, suffixes);
       has_custom = true;
     }
+    builder->add_list(bytes, std::move(suffixes));
   }
   BuildReport report = builder->build_into(BudgetMs(budget), *all);
   BuildResult result;
@@ -264,7 +303,8 @@ void AdblockEngine::LoadListForTesting(std::string_view list) {
 
 ListFailure AdblockEngine::LoadListsForTesting(const std::string& built_in,
                                                const std::string& custom) {
-  return LoadLists({built_in, custom}, base::Seconds(30), {false, true})
+  return LoadLists({built_in, custom}, base::Seconds(30), {false, true}, {},
+                   {true, false})
       .failure;
 }
 

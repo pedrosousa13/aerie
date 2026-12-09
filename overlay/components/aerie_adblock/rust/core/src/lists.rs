@@ -20,7 +20,7 @@
 
 use crate::custom::MAX_CUSTOM_LINE_BYTES;
 use crate::{
-    FilterEngine, MAX_LINE_BYTES, MAX_LIST_BYTES, LineFate, ListFilter, parse_options,
+    FilterEngine, MAX_LINE_BYTES, MAX_LIST_BYTES, LineFate, ListFilter, ListOrigin, parse_options,
     sanitize_list_report_until, SANITIZE_BUDGET,
 };
 use adblock::lists::{FilterSet, ParsedLine, parse_filter, read_list_metadata};
@@ -62,7 +62,8 @@ impl std::error::Error for ListError {}
 pub struct ListCheck {
     /// Lines that parsed as network (blocking or exception) rules.
     pub network_rules: usize,
-    /// Exception rules left out because they match every address. The list
+    /// Exception rules left out because they match every address, and the
+    /// rules a list that is not built in may not have (`ListOrigin`). The list
     /// still works without them; the caller should warn about it.
     pub ignored_exceptions: usize,
     /// `/regex/` rules left out because they compile too big, or because the
@@ -89,13 +90,13 @@ fn cut_title(title: &str) -> String {
 
 /// Decide whether `bytes` is a usable filter list. Never panics. The parse
 /// stops with `Timeout` once `budget` has passed; the clock is looked at on every
-/// line.
-pub fn check_list(bytes: &[u8], budget: Duration) -> Result<ListCheck, ListError> {
-    check_list_until(bytes, Instant::now() + budget)
-}
-
-fn check_list_until(bytes: &[u8], deadline: Instant) -> Result<ListCheck, ListError> {
-    check_list_with(bytes, deadline, true, MAX_LINE_BYTES)
+/// line. `origin` says which rules the list may not have (see `ListOrigin`).
+pub fn check_list(
+    bytes: &[u8],
+    budget: Duration,
+    origin: ListOrigin<'_>,
+) -> Result<ListCheck, ListError> {
+    check_list_with(bytes, Instant::now() + budget, true, MAX_LINE_BYTES, origin)
 }
 
 /// `check_list_until`, and with `require_rules` false a text with no network
@@ -106,6 +107,7 @@ pub(crate) fn check_list_with(
     deadline: Instant,
     require_rules: bool,
     max_line_bytes: usize,
+    origin: ListOrigin<'_>,
 ) -> Result<ListCheck, ListError> {
     if bytes.len() > MAX_LIST_BYTES {
         return Err(ListError::TooLarge);
@@ -121,7 +123,7 @@ pub(crate) fn check_list_with(
     }
     let mut network_rules = 0;
     let mut ignored_exceptions = 0;
-    let mut filter = ListFilter::default();
+    let mut filter = ListFilter::new(origin);
     for line in text.lines() {
         // Every line: a regex line is compiled, so it is not cheap.
         if Instant::now() >= deadline {
@@ -157,23 +159,38 @@ pub(crate) fn check_list_with(
     })
 }
 
+/// One list for `FilterEngine::from_checked_lists_with`.
+#[derive(Clone, Copy, Debug)]
+pub struct ListInput<'a> {
+    pub bytes: &'a [u8],
+    /// The user's own rules (issue #107): the list passes the check with no
+    /// network rule, because hide rules alone are a fair list. Every other
+    /// check, and `sanitize_list` at the build, apply to it as to any list.
+    pub own: bool,
+    pub origin: ListOrigin<'a>,
+}
+
 impl FilterEngine {
-    /// Check every list, then compile them all into one engine. One `budget`
-    /// is shared by all the lists. On a failure nothing is built and the error
-    /// carries the index of the list that failed.
+    /// Check every list, then compile them all into one engine, as lists
+    /// Aerie ships (`ListOrigin::BuiltIn`). One `budget` is shared by all the
+    /// lists. On a failure nothing is built and the error carries the index of
+    /// the list that failed.
     pub fn from_checked_lists<'a>(
         lists: impl IntoIterator<Item = &'a [u8]>,
         budget: Duration,
     ) -> Result<(Self, Vec<ListCheck>), (usize, ListError)> {
-        Self::from_checked_lists_with(lists.into_iter().map(|l| (l, false)), budget)
+        let lists = lists.into_iter().map(|bytes| ListInput {
+            bytes,
+            own: false,
+            origin: ListOrigin::BuiltIn,
+        });
+        Self::from_checked_lists_with(lists, budget)
     }
 
-    /// Like `from_checked_lists`. A list marked `true` is the user's own rules
-    /// (issue #107): it passes the check with no network rule, because hide
-    /// rules alone are a fair list. Every other check, and `sanitize_list`
-    /// at the build, apply to it as to any list.
+    /// Like `from_checked_lists`, and each list says whether it is the user's
+    /// own rules and where it came from.
     pub fn from_checked_lists_with<'a>(
-        lists: impl IntoIterator<Item = (&'a [u8], bool)>,
+        lists: impl IntoIterator<Item = ListInput<'a>>,
         budget: Duration,
     ) -> Result<(Self, Vec<ListCheck>), (usize, ListError)> {
         Self::from_checked_lists_within(lists, budget, SANITIZE_BUDGET)
@@ -183,26 +200,34 @@ impl FilterEngine {
     /// gets for `sanitize_list` after its check. Running out is
     /// `ListError::Timeout`, so a list is never built from a truncated text.
     pub(crate) fn from_checked_lists_within<'a>(
-        lists: impl IntoIterator<Item = (&'a [u8], bool)>,
+        lists: impl IntoIterator<Item = ListInput<'a>>,
         budget: Duration,
         sanitize_budget: Duration,
     ) -> Result<(Self, Vec<ListCheck>), (usize, ListError)> {
         let deadline = Instant::now() + budget;
         let mut checks = Vec::new();
-        let mut kept: Vec<(&[u8], usize)> = Vec::new();
-        for (index, (list, own)) in lists.into_iter().enumerate() {
-            let max_line = if own {
+        let mut kept: Vec<(ListInput<'a>, usize)> = Vec::new();
+        for (index, list) in lists.into_iter().enumerate() {
+            let max_line = if list.own {
                 MAX_CUSTOM_LINE_BYTES
             } else {
                 MAX_LINE_BYTES
             };
-            checks.push(check_list_with(list, deadline, !own, max_line).map_err(|e| (index, e))?);
+            checks.push(
+                check_list_with(list.bytes, deadline, !list.own, max_line, list.origin)
+                    .map_err(|e| (index, e))?,
+            );
             kept.push((list, max_line));
         }
         let mut set = FilterSet::new(false);
         for (index, (list, max_line)) in kept.into_iter().enumerate() {
             // Each list was checked above, so none is over `MAX_LIST_BYTES`.
-            let report = sanitize_list_report_until(list, max_line, Instant::now() + sanitize_budget);
+            let report = sanitize_list_report_until(
+                list.bytes,
+                max_line,
+                Instant::now() + sanitize_budget,
+                list.origin,
+            );
             if report.timed_out {
                 return Err((index, ListError::Timeout));
             }

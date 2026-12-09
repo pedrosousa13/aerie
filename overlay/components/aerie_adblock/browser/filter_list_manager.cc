@@ -632,13 +632,14 @@ void FilterListManager::OnFetched(std::string id, FilterListFetcher::Result resu
   // The parse runs off the UI thread, with a time budget.
   auto text = std::make_unique<std::string>(std::move(result.body));
   std::string* text_ptr = text.get();
+  const bool built_in = state_.Find(id)->builtin;
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::TaskPriority::USER_VISIBLE},
       base::BindOnce(
-          [](std::string* text) {
-            return CheckList(base::as_byte_span(*text), kCheckBudget);
+          [](std::string* text, bool built_in) {
+            return CheckList(base::as_byte_span(*text), kCheckBudget, built_in);
           },
-          text_ptr),
+          text_ptr, built_in),
       base::BindOnce(
           [](base::WeakPtr<FilterListManager> self, std::string id,
              std::unique_ptr<std::string> text, ListCheck check) {
@@ -760,6 +761,7 @@ void FilterListManager::Rebuild(bool retry) {
     FilterEngineService::ListInput input;
     input.own = entry.id == kCustomRulesId;
     input.essential = entry.builtin || input.own;
+    input.built_in = entry.builtin;
     // A catalogue list is curated like a built-in one: it does not judge
     // first-party requests on its own in Standard.
     input.custom = !entry.builtin && !entry.catalogue && !input.own;
@@ -796,7 +798,8 @@ void FilterListManager::MeasureShippedList(const std::string& id) {
       FROM_HERE, {base::TaskPriority::BEST_EFFORT},
       base::BindOnce(
           [](std::string text) {
-            return CheckList(base::as_byte_span(text), kCheckBudget);
+            return CheckList(base::as_byte_span(text), kCheckBudget,
+                             /*built_in=*/true);
           },
           builtin_lists_.Run(id)),
       base::BindOnce(&FilterListManager::OnShippedMeasured,

@@ -6,10 +6,23 @@ use super::*;
 use crate::{FilterEngine, ListError, RequestInfo, RequestKind};
 use std::time::{Duration, Instant};
 
+/// Public suffixes for the tests that are not about them: only the names with
+/// no dot count.
+static NO_SUFFIXES: PublicSuffixes = PublicSuffixes(std::collections::BTreeSet::new());
+
+/// The user's own rules, for `from_checked_lists_with`.
+fn own(bytes: &[u8]) -> crate::ListInput<'_> {
+    crate::ListInput {
+        bytes,
+        own: true,
+        origin: ListOrigin::Downloaded(&NO_SUFFIXES),
+    }
+}
+
 const BUDGET: Duration = Duration::from_secs(5);
 
 fn analyze(text: &str) -> CustomRules {
-    analyze_custom_rules(text.as_bytes(), BUDGET).unwrap()
+    analyze_custom_rules(text.as_bytes(), BUDGET, &NO_SUFFIXES).unwrap()
 }
 
 fn reasons(rules: &CustomRules) -> Vec<(usize, RuleReason)> {
@@ -161,7 +174,7 @@ fn a_nul_line_in_the_raw_text_does_not_break_the_engine_build() {
     let input = "||a.test^\n||b.te\0st^\n||c.test^\n";
     let rules = analyze(input);
     let (engine, checks) =
-        FilterEngine::from_checked_lists_with([(input.as_bytes(), true)], BUDGET).unwrap();
+        FilterEngine::from_checked_lists_with([own(input.as_bytes())], BUDGET).unwrap();
     assert_eq!(checks[0].network_rules, rules.network_rules);
     assert!(blocks(&engine, "a.test", RequestKind::Image));
     assert!(blocks(&engine, "c.test", RequestKind::Image));
@@ -175,23 +188,23 @@ fn the_size_and_line_caps_refuse_the_whole_text() {
     let wide = "!".repeat(MAX_CUSTOM_LINE_BYTES - 1) + "\n";
     let exactly = wide.repeat(MAX_CUSTOM_BYTES / wide.len());
     assert!(exactly.len() <= MAX_CUSTOM_BYTES);
-    assert!(analyze_custom_rules(exactly.as_bytes(), BUDGET).is_ok());
+    assert!(analyze_custom_rules(exactly.as_bytes(), BUDGET, &NO_SUFFIXES).is_ok());
     let over = vec![b'!'; MAX_CUSTOM_BYTES + 1];
     assert_eq!(
-        analyze_custom_rules(&over, BUDGET),
+        analyze_custom_rules(&over, BUDGET, &NO_SUFFIXES),
         Err(CustomRulesError::TooLarge)
     );
 
     let lines = "!\n".repeat(MAX_CUSTOM_LINES);
-    assert!(analyze_custom_rules(lines.as_bytes(), BUDGET).is_ok());
+    assert!(analyze_custom_rules(lines.as_bytes(), BUDGET, &NO_SUFFIXES).is_ok());
     let too_many = "!\n".repeat(MAX_CUSTOM_LINES + 1);
     assert_eq!(
-        analyze_custom_rules(too_many.as_bytes(), BUDGET),
+        analyze_custom_rules(too_many.as_bytes(), BUDGET, &NO_SUFFIXES),
         Err(CustomRulesError::TooManyLines)
     );
     let no_final_newline = "!\n".repeat(MAX_CUSTOM_LINES) + "!";
     assert_eq!(
-        analyze_custom_rules(no_final_newline.as_bytes(), BUDGET),
+        analyze_custom_rules(no_final_newline.as_bytes(), BUDGET, &NO_SUFFIXES),
         Err(CustomRulesError::TooManyLines)
     );
 }
@@ -199,7 +212,7 @@ fn the_size_and_line_caps_refuse_the_whole_text() {
 #[test]
 fn text_that_is_not_utf8_is_refused() {
     assert_eq!(
-        analyze_custom_rules(b"||a.test^\n\xff\xfe\n", BUDGET),
+        analyze_custom_rules(b"||a.test^\n\xff\xfe\n", BUDGET, &NO_SUFFIXES),
         Err(CustomRulesError::NotText)
     );
 }
@@ -207,7 +220,7 @@ fn text_that_is_not_utf8_is_refused() {
 #[test]
 fn an_exhausted_budget_is_a_timeout() {
     assert_eq!(
-        analyze_custom_rules(b"||a.test^\n", Duration::ZERO),
+        analyze_custom_rules(b"||a.test^\n", Duration::ZERO, &NO_SUFFIXES),
         Err(CustomRulesError::Timeout)
     );
 }
@@ -249,10 +262,10 @@ fn hostile_input_is_handled_in_the_time_budget() {
         text.push('\n');
     }
     text.push_str("||real.test^\n");
-    let rules = analyze_custom_rules(text.as_bytes(), Duration::from_secs(20)).unwrap();
+    let rules = analyze_custom_rules(text.as_bytes(), Duration::from_secs(20), &NO_SUFFIXES).unwrap();
     assert!(rules.network_rules >= 1);
     let engine = FilterEngine::from_checked_lists_with(
-        [(rules.text.as_bytes(), true)],
+        [own(rules.text.as_bytes())],
         Duration::from_secs(20),
     )
     .unwrap()
@@ -299,7 +312,7 @@ fn a_list_of_hide_rules_only_builds_when_it_is_the_users_own() {
         Some((0, ListError::NoRules))
     );
     let (engine, _) =
-        FilterEngine::from_checked_lists_with([(rules.text.as_bytes(), true)], BUDGET).unwrap();
+        FilterEngine::from_checked_lists_with([own(rules.text.as_bytes())], BUDGET).unwrap();
     assert!(
         engine
             .generic_stylesheet("https://x.test/", "banner", "")
@@ -307,7 +320,7 @@ fn a_list_of_hide_rules_only_builds_when_it_is_the_users_own() {
     );
     // A web page is still refused, even as the user's own list.
     assert_eq!(
-        FilterEngine::from_checked_lists_with([(&b"<html>"[..], true)], BUDGET).err(),
+        FilterEngine::from_checked_lists_with([own(&b"<html>"[..])], BUDGET).err(),
         Some((0, ListError::LooksLikeHtml))
     );
 }
@@ -357,7 +370,11 @@ fn mixed_input(with_nul: bool) -> String {
 fn the_report_drops_exactly_what_the_engine_path_drops() {
     let input = mixed_input(true);
     let rules = analyze(&input);
-    let engine_text = crate::sanitize_list_with_line_limit(input.as_bytes(), MAX_CUSTOM_LINE_BYTES);
+    let engine_text = crate::sanitize_list_with_line_limit(
+        input.as_bytes(),
+        MAX_CUSTOM_LINE_BYTES,
+        ListOrigin::Downloaded(&NO_SUFFIXES),
+    );
     let kept: Vec<&str> = engine_text.lines().collect();
     let reported: Vec<usize> = rules
         .issues
@@ -384,7 +401,7 @@ fn the_engine_built_from_the_raw_text_agrees_with_the_report() {
     let input = mixed_input(true);
     let rules = analyze(&input);
     let (raw, checks) =
-        FilterEngine::from_checked_lists_with([(input.as_bytes(), true)], BUDGET).unwrap();
+        FilterEngine::from_checked_lists_with([own(input.as_bytes())], BUDGET).unwrap();
     let from_report = FilterEngine::from_lists([rules.text.as_bytes()]).unwrap();
     // The check counts the same network rules the report counts.
     assert_eq!(checks[0].network_rules, rules.network_rules);

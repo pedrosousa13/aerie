@@ -20,7 +20,7 @@ const GOOD: &str = "\
 
 #[test]
 fn a_good_list_reports_its_rules_and_title() {
-    let check = check_list(GOOD.as_bytes(), BUDGET).unwrap();
+    let check = check_list(GOOD.as_bytes(), BUDGET, ListOrigin::BuiltIn).unwrap();
     assert_eq!(check.network_rules, 3);
     assert_eq!(check.title.as_deref(), Some("Fixture list"));
 }
@@ -28,12 +28,12 @@ fn a_good_list_reports_its_rules_and_title() {
 #[test]
 fn a_list_with_no_network_rule_is_refused() {
     assert_eq!(
-        check_list(b"! only comments\n! nothing else\n", BUDGET),
+        check_list(b"! only comments\n! nothing else\n", BUDGET, ListOrigin::BuiltIn),
         Err(ListError::NoRules)
     );
-    assert_eq!(check_list(b"", BUDGET), Err(ListError::NoRules));
+    assert_eq!(check_list(b"", BUDGET, ListOrigin::BuiltIn), Err(ListError::NoRules));
     assert_eq!(
-        check_list(b"##.cosmetic-only\n", BUDGET),
+        check_list(b"##.cosmetic-only\n", BUDGET, ListOrigin::BuiltIn),
         Err(ListError::NoRules)
     );
 }
@@ -42,9 +42,9 @@ fn a_list_with_no_network_rule_is_refused() {
 fn an_html_error_page_is_refused() {
     let page =
         b"<!DOCTYPE html>\n<html><body>404 Not Found</body></html>\n||looks-like-a-rule.test^\n";
-    assert_eq!(check_list(page, BUDGET), Err(ListError::LooksLikeHtml));
+    assert_eq!(check_list(page, BUDGET, ListOrigin::BuiltIn), Err(ListError::LooksLikeHtml));
     assert_eq!(
-        check_list(b"  \n\n<html>\n||a.test^\n", BUDGET),
+        check_list(b"  \n\n<html>\n||a.test^\n", BUDGET, ListOrigin::BuiltIn),
         Err(ListError::LooksLikeHtml)
     );
 }
@@ -52,15 +52,15 @@ fn an_html_error_page_is_refused() {
 #[test]
 fn binary_and_non_utf8_input_is_refused() {
     assert_eq!(
-        check_list(b"||a.test^\n\0\n", BUDGET),
+        check_list(b"||a.test^\n\0\n", BUDGET, ListOrigin::BuiltIn),
         Err(ListError::NotText)
     );
     assert_eq!(
-        check_list(&[0xff, 0xfe, 0x7c, 0x7c], BUDGET),
+        check_list(&[0xff, 0xfe, 0x7c, 0x7c], BUDGET, ListOrigin::BuiltIn),
         Err(ListError::NotText)
     );
     assert_eq!(
-        check_list(&[0x1f, 0x8b, 0x08, 0x00, 0x00], BUDGET),
+        check_list(&[0x1f, 0x8b, 0x08, 0x00, 0x00], BUDGET, ListOrigin::BuiltIn),
         Err(ListError::NotText)
     );
 }
@@ -68,7 +68,7 @@ fn binary_and_non_utf8_input_is_refused() {
 #[test]
 fn an_oversize_list_is_refused_before_it_is_read() {
     let huge = vec![b'a'; MAX_LIST_BYTES + 1];
-    assert_eq!(check_list(&huge, BUDGET), Err(ListError::TooLarge));
+    assert_eq!(check_list(&huge, BUDGET, ListOrigin::BuiltIn), Err(ListError::TooLarge));
 }
 
 #[test]
@@ -78,10 +78,10 @@ fn a_spent_budget_times_the_parse_out() {
         text.push_str(&format!("||host{i}.test^\n"));
     }
     assert_eq!(
-        check_list(text.as_bytes(), Duration::ZERO),
+        check_list(text.as_bytes(), Duration::ZERO, ListOrigin::BuiltIn),
         Err(ListError::Timeout)
     );
-    assert!(check_list(text.as_bytes(), BUDGET).is_ok());
+    assert!(check_list(text.as_bytes(), BUDGET, ListOrigin::BuiltIn).is_ok());
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn over_long_lines_and_match_all_exceptions_do_not_count() {
     text.push_str(&"a".repeat(MAX_LINE_BYTES + 1));
     text.push('\n');
     assert_eq!(
-        check_list(text.as_bytes(), BUDGET).unwrap().network_rules,
+        check_list(text.as_bytes(), BUDGET, ListOrigin::BuiltIn).unwrap().network_rules,
         1
     );
 }
@@ -137,11 +137,11 @@ fn the_budget_is_shared_by_all_lists() {
 #[test]
 fn a_list_with_a_broad_exception_passes_with_a_warning_count() {
     let list = "||real.test^\n@@http\n@@|http\n@@||real.test/ok\n";
-    let check = check_list(list.as_bytes(), BUDGET).unwrap();
+    let check = check_list(list.as_bytes(), BUDGET, ListOrigin::BuiltIn).unwrap();
     assert_eq!(check.network_rules, 2);
     assert_eq!(check.ignored_exceptions, 2);
     assert_eq!(
-        check_list(GOOD.as_bytes(), BUDGET)
+        check_list(GOOD.as_bytes(), BUDGET, ListOrigin::BuiltIn)
             .unwrap()
             .ignored_exceptions,
         0
@@ -161,7 +161,7 @@ fn a_list_of_only_broad_exceptions_fails_the_check() {
     ] {
         let list = format!("! Title: bad\n{bad}\n");
         assert_eq!(
-            check_list(list.as_bytes(), BUDGET),
+            check_list(list.as_bytes(), BUDGET, ListOrigin::BuiltIn),
             Err(ListError::NoRules),
             "{bad}"
         );
@@ -175,9 +175,9 @@ fn a_list_of_only_broad_exceptions_fails_the_check() {
 #[test]
 fn a_domain_scoped_empty_pattern_exception_is_kept_and_an_unscoped_one_is_counted() {
     let scoped = "||real.test^\n@@$generichide,domain=a.example\n";
-    let check = check_list(scoped.as_bytes(), BUDGET).unwrap();
+    let check = check_list(scoped.as_bytes(), BUDGET, ListOrigin::BuiltIn).unwrap();
     assert_eq!(check.ignored_exceptions, 0);
     let unscoped = "||real.test^\n@@$generichide\n";
-    let check = check_list(unscoped.as_bytes(), BUDGET).unwrap();
+    let check = check_list(unscoped.as_bytes(), BUDGET, ListOrigin::BuiltIn).unwrap();
     assert_eq!(check.ignored_exceptions, 1);
 }
