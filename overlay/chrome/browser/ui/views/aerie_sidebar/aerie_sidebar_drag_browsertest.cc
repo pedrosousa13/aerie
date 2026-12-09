@@ -143,7 +143,13 @@ class AerieSidebarDragBrowserTest : public InProcessBrowserTest {
     ASSERT_TRUE(WaitFor([&] { return AllRowsRest(); }));
     // The model and the sidebar agree: the scheduled sync has run.
     base::RunLoop().RunUntilIdle();
+    LayOut();
   }
+
+  // A sync adds and moves rows but only asks for a layout, which runs with the
+  // next frame. Until then a new row has empty bounds, and a point read from it
+  // lands on another row (issue #324). The rows are laid out as on screen.
+  void LayOut() { sidebar()->GetWidget()->LayoutRootViewIfNecessary(); }
 
   std::string IdAt(int index) {
     return service()->adapter()->RecordIdForTab(
@@ -902,15 +908,7 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarDragTraceBrowserTest, DraggingAmong50RowsKeep
   // Starting the drag adds the ghost, the indicator and the drop bands to the
   // sidebar, which asks for one layout. That one is the drag's start, not a
   // frame of it, so it runs before the trace begins.
-  // Late title and icon updates of the 50 new tabs also ask for layouts; let
-  // them land first so the count below is the drag's alone.
-  for (int i = 0; i < 3; ++i) {
-    base::RunLoop loop;
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE, loop.QuitClosure(), base::Milliseconds(100));
-    loop.Run();
-    sidebar()->GetWidget()->LayoutRootViewIfNecessary();
-  }
+  LayOut();
   std::vector<gfx::Rect> bounds;
   for (size_t i = 0; i < sidebar()->row_count(); ++i) {
     bounds.push_back(sidebar()->row_at(i)->bounds());
@@ -929,6 +927,10 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarDragTraceBrowserTest, DraggingAmong50RowsKeep
     const int span = height - 120;
     const int dy = 60 + (phase < 50 ? phase : 100 - phase) * span / 50;
     gfx::Point p(top.x(), top.y() + dy);
+    // Late title and icon updates of the 50 new tabs ask for layouts of their
+    // own, at any time (issue #324). They are laid out before the move, so a
+    // layout pending after it is the move's alone.
+    LayOut();
     ui::MouseEvent event = Mouse(ui::EventType::kMouseDragged, source, p);
     source->OnMouseDragged(event);
     if (sidebar()->needs_layout() || sidebar()->today_tree()->needs_layout()) {
@@ -1074,6 +1076,7 @@ class AerieSidebarSmartDragBrowserTest : public AerieSidebarDragBrowserTest {
       }
       return true;
     }));
+    LayOut();
     return setup;
   }
 };
