@@ -17,6 +17,7 @@
 #include "base/memory/self_deleting.h"
 #include "base/run_loop.h"
 #include "base/task/thread_pool.h"
+#include "base/test/run_until.h"
 #include "base/test/task_environment.h"
 #include "components/aerie_adblock/browser/adblock_engine.h"
 #include "components/aerie_adblock/browser/adblock_proxying_url_loader_factory.h"
@@ -451,9 +452,15 @@ TEST_F(AdblockProxyingURLLoaderTest, RendererDisconnectWhileAVerdictIsPending) {
   network_.Redirect("https://news.test/go", "https://news.test/next");
   StartRequest("https://news.test/go");
   client_.RunUntilRedirectReceived();
+  // The verdict waits until the proxy has seen the renderer go. Without the
+  // hold, the engine sequence can answer before the proxy reads the closed
+  // pipe, and the hop is followed while the renderer is still known (#324).
+  service_->HoldRequestsUntilSettingsLoaded();
   FollowRedirect();
   loader_.reset();
-  base::RunLoop().RunUntilIdle();
+  // The proxy deleted itself: its pipe to the network loader closed.
+  ASSERT_TRUE(base::test::RunUntil([&] { return log_.loaders_disconnected == 1; }));
+  service_->ReleaseHeldRequests();
   task_environment_.RunUntilIdle();
   EXPECT_EQ(0, log_.follow_redirect_calls);
 }
