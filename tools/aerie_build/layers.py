@@ -304,14 +304,16 @@ def _missing_dirs(tree: Path, rel: str) -> list[str]:
     return missing
 
 
-def _remove_empty_created_dirs(tree: Path, store: Store) -> None:
+def _remove_empty_created_dirs(tree: Path, store: Store, log: Callable[[str], None]) -> None:
     """Remove the directories layers created that are empty now, deepest first.
 
     A directory that still holds a file (a live layer file, a build output, a
     user's file) stays, and stays on record so that a later run can remove it.
     """
     for rel in sorted(store.created_dirs, key=lambda r: (-len(PurePosixPath(r).parts), r)):
-        if _unsafe_to_delete(tree, rel):
+        reason = _unsafe_to_delete(tree, rel)
+        if reason:
+            log(f"will not remove directory {rel}: {reason}; skipped, and kept in {CREATED_DIRS}")
             continue
         try:
             (tree / rel).rmdir()
@@ -443,7 +445,7 @@ def _apply(tree, store_dir, layers, stage_root, log, dry_run) -> Report:
             path.unlink(missing_ok=True)
         else:
             write_atomic(path, want, mode_from=path, mode=store.mode(change.path))
-    _remove_empty_created_dirs(tree, store)
+    _remove_empty_created_dirs(tree, store, log)
     # Manifest first, files after: a crash in between leaves harmless orphans, never a
     # manifest entry without its snapshot.
     stale = [rel for rel in stale if rel not in skipped]

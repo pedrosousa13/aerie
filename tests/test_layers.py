@@ -575,6 +575,7 @@ class StoreCleanupTest(unittest.TestCase):
         os.symlink(outside, self.tree / "d")
         self.place_paths({})
         self.assertTrue((outside / "sub").is_dir())
+        self.assertTrue(self.logged("d/sub", "symlink", "skipped"), self.logs)
 
     def test_a_crash_between_the_two_store_files_still_removes_the_new_directories_later(self):
         real = layers.write_atomic
