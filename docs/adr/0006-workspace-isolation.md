@@ -181,7 +181,11 @@ the UI):
    Workspaces keep their tabs alive; the discard policy applies per tab.
 4. **Session, "Reopen closed tab", Favorites, Pinned tabs and sync of Workspaces store `workspace_id` themselves.**
    Chromium's session format loses it (G4). A tab whose Workspace no longer exists must restore blank, not in the
-   default partition (Brave's fail-safe).
+   default partition (Brave's fail-safe). **Amended 2026-12-09 (#349):** the blank rule covers session restore only.
+   An archived tab whose Workspace is gone (only data from elsewhere has one: removing a Workspace erases its
+   archived records) is restored with its address into the window's current Workspace, and its record moves there
+   (`TabModel::MoveTabToWorkspace`, `TabArchiver::Restore`). It is made in that Workspace's partition, never in the
+   default one. The maintainer chose this in answer to the question on #349.
 5. **New tabs take their Workspace from the source tab, else from the active Workspace of the target window.**
    `NavigateParams::storage_partition_config` is the carrier (prototype patch 0001). No code may create a tab with
    `SiteInstance::CreateForURL` for web content in a window that has Workspaces.
