@@ -34,6 +34,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/color/aerie/aerie_color_mixer.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/aerie_frame/frame_tint_view.h"
@@ -338,7 +339,7 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
 // even though the off-the-record profile has a Tab Model of its own.
 IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
                        IncognitoWindowGetsNoWorkspaceKeys) {
-  Browser* incognito = CreateIncognitoBrowser();
+  BrowserWindowInterface* incognito = CreateIncognitoBrowser();
   TabModelService* incognito_service =
       aerie_tab_model::TabModelServiceFactory::GetForProfile(
           incognito->GetProfile());

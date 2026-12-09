@@ -414,10 +414,11 @@ class AerieSidebarView::SlideObserver : public ui::LayerAnimationObserver {
 // Alt+Left and Alt+Right are not here: they are page Back and Forward and never
 // switch Workspace.
 //
-// With them, the tab cycling keys, so that they stay inside the shown
-// Workspace: registered after the window's own, they come before Chromium's
-// commands (and after the recent tabs switcher's Ctrl+Tab, which has the
-// high priority). Only a window with Workspaces registers any of them.
+// With them, Ctrl+PageDown and Ctrl+PageUp, so that they stay inside the
+// shown Workspace: at the high priority, so they come before Chromium's own
+// commands, which the window registers after the sidebar. Ctrl+Tab and
+// Ctrl+Shift+Tab are the recent tabs switcher's high-priority keys; it hands
+// them to OnTabCycleKey. Only a window with Workspaces registers any of these.
 class AerieSidebarView::WorkspaceKeys : public ui::AcceleratorTarget {
  public:
   explicit WorkspaceKeys(AerieSidebarView* view) : view_(view) {}
@@ -440,7 +441,7 @@ class AerieSidebarView::WorkspaceKeys : public ui::AcceleratorTarget {
     }
     for (const ui::Accelerator& key : TabCycleKeys()) {
       focus_manager_->RegisterAccelerator(
-          key, ui::AcceleratorManager::kNormalPriority, this);
+          key, ui::AcceleratorManager::kHighPriority, this);
     }
   }
 
@@ -464,15 +465,11 @@ class AerieSidebarView::WorkspaceKeys : public ui::AcceleratorTarget {
   }
 
  private:
-  // Ctrl+Tab and Ctrl+PageDown go to the next tab, Ctrl+Shift+Tab and
-  // Ctrl+PageUp to the one before: Chromium's IDC_SELECT_NEXT_TAB and
-  // IDC_SELECT_PREVIOUS_TAB keys on Linux and Windows.
+  // Ctrl+PageDown goes to the next tab, Ctrl+PageUp to the one before:
+  // Chromium's IDC_SELECT_NEXT_TAB and IDC_SELECT_PREVIOUS_TAB keys.
   static const std::vector<ui::Accelerator>& TabCycleKeys() {
     static const base::NoDestructor<std::vector<ui::Accelerator>> keys(
         std::vector<ui::Accelerator>{
-            ui::Accelerator(ui::VKEY_TAB, ui::EF_CONTROL_DOWN),
-            ui::Accelerator(ui::VKEY_TAB,
-                            ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN),
             ui::Accelerator(ui::VKEY_NEXT, ui::EF_CONTROL_DOWN),
             ui::Accelerator(ui::VKEY_PRIOR, ui::EF_CONTROL_DOWN)});
     return *keys;

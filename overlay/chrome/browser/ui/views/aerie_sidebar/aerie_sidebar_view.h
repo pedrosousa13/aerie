@@ -354,6 +354,12 @@ class AerieSidebarView : public views::View,
   // a window with no Workspaces. Ctrl+Tab and the recent tabs cards stay
   // among these tabs.
   bool IsTabInShownWorkspace(tabs::TabInterface* tab) const;
+  // Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp go along the tab
+  // order, as Chromium's commands do, but only among the tabs of the shown
+  // Workspace (maintainer, 2026-12-09): they never select a tab of another
+  // Workspace and never switch. False, so Chromium's command runs, when every
+  // tab of the window is in the shown Workspace.
+  bool OnTabCycleKey(const ui::Accelerator& accelerator);
   // Switches the window to Workspace `id`, as a click on its icon does.
   void SwitchToWorkspace(const std::string& id);
   // "New workspace": a Workspace with the defaults ("Workspace N", the next
@@ -997,12 +1003,6 @@ class AerieSidebarView : public views::View,
   // Ctrl+Shift+1 to 9, Ctrl+Shift+[ and ]. Returns true: the keys are the
   // switcher's even when there is nowhere to go (no wrap-around).
   bool OnWorkspaceKey(const ui::Accelerator& accelerator);
-  // Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp go along the tab
-  // order, as Chromium's commands do, but only among the tabs of the shown
-  // Workspace (maintainer, 2026-12-09): they never select a tab of another
-  // Workspace and never switch. False, so Chromium's command runs, when every
-  // tab of the window is in the shown Workspace.
-  bool OnTabCycleKey(const ui::Accelerator& accelerator);
   // The slide of the tab-list panes (aerie_sidebar::WorkspaceSwitchMotion):
   // BeginPaneSlide keeps the pixels of the outgoing pane in a layer of their
   // own before the lists change, RunPaneSlide moves (or fades) both panes, and

@@ -167,11 +167,17 @@ void AerieSidebarRecentTabs::Detach() {
   host_widget_observation_.Reset();
 }
 
-bool AerieSidebarRecentTabs::CanHandleAccelerators() const {
+bool AerieSidebarRecentTabs::SwitcherOn() const {
   // Read at each press, so that the Settings switch applies at once.
   return host_->profile_prefs() &&
          host_->profile_prefs()->GetBoolean(
              aerie_sidebar::kRecentTabSwitcherPref);
+}
+
+bool AerieSidebarRecentTabs::CanHandleAccelerators() const {
+  // A window with Workspaces keeps the keys with the switcher off too: they
+  // go along the tab order inside the shown Workspace (issue #349).
+  return SwitcherOn() || host_->WorkspaceService();
 }
 
 bool AerieSidebarRecentTabs::AcceleratorPressed(
@@ -181,7 +187,12 @@ bool AerieSidebarRecentTabs::AcceleratorPressed(
     Step(backwards);
     return true;
   }
-  return Start(backwards);
+  if (SwitcherOn() && Start(backwards)) {
+    return true;
+  }
+  // The tab order, inside the shown Workspace; or Chromium's own command when
+  // every tab of the window is in it.
+  return host_->OnTabCycleKey(accelerator);
 }
 
 size_t AerieSidebarRecentTabs::MaxCards() const {
