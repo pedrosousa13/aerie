@@ -264,5 +264,62 @@ TEST(AdblockEngineListsTest, LoadListsReplacesTheRulesOnlyWhenAllListsAreGood) {
   EXPECT_FALSE(engine.ShouldBlock(Script("https://new.example/a.js", "new.example")));
 }
 
+// Issue #331: the browser's registry, not the Rust core, says what a public
+// suffix is, so "co.uk" and the private "github.io" count as well as "com".
+TEST(AdblockEngineListsTest, OnlyABuiltInListMayExceptAWholePublicSuffix) {
+  const std::string list =
+      "||ads.example.co.uk^\n"
+      "@@||co.uk^\n"
+      "@@$domain=co.uk\n"
+      "@@||github.io^\n"
+      "@@||cdn.example.co.uk^\n"
+      "@@||partner.test^$domain=news.example.co.uk\n"
+      "@@||192.168.0.1^\n";
+  const auto text = base::as_byte_span(list);
+  EXPECT_EQ(CheckList(text, base::Seconds(5)).ignored_exceptions, 3);
+  EXPECT_EQ(CheckList(text, base::Seconds(5), /*built_in=*/true)
+                .ignored_exceptions,
+            0);
+  EXPECT_EQ(AnalyzeCustomRules(text, base::Seconds(5)).rules.ignored_exceptions,
+            3);
+
+  const ClassifiedRequest ad =
+      Script("https://ads.example.co.uk/a.js", "ads.example.co.uk");
+  AdblockEngine engine;
+  BuildResult downloaded =
+      engine.LoadLists({"||ads.example.co.uk^\n", list}, base::Seconds(5), {},
+                       {}, /*built_in=*/{true, false});
+  EXPECT_EQ(downloaded.failure, ListFailure::kNone);
+  EXPECT_EQ(downloaded.ignored_exceptions, 3u);
+  EXPECT_TRUE(engine.ShouldBlock(ad));
+
+  BuildResult built_in = engine.LoadLists({list}, base::Seconds(5), {}, {},
+                                          /*built_in=*/{true});
+  EXPECT_EQ(built_in.failure, ListFailure::kNone);
+  EXPECT_EQ(built_in.ignored_exceptions, 0u);
+  EXPECT_FALSE(engine.ShouldBlock(ad));
+}
+
+TEST(AdblockEngineListsTest, OnlyABuiltInListKeepsItsBadfilterRules) {
+  const std::string list_a = "||ads.example^\n";
+  const std::string list_b = "||b.example^\n||ads.example^$badfilter\n";
+  const ClassifiedRequest ad = Script("https://ads.example/a.js", "ads.example");
+  AdblockEngine engine;
+  BuildResult downloaded = engine.LoadLists(
+      {list_a, list_b}, base::Seconds(5), {}, {}, /*built_in=*/{true, false});
+  EXPECT_EQ(downloaded.ignored_exceptions, 1u);
+  EXPECT_TRUE(engine.ShouldBlock(ad));
+  // A list the user added: it is also built into the custom-only engine.
+  BuildResult custom =
+      engine.LoadLists({list_a, list_b}, base::Seconds(5),
+                       /*custom=*/{false, true}, {}, /*built_in=*/{true, false});
+  EXPECT_EQ(custom.failure, ListFailure::kNone);
+  EXPECT_EQ(custom.ignored_exceptions, 1u);
+  EXPECT_TRUE(engine.ShouldBlock(ad));
+  engine.LoadLists({list_a, list_b}, base::Seconds(5), {}, {},
+                   /*built_in=*/{true, true});
+  EXPECT_FALSE(engine.ShouldBlock(ad));
+}
+
 }  // namespace
 }  // namespace aerie_adblock

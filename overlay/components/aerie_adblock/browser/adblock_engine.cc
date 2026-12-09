@@ -12,6 +12,9 @@
 #include "base/containers/span_rust.h"
 #include "base/strings/string_util.h"
 #include "base/time/time.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+#include "net/base/url_util.h"
+#include "url/url_canon.h"
 
 namespace aerie_adblock {
 
@@ -98,6 +101,8 @@ ListFailure FromRust(ListStatus status) {
       return ListFailure::kLooksLikeHtml;
     case ListStatus::NoRules:
       return ListFailure::kNoRules;
+    case ListStatus::SharedTimeout:
+      return ListFailure::kSharedTimeout;
   }
   return ListFailure::kNotText;
 }
@@ -147,6 +152,31 @@ const char* CustomReasonCode(CustomReason reason) {
   return "unparseable";
 }
 
+// Is |name| a public suffix ("com", "co.uk", "github.io") by //net's registry?
+// The Rust core has no suffix list (issue #331). An IP address, or a name that
+// does not canonicalize, is not one.
+bool IsPublicSuffix(std::string_view name) {
+  url::CanonHostInfo info;
+  const std::string host = net::CanonicalizeHost(name, &info);
+  if (host.empty() || info.family != url::CanonHostInfo::NEUTRAL) {
+    return false;
+  }
+  return net::registry_controlled_domains::HostIsRegistryIdentifier(
+      host, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+}
+
+// The public suffixes among the names that scope the exception rules of
+// |text|, for a list that is not built in.
+rust::Vec<rust::String> PublicSuffixesIn(rust::Slice<const uint8_t> text) {
+  rust::Vec<rust::String> suffixes;
+  for (const rust::String& name : exception_scope_names(text)) {
+    if (IsPublicSuffix(std::string_view(name.data(), name.size()))) {
+      suffixes.push_back(name);
+    }
+  }
+  return suffixes;
+}
+
 int ClampCount(uint32_t count) {
   return static_cast<int>(std::min<uint32_t>(count, 100'000'000));
 }
@@ -155,8 +185,9 @@ int ClampCount(uint32_t count) {
 
 CustomRulesAnalysis AnalyzeCustomRules(base::span<const uint8_t> text,
                                        base::TimeDelta budget) {
+  const auto bytes = base::SpanToRustSlice(text);
   CustomReport report =
-      check_custom_rules(base::SpanToRustSlice(text), BudgetMs(budget));
+      check_custom_rules(bytes, BudgetMs(budget), PublicSuffixesIn(bytes));
   CustomRulesAnalysis analysis;
   analysis.failure = CustomFailureFromRust(report.status);
   if (analysis.failure != CustomRulesFailure::kNone) {
@@ -179,9 +210,13 @@ CustomRulesAnalysis AnalyzeCustomRules(base::span<const uint8_t> text,
   return analysis;
 }
 
-ListCheck CheckList(base::span<const uint8_t> text, base::TimeDelta budget) {
+ListCheck CheckList(base::span<const uint8_t> text,
+                    base::TimeDelta budget,
+                    bool built_in) {
+  const auto bytes = base::SpanToRustSlice(text);
   ListReport report =
-      check_list(base::SpanToRustSlice(text), BudgetMs(budget));
+      check_list(bytes, BudgetMs(budget), built_in,
+                 built_in ? rust::Vec<rust::String>() : PublicSuffixesIn(bytes));
   ListCheck check;
   check.failure = FromRust(report.status);
   if (check.failure == ListFailure::kNone) {
@@ -199,29 +234,46 @@ ListCheck CheckList(base::span<const uint8_t> text, base::TimeDelta budget) {
 BuildResult AdblockEngine::LoadLists(const std::vector<std::string>& lists,
                                      base::TimeDelta budget,
                                      const std::vector<bool>& custom,
-                                     const std::vector<bool>& own) {
-  // Both engines are built aside and swapped in only when both are good, so a
-  // failure leaves the old rules (and the old first-party engine) alone.
+                                     const std::vector<bool>& own,
+                                     const std::vector<bool>& built_in) {
+  // No list has a limit of its own: the shared one is the only one.
+  return LoadListsWithListBudget(lists, budget, budget, custom, own, built_in);
+}
+
+BuildResult AdblockEngine::LoadListsWithListBudget(
+    const std::vector<std::string>& lists,
+    base::TimeDelta budget,
+    base::TimeDelta list_budget,
+    const std::vector<bool>& custom,
+    const std::vector<bool>& own,
+    const std::vector<bool>& built_in) {
+  // Both engines are built aside, from one check of each list (issue #332),
+  // and swapped in only when every list is good, so a failure leaves the old
+  // rules (and the old first-party engine) alone.
   rust::Box<Engine> all = new_empty_engine();
   rust::Box<Engine> custom_only = new_empty_engine();
   rust::Box<EngineBuilder> builder = new_engine_builder();
-  rust::Box<EngineBuilder> custom_builder = new_engine_builder();
-  bool has_custom = false;
   for (size_t i = 0; i < lists.size(); ++i) {
     const auto bytes = base::SpanToRustSlice(base::as_byte_span(lists[i]));
     if (i < own.size() && own[i]) {
       // The user's own rules: hide rules only, and never a first-party
       // blocking list, so they stay out of the custom-only engine.
-      builder->add_own_list(bytes);
+      builder->add_own_list(bytes, PublicSuffixesIn(bytes));
       continue;
     }
-    builder->add_list(bytes);
+    if (i < built_in.size() && built_in[i]) {
+      builder->add_built_in_list(bytes);
+      continue;  // A built-in list is never a custom one (see |custom|).
+    }
     if (i < custom.size() && custom[i]) {
-      custom_builder->add_list(bytes);
-      has_custom = true;
+      builder->add_custom_list(bytes, PublicSuffixesIn(bytes));
+    } else {
+      builder->add_list(bytes, PublicSuffixesIn(bytes));
     }
   }
-  BuildReport report = builder->build_into(BudgetMs(budget), *all);
+  BuildReport report =
+      builder->build_pair_into(BudgetMs(budget), BudgetMs(list_budget), *all,
+                               *custom_only);
   BuildResult result;
   result.failure = FromRust(report.status);
   result.failed_index = report.failed_index;
@@ -230,18 +282,6 @@ BuildResult AdblockEngine::LoadLists(const std::vector<std::string>& lists,
   }
   result.ignored_exceptions = report.ignored_exceptions;
   result.dropped_regex_rules = report.dropped_regex_rules;
-  if (has_custom) {
-    BuildReport custom_report =
-        custom_builder->build_into(BudgetMs(budget), *custom_only);
-    if (FromRust(custom_report.status) != ListFailure::kNone) {
-      // The same texts just built fine; only a timeout can land here.
-      result.failure = FromRust(custom_report.status);
-      result.failed_index = 0;
-      result.ignored_exceptions = 0;
-      result.dropped_regex_rules = 0;
-      return result;
-    }
-  }
   engine_ = std::move(all);
   first_party_engine_ = std::move(custom_only);
   return result;
@@ -264,7 +304,8 @@ void AdblockEngine::LoadListForTesting(std::string_view list) {
 
 ListFailure AdblockEngine::LoadListsForTesting(const std::string& built_in,
                                                const std::string& custom) {
-  return LoadLists({built_in, custom}, base::Seconds(30), {false, true})
+  return LoadLists({built_in, custom}, base::Seconds(30), {false, true}, {},
+                   {true, false})
       .failure;
 }
 

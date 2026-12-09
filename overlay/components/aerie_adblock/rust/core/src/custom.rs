@@ -12,17 +12,19 @@
 //! which line it was and why, so the page can show the reason. What it drops is
 //! what `sanitize_list` drops (scriptlets, procedural, HTML and style rules,
 //! unsafe selectors, exception rules that match every address; see ADR 0002),
-//! with a reason for each, plus lines the parser does not accept. The text
+//! and what a list that is not built in may not have (`$badfilter`, exceptions
+//! for a whole public suffix; see `ListOrigin`), with a reason for each, plus
+//! lines the parser does not accept. The text
 //! that is saved and built into the engine goes through `sanitize_list`
 //! again (`FilterEngine::from_checked_lists_with`), so the engine never
 //! depends on this report being right.
 //!
 //! Nothing here panics on any input.
 
-use crate::lists::check_list_with;
+use crate::lists::looks_like_html;
 use crate::{
-    LineKind, MAX_REPORTED_RULES, classify_line, is_safe_selector, parse_options,
-    sanitize_list_report_with,
+    LineKind, LineOutcome, ListFilter, ListOrigin, MAX_REPORTED_RULES, PublicSuffixes, classify_line,
+    is_safe_selector, line_outcome, parse_options,
 };
 use adblock::lists::{ParsedLine, parse_filter};
 use std::time::{Duration, Instant};
@@ -90,7 +92,10 @@ pub enum RuleReason {
     TooLong,
     /// A line with a NUL byte.
     ContainsNul,
-    /// An exception rule that matches every address. Ignored, not applied.
+    /// An exception rule that matches every address, or one for a whole public
+    /// suffix, or a `$badfilter` rule (which would switch a rule off in every
+    /// list), or an exception that needs a probe past `MAX_PROBED_EXCEPTIONS`
+    /// (handled as if it matched every address). Ignored, not applied.
     MatchesEveryAddress,
     /// The filter parser does not accept the line.
     Unparseable,
@@ -183,12 +188,15 @@ enum Verdict {
     Drop(RuleReason),
 }
 
-/// Judge one line. `sanitize_list_report_with` (the function the engine path
-/// uses, with the same line limit) decides whether the line stays; the reasons
-/// below only name why it did not. A line it keeps is counted with
-/// `check_list_with`, so the report cannot say a rule counts that the engine
-/// would skip.
-fn judge(line: &str, deadline: Instant) -> Verdict {
+/// Judge one line. `filter` is the one `ListFilter` of the whole text, and
+/// sees the lines in order, as the engine's own pass over the saved text
+/// (`FilterEngine::from_checked_lists_with`) does: the `/regex/` cap and the
+/// probe cap (`MAX_PROBED_EXCEPTIONS`) fall on the same lines in both, so the
+/// report cannot say a rule counts that the engine would skip. The lines the
+/// report drops are not saved, so the engine meets the cap no sooner than the
+/// report. A line it keeps is what `sanitize_list` keeps; the reasons below
+/// only name why a line was not kept.
+fn judge(line: &str, filter: &mut ListFilter<'_>) -> Verdict {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with('!') {
         return Verdict::Keep;
@@ -197,15 +205,16 @@ fn judge(line: &str, deadline: Instant) -> Verdict {
     if trimmed.starts_with('[') && trimmed.ends_with(']') {
         return Verdict::Keep;
     }
-    let kept = sanitize_list_report_with(line.as_bytes(), MAX_CUSTOM_LINE_BYTES);
-    if kept.text.is_empty() {
-        return Verdict::Drop(reason_for_dropped(
-            line,
-            !kept.ignored_exceptions.is_empty(),
-        ));
+    // The steps the engine takes: too long or NUL, the filter, `keeps_line`.
+    match line_outcome(line, MAX_CUSTOM_LINE_BYTES, filter) {
+        LineOutcome::Kept => {}
+        LineOutcome::IgnoredException => return Verdict::Drop(RuleReason::MatchesEveryAddress),
+        LineOutcome::Skipped | LineOutcome::DroppedRegex | LineOutcome::NotKept => {
+            return Verdict::Drop(reason_for_dropped(line, false));
+        }
     }
     match classify_line(line) {
-        // Cannot be: `sanitize` drops these. Do not claim they are kept.
+        // Cannot be: `keeps_line` drops these. Do not claim they are kept.
         LineKind::OtherCosmetic => Verdict::Drop(reason_for_other_cosmetic(line)),
         LineKind::PlainHide(_) => match parse_filter(line, false, parse_options()) {
             Ok(ParsedLine::Cosmetic(_)) => Verdict::KeepHide,
@@ -215,8 +224,12 @@ fn judge(line: &str, deadline: Instant) -> Verdict {
             if line.contains("$$") {
                 return Verdict::Drop(RuleReason::HtmlFilter);
             }
-            match check_list_with(line.as_bytes(), deadline, false, MAX_CUSTOM_LINE_BYTES) {
-                Ok(check) if check.network_rules == 1 => Verdict::KeepNetwork,
+            // The engine's check refuses a text that starts like an HTML page.
+            if looks_like_html(line) {
+                return Verdict::Drop(RuleReason::Unparseable);
+            }
+            match parse_filter(line, false, parse_options()) {
+                Ok(ParsedLine::Network(_)) => Verdict::KeepNetwork,
                 _ => Verdict::Drop(RuleReason::Unparseable),
             }
         }
@@ -244,12 +257,15 @@ fn reason_for_dropped(line: &str, ignored_exception: bool) -> RuleReason {
 }
 
 /// Check, bound and sort the user's own rules. Never panics. `budget` bounds
-/// the time; the clock is looked at every few lines.
+/// the time; the clock is looked at every few lines. The rules are never built
+/// in: `public_suffixes` are the suffixes among their `exception_scope_names`.
 pub fn analyze_custom_rules(
     bytes: &[u8],
     budget: Duration,
+    public_suffixes: &PublicSuffixes,
 ) -> Result<CustomRules, CustomRulesError> {
     let deadline = Instant::now() + budget;
+    let origin = ListOrigin::Downloaded(public_suffixes);
     if bytes.len() > MAX_CUSTOM_BYTES {
         return Err(CustomRulesError::TooLarge);
     }
@@ -268,12 +284,13 @@ pub fn analyze_custom_rules(
         issues: Vec::new(),
         issue_count: 0,
     };
+    let mut filter = ListFilter::new(origin);
     for (index, line) in text.split('\n').take(line_count).enumerate() {
         if index % LINES_PER_TIME_CHECK == 0 && Instant::now() >= deadline {
             return Err(CustomRulesError::Timeout);
         }
         let line = line.trim_end_matches('\r');
-        match judge(line, deadline) {
+        match judge(line, &mut filter) {
             Verdict::Keep => {}
             Verdict::KeepNetwork => out.network_rules += 1,
             Verdict::KeepHide => out.hide_rules += 1,

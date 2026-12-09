@@ -4,6 +4,7 @@
 
 #include "components/aerie_adblock/browser/filter_list_manager.h"
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <utility>
@@ -249,6 +250,7 @@ void FilterListManager::RemoveList(std::string_view id) {
     custom_rules_ = CustomRules();
   }
   updated_ok_.erase(std::string(id));
+  too_slow_.erase(std::string(id));
   file_runner_->PostTask(
       FROM_HERE, base::BindOnce(&filter_list_storage::DeleteList, dir_,
                                 std::string(id)));
@@ -632,13 +634,14 @@ void FilterListManager::OnFetched(std::string id, FilterListFetcher::Result resu
   // The parse runs off the UI thread, with a time budget.
   auto text = std::make_unique<std::string>(std::move(result.body));
   std::string* text_ptr = text.get();
+  const bool built_in = state_.Find(id)->builtin;
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::TaskPriority::USER_VISIBLE},
       base::BindOnce(
-          [](std::string* text) {
-            return CheckList(base::as_byte_span(*text), kCheckBudget);
+          [](std::string* text, bool built_in) {
+            return CheckList(base::as_byte_span(*text), kCheckBudget, built_in);
           },
-          text_ptr),
+          text_ptr, built_in),
       base::BindOnce(
           [](base::WeakPtr<FilterListManager> self, std::string id,
              std::unique_ptr<std::string> text, ListCheck check) {
@@ -741,13 +744,14 @@ void FilterListManager::OnWritten(std::string id,
     entry->title = check.title;
   }
   updated_ok_.insert(id);
+  too_slow_.erase(id);  // A new copy gets a new try.
   base::UmaHistogramBoolean("Aerie.Adblock.ListUpdateSuccess", true);
   Save();
   Rebuild();
   FinishFetch(id);
 }
 
-void FilterListManager::Rebuild(bool retry) {
+void FilterListManager::Rebuild(bool retry, bool more_time) {
   if (!service_) {
     return;
   }
@@ -760,24 +764,36 @@ void FilterListManager::Rebuild(bool retry) {
     FilterEngineService::ListInput input;
     input.own = entry.id == kCustomRulesId;
     input.essential = entry.builtin || input.own;
+    input.built_in = entry.builtin;
     // A catalogue list is curated like a built-in one: it does not judge
     // first-party requests on its own in Standard.
     input.custom = !entry.builtin && !entry.catalogue && !input.own;
-    if (!entry.updated.is_null()) {
+    const bool too_slow = too_slow_.count(entry.id) > 0;
+    if (!entry.updated.is_null() && !too_slow) {
       input.path = filter_list_storage::ListPath(dir_, entry.id);
     } else if (entry.builtin) {
       input.text = builtin_lists_.Run(entry.id);
     } else {
-      continue;  // A custom list that was never downloaded: nothing to use.
+      // A custom list that was never downloaded, or whose copy is too slow:
+      // nothing to use.
+      continue;
     }
     inputs.push_back(std::move(input));
     ids.push_back(entry.id);
   }
+  FilterEngineService::BuildBudget budget;
+  budget.per_list = kCheckBudget;
+  if (more_time) {
+    // Each list's own time, for every list: the shared time cannot run out
+    // before one list is past its own, so the build either works or names a
+    // list that is too slow alone.
+    budget.shared = std::max(budget.shared, kCheckBudget * inputs.size());
+  }
   Begin();
   service_->ReplaceLists(
-      std::move(inputs),
+      std::move(inputs), budget,
       base::BindOnce(&FilterListManager::OnRebuilt, weak_factory_.GetWeakPtr(),
-                     std::move(ids), retry));
+                     std::move(ids), retry, more_time));
 }
 
 void FilterListManager::MeasureShippedLists() {
@@ -796,7 +812,8 @@ void FilterListManager::MeasureShippedList(const std::string& id) {
       FROM_HERE, {base::TaskPriority::BEST_EFFORT},
       base::BindOnce(
           [](std::string text) {
-            return CheckList(base::as_byte_span(text), kCheckBudget);
+            return CheckList(base::as_byte_span(text), kCheckBudget,
+                             /*built_in=*/true);
           },
           builtin_lists_.Run(id)),
       base::BindOnce(&FilterListManager::OnShippedMeasured,
@@ -880,6 +897,7 @@ void FilterListManager::OnCustomWritten(CustomRulesCallback done,
   // The writes run in order on one sequence, so this reply is the newest file
   // on disk even when a later save has begun: apply it.
   FilterListEntry& entry = state_.EnsureCustomRulesEntry();
+  too_slow_.erase(std::string(kCustomRulesId));
   entry.rules = rules.network_rules;
   entry.ignored_exceptions = rules.ignored_exceptions;
   entry.updated = base::Time::Now();
@@ -958,6 +976,7 @@ void FilterListManager::ApplyBuiltSizes(const std::vector<std::string>& ids,
     }
   }
   const std::string too_large = ListFailureMessage(ListFailure::kTooLarge);
+  const std::string too_slow = ListFailureMessage(ListFailure::kTimeout);
   for (size_t i = 0; i < ids.size() && i < result.sizes.size(); ++i) {
     FilterListEntry* entry = state_.Find(ids[i]);
     if (!entry) {
@@ -980,6 +999,11 @@ void FilterListManager::ApplyBuiltSizes(const std::vector<std::string>& ids,
     } else if (over_budget_.count(ids[i]) && entry->error == too_large) {
       entry->error.clear();  // It fits now.
       changed = true;
+    } else if (entry->error == too_slow && !too_slow_.count(ids[i])) {
+      // Its copy built in time now, such as after a restart (issue #333). A
+      // built-in list still too slow built from the shipped text instead.
+      entry->error.clear();
+      changed = true;
     }
   }
   over_budget_ = std::move(left_out);
@@ -991,6 +1015,7 @@ void FilterListManager::ApplyBuiltSizes(const std::vector<std::string>& ids,
 
 void FilterListManager::OnRebuilt(std::vector<std::string> ids,
                                   bool retry,
+                                  bool more_time,
                                   BuildResult result) {
   if (result.failure == ListFailure::kNone) {
     if (result.ignored_exceptions > 0) {
@@ -1004,6 +1029,22 @@ void FilterListManager::OnRebuilt(std::vector<std::string> ids,
                       "dropped when the lists were built";
     }
     ApplyBuiltSizes(ids, result);
+    End();
+    return;
+  }
+  if (result.failure == ListFailure::kTimeout ||
+      result.failure == ListFailure::kSharedTimeout) {
+    OnRebuildTimedOut(ids, retry, more_time, result);
+    End();
+    return;
+  }
+  if (result.failure == ListFailure::kUnreadable) {
+    // The file could not be read (issue #333). That says nothing about the
+    // text, so the copy, its entry and the old rules stay, and no error is
+    // shown; the next rebuild reads the file again. A file too big to read
+    // is kTooLarge and is dropped below.
+    LOG(ERROR) << "aerie_adblock: a saved filter list could not be read; "
+                  "the old rules stay until the next rebuild";
     End();
     return;
   }
@@ -1037,6 +1078,48 @@ void FilterListManager::OnRebuilt(std::vector<std::string> ids,
     }
   }
   End();
+}
+
+void FilterListManager::OnRebuildTimedOut(const std::vector<std::string>& ids,
+                                          bool retry,
+                                          bool more_time,
+                                          const BuildResult& result) {
+  // A timeout says nothing about the text, so no copy is dropped (issue #333):
+  // files, dates, sizes and counts stay, and the old rules keep blocking.
+  if (result.failure == ListFailure::kSharedTimeout) {
+    // The lists together ran out of the time they share. The list that was
+    // running is not to blame, so no error is shown. One retry gives them
+    // more time; if that runs out too, the next rebuild (an update, a change,
+    // a restart) tries again.
+    if (!more_time) {
+      LOG(WARNING) << "aerie_adblock: the filter lists together took too "
+                      "long to build; trying again with more time";
+      Rebuild(retry, /*more_time=*/true);
+      return;
+    }
+    LOG(WARNING) << "aerie_adblock: the filter lists together took too long "
+                    "to build; the old rules stay until the next rebuild";
+    return;
+  }
+  // That list, measured alone, is too slow. It shows the error and is left
+  // out until a new copy comes; one retry puts the rest in force.
+  if (result.failed_index >= ids.size()) {
+    return;
+  }
+  const std::string& id = ids[result.failed_index];
+  FilterListEntry* entry = state_.Find(id);
+  if (!entry) {
+    return;
+  }
+  LOG(ERROR) << "aerie_adblock: filter list " << id
+             << " is too slow to build; it is left out";
+  entry->error = ListFailureMessage(ListFailure::kTimeout);
+  too_slow_.insert(id);
+  updated_ok_.erase(id);
+  Save();
+  if (retry) {
+    Rebuild(/*retry=*/false, more_time);
+  }
 }
 
 }  // namespace aerie_adblock

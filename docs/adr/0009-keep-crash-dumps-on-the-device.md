@@ -14,6 +14,10 @@ That makes a crash hard to debug (issue #247) and leaves the user with nothing t
 2. **Never upload.** The upload address stays empty (`crash/0001`), the reporting mode stays Disabled, the database's upload switch is only ever set to off, and a request to upload one report does nothing (`crash/0002`). No preference turns any of this on. Source gates (`check_crash_reporting`) and the browser tests pin it, and the `zero_traffic` check crashes a real browser and fails on any crash request.
 3. **The user can see and delete them.** Settings > Crash reports lists the time, the process type and the version of each report, with Delete, Delete all and Open folder. The page shows nothing else from a dump.
 
+## Amendment (issue #283, 2026-12-09): dumps the database does not list
+
+Decision 1 also deletes a `.dmp` file in `pending/` or `completed/` that Crashpad's database does not list, whatever the cap. Crashpad skips such a dump (for example one whose lock a crashed handler left behind), so the Settings page cannot show it and Crashpad never deletes it. Prune leaves one whose lock was taken in the last minute, because the handler may still be finishing it; Delete all deletes it too. The startup prune logs how many dumps it deleted and how many are left. The privacy decision does not change: nothing leaves the device.
+
 ## Consequences
 
 **Good**

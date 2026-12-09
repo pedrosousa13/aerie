@@ -54,7 +54,13 @@ renderer ──Mojo──> AdblockProxyingURLLoaderFactory ──> network servi
   singleton. Factories hold a `WeakPtr` and abort requests once it is gone. The
   engine lives on a thread pool sequence. The load and every query are posted to that
   sequence, so a query that comes before the load ends runs after it: requests
-  are held until the engine is ready, never let through unchecked.
+  are held until the engine is ready, never let through unchecked. A rebuild from
+  lists (`ReplaceLists`) does not run there (issue #332): the lists are read,
+  checked and compiled on a second thread pool sequence (`MayBlock`,
+  `USER_VISIBLE`), one build at a time, and the new engine is swapped in by one
+  short task on the engine's sequence. Queries during a build get the old engine;
+  the last `ReplaceLists` call is the one whose engine stays; a build that ends
+  after the service is gone is dropped.
 - **Redirects.** A judged request that is allowed is wrapped in an
   `AdblockProxyingURLLoader` (one per request). It forwards every
   `URLLoaderClient` call and `SetPriority`, and when the client answers a
@@ -108,14 +114,28 @@ How it works:
   (`enabled` in `state.json`; a missing or damaged value means on); EasyList cannot. Their text is also packed into
   `resources.pak`, because a serialized engine cannot be merged with another list. While the user
   changes nothing, the shipped serialized engine is used. After a list changes, the engine is
-  compiled from text on its own sequence (about 0.2 s), without a restart.
+  compiled from text on its own build sequence (about 0.2 s), without a restart, while the old
+  engine keeps answering.
 - **A download** (`FilterListFetcher`) is https only, with no cookies, no referrer, no cache,
   a 5 MiB cap and a 60 s timeout. A redirect that leaves https stops it. Loopback http is allowed
   only with `--aerie-test-allow-loopback-filter-lists` (the Bench), like the extension proxy.
 - **A check** (`check_list` in `aerie_adblock_core`) runs before a download replaces anything:
   UTF-8 text without NUL, not an HTML page, at least one network rule (an ignored exception rule does not count), 10 s to parse. A list that
-  fails keeps the old copy; its error shows on the page. A saved copy that fails to build later is
-  dropped and the built-in list goes back to the shipped text.
+  fails keeps the old copy; its error shows on the page. A saved copy whose text fails to build
+  later (not text, a web page, no rules, a file over 8 MiB) is dropped and the built-in list goes
+  back to the shipped text. A rebuild that runs out of time, or cannot read a file, drops no copy
+  (issue #333). A file that cannot be read shows no error: the old rules keep blocking and the next
+  rebuild reads it again. Each list's check gets 10 s
+  of its own (`FilterListManager::kCheckBudget`, passed to the Rust core) inside the 30 s the
+  lists' checks share (`FilterEngineService::kBuildBudget`; the sanitize step after each check
+  has its own time and does not count). A list past its own 10 s is too slow: it shows the
+  timeout error, keeps its file, and is left out (a built-in list uses the shipped text) until a
+  new copy is saved or the browser restarts; its error clears when its copy builds in time again.
+  When the shared 30 s runs out first, no list is blamed and the old rules keep blocking. The
+  rebuild is tried once more with a shared time of 10 s times the number of lists, or 30 s if that
+  is more, so the shared time cannot run out before one list is past its own: the retry either
+  builds or names the list that is too slow. If that retry also runs out of shared time,
+  nothing changes until the next rebuild.
 - **Schedule.** With automatic updates on (the default), all lists are fetched once a day while the
   browser runs. A fresh install waits a day for the first check, so a new profile makes no request
   at all (the Bench check `zero_traffic` depends on this). The only servers contacted are the
@@ -208,7 +228,8 @@ How it works:
   them is dropped. Examples: `@@http`, `@@|http`, `@@.`, `@@://`, `@@/./`, `@@||*`, `@@*$script`,
   `@@$image`. Host-anchored rules (`@@||host...`) are scoped by their host and are not tested.
   Rules scoped by host, path or `$domain=` (`@@||ads.example/ok`, `@@/safe/$domain=news.test`) work
-  as before. The same test runs when a list is compiled (`sanitize_list`) and in `check_list`. A
+  as before. The same test runs when a list is compiled (`sanitize_list`) and in `check_list`
+  (the rebuild runs both in one pass). A
   list that has such rules still passes the check, because the engine ignores them, and
   `ListCheck::ignored_exceptions` counts them. A list made only of them has no network rules and
   fails with "no blocking rules". `aerie_adblock_compile` prints a warning on stderr for each
@@ -223,11 +244,51 @@ How it works:
   (only negated, so it applies everywhere else) and `@@*$image` are dropped. Option names are
   matched exactly and in lower case, as `adblock` does.
 
+  The probe costs about 50 µs per rule, so its use is bounded (issue #332). It is skipped where it
+  cannot say yes: for a host-anchored rule, and for a rule whose pattern (the text before the last
+  `$`) is plain text, with no `*`, `^` or `|` and not a `/regex/`, that none of the five probe
+  addresses contains. `adblock` matches such a pattern as a substring of the URL and options only
+  narrow it, so skipping gives the same answer. `@@x123` is not probed; `@@http`, `@@.` and `@@e`
+  are, and are dropped. A list may probe at most 100 rules (`MAX_PROBED_EXCEPTIONS`); the rules
+  past the cap that would need a probe are ignored and counted in `ignored_exceptions`, so a list
+  loses an exception, never a block. The bundled lists need 5 (EasyList) and 1 (EasyPrivacy);
+  a test fails when either needs more than half the cap, so a list that grows is caught before it
+  loses a real exception.
+  A rebuild judges each line once: the check keeps the lines, and the sanitize step only joins
+  them, so no line is probed twice. The checks get the rebuild's budgets (each list's own 10 s inside
+  the time the lists share; see **A check** above); the sanitize step of each list keeps its own
+  `SANITIZE_BUDGET`, as before. The
+  first-party engine (custom lists alone) is compiled from that same checked text. A list of
+  150 000 `@@x<N>` lines (1.4 MB) took 8 s to check and 16 s per rebuild before; it now checks and
+  builds in about 0.2 s. The custom-rules report applies the cap too, to the same lines in the same
+  order, so it says a rule past the cap is ignored, as the engine does.
+
   Known limit: the probe set is fixed and public, so a rule written to dodge it gets through. A
-  rule that matches every address except those five probes (for example `@@.com^`, `@@||com^`,
-  or a regex that excludes `.invalid`) is not caught. The check stops mistakes and lazy abuse,
-  not a list author who has read this page. Lists are reviewed before they are pinned, and
-  custom lists are the user's own choice.
+  rule that matches every address except those five probes (for example `@@.com^`, or a regex
+  that excludes `.invalid`) is not caught. The check stops mistakes and lazy abuse, not a list
+  author who has read this page. Lists are reviewed before they are pinned, and custom lists are
+  the user's own choice.
+- **A list Aerie does not ship cannot switch off the others (issue #331).** The core knows where
+  each list came from (`ListOrigin`): `BuiltIn` for EasyList and EasyPrivacy (the copy in the
+  build and the copy their publisher serves), `Downloaded` for a catalogue list, a list the user
+  added and the user's own rules. A `Downloaded` list loses two more kinds of rule, at the check
+  (`check_list`), at the build (`sanitize_list`) and in the custom-rules report, and each counts in
+  `ignored_exceptions` (reason `matches_every_address` for the user's own rules):
+  - `$badfilter` rules. `adblock` cancels the identical rule in every list of the engine, so one
+    list could cancel all of EasyList. `badfilter` counts in any `,`-separated option after any
+    `$`, also when another option holds a `/` (`$removeparam=/re/,badfilter`). A built-in list's
+    own `$badfilter` rules still work. The shipped copies (7 Nov 2026) have none; on 9 Dec 2026 EasyList had 0 and EasyPrivacy 1.
+  - Exception rules whose `||host` anchor, or any positive `$domain=` (or `from=`) entry, is a
+    public suffix: `@@||com^`, `@@||co.uk^`, `@@$domain=com|net|org`, `@@$script,domain=com`,
+    `@@$domain=uk`. A leading `*` or dot on the host adds nothing (`@@||*.com^` and `@@||.com^`
+    count as `@@||com^`). A `*` inside the host scopes it to the dotted part after the last `*`
+    (`@@||ads*.example.com^` is `example.com`, so it is kept). The `$domain=` entries are found
+    after any `$` too, also when another option holds a `/`
+    (`@@||x^$removeparam=/re/,domain=com` is ignored). A name with no dot always counts. The core has no suffix list: it lists the
+    names with a dot (`exception_scope_names`), the browser asks `//net`'s registry
+    (`HostIsRegistryIdentifier`, private registries included, so `github.io` counts too; an IP
+    address does not), and passes back the suffixes. Entity entries (`domain=site.*`) are not
+    looked at. Scoped rules (`@@||cdn.example.com^`, `@@$domain=news.example.com`) work as before.
 - **Incognito.** An exception set from an off-the-record profile (the Aerie Guard icon in an
   incognito window) is kept in memory only, for that profile only
   (`FilterEngineService::SetSessionExceptions`, keyed by the profile). It is never written to

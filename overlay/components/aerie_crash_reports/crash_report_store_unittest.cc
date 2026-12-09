@@ -54,6 +54,21 @@ class CrashReportStoreTest : public testing::Test {
     return dir_.GetPath().AppendASCII("pending").AppendASCII(id + ".dmp");
   }
 
+  // A dump file the database does not list: no metadata, and a lock that Crashpad left
+  // behind (a crashed handler, a database that went bad), so Crashpad skips it. Both are
+  // ten minutes old: the handler is long done with them.
+  base::FilePath AddUnlistedDump(const std::string& id, int age_seconds = 600) {
+    const base::FilePath pending = dir_.GetPath().AppendASCII("pending");
+    const base::FilePath dump = pending.AppendASCII(id + ".dmp");
+    EXPECT_TRUE(base::WriteFile(dump, MakeTestDump(TestDumpSpec())));
+    const base::FilePath lock = pending.AppendASCII(id + ".lock");
+    EXPECT_TRUE(base::WriteFile(lock, "stale"));
+    const base::Time when = base::Time::Now() - base::Seconds(age_seconds);
+    EXPECT_TRUE(base::TouchFile(dump, when, when));
+    EXPECT_TRUE(base::TouchFile(lock, when, when));
+    return dump;
+  }
+
   static int Mode(const base::FilePath& path) {
     int mode = 0;
     EXPECT_TRUE(base::GetPosixFilePermissions(path, &mode));
@@ -265,6 +280,85 @@ TEST_F(CrashReportStoreTest, AReportThatCannotBeDeletedStaysAndIsNotCounted) {
   EXPECT_TRUE(base::PathExists(DumpPath(id)));
   ASSERT_TRUE(base::SetPosixFilePermissions(pending, 0700));
   EXPECT_EQ(store.List().size(), 1u);
+}
+
+TEST_F(CrashReportStoreTest, DeleteAllRemovesADumpTheDatabaseDoesNotList) {
+  const std::string listed = AddReport(TestDumpSpec());
+  const base::FilePath stray =
+      AddUnlistedDump("11111111-2222-3333-4444-555555555555");
+  CrashReportStore store(dir_.GetPath());
+  ASSERT_EQ(store.List().size(), 1u) << "the stray dump must not be listed";
+  ASSERT_EQ(store.CountDumps(), 2u);
+  store.DeleteAll();
+  EXPECT_EQ(store.CountDumps(), 0u);
+  EXPECT_FALSE(base::PathExists(stray));
+  EXPECT_FALSE(base::PathExists(DumpPath(listed)));
+}
+
+TEST_F(CrashReportStoreTest, DeleteAllNeverFollowsALinkedDump) {
+  base::ScopedTempDir outside;
+  ASSERT_TRUE(outside.CreateUniqueTempDir());
+  const base::FilePath target = outside.GetPath().AppendASCII("target.dmp");
+  ASSERT_TRUE(base::WriteFile(target, "not a dump of this database"));
+  const base::FilePath link = dir_.GetPath().AppendASCII("pending").AppendASCII(
+      "66666666-7777-8888-9999-000000000000.dmp");
+  ASSERT_TRUE(base::CreateSymbolicLink(target, link));
+  CrashReportStore store(dir_.GetPath());
+  store.DeleteAll();
+  store.Prune();
+  EXPECT_TRUE(base::PathExists(target));
+  EXPECT_EQ(store.CountDumps(), 0u) << "the link itself is not a dump to keep";
+  std::string contents;
+  ASSERT_TRUE(base::ReadFileToString(target, &contents));
+  EXPECT_EQ(contents, "not a dump of this database");
+}
+
+TEST_F(CrashReportStoreTest, PruneHoldsTheLimitWithDumpsTheDatabaseDoesNotList) {
+  std::vector<std::string> listed;
+  for (int i = 0; i < 22; ++i) {
+    listed.push_back(AddReport(TestDumpSpec(), (25 - i) * 60));
+  }
+  std::vector<base::FilePath> strays;
+  for (int i = 0; i < 3; ++i) {
+    strays.push_back(AddUnlistedDump(
+        "aaaaaaaa-0000-0000-0000-00000000000" + base::NumberToString(i), 600 + i));
+  }
+  CrashReportStore store(dir_.GetPath());
+  ASSERT_EQ(store.List().size(), 22u);
+  ASSERT_EQ(store.CountDumps(), 25u);
+  EXPECT_EQ(store.Prune(), 5u);
+  EXPECT_EQ(store.CountDumps(), kMaxReports);
+  EXPECT_EQ(store.List().size(), kMaxReports);
+  for (const base::FilePath& stray : strays) {
+    EXPECT_FALSE(base::PathExists(stray));
+  }
+  // The two oldest listed reports go; the newest twenty stay.
+  EXPECT_FALSE(base::PathExists(DumpPath(listed[0])));
+  EXPECT_FALSE(base::PathExists(DumpPath(listed[1])));
+  EXPECT_TRUE(base::PathExists(DumpPath(listed[2])));
+}
+
+TEST_F(CrashReportStoreTest, PruneLeavesADumpTheHandlerMayStillBeFinishing) {
+  const base::FilePath fresh =
+      AddUnlistedDump("bbbbbbbb-0000-0000-0000-000000000000", /*age_seconds=*/0);
+  CrashReportStore store(dir_.GetPath());
+  EXPECT_EQ(store.Prune(), 0u);
+  EXPECT_TRUE(base::PathExists(fresh));
+  // Not listed and not deleted yet, so not counted either: the count, the list and the
+  // limit agree on it until the handler is done.
+  EXPECT_EQ(store.CountDumps(), 0u);
+  EXPECT_TRUE(store.List().empty());
+}
+
+TEST_F(CrashReportStoreTest, DeleteAllRemovesAFreshDumpTheDatabaseDoesNotList) {
+  const std::string listed = AddReport(TestDumpSpec());
+  const base::FilePath fresh =
+      AddUnlistedDump("cccccccc-0000-0000-0000-000000000000", /*age_seconds=*/0);
+  CrashReportStore store(dir_.GetPath());
+  store.DeleteAll();
+  EXPECT_FALSE(base::PathExists(fresh));
+  EXPECT_FALSE(base::PathExists(DumpPath(listed)));
+  EXPECT_EQ(store.CountDumps(), 0u);
 }
 
 }  // namespace aerie_crash_reports

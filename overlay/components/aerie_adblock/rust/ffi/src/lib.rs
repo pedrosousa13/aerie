@@ -19,7 +19,10 @@
 //!   The C++ owner keeps it on one sequence.
 
 use aerie_adblock_core::custom::{CustomRulesError, RuleReason, analyze_custom_rules};
-use aerie_adblock_core::{FilterEngine, ListError, RequestInfo, RequestKind, check_list as core_check_list};
+use aerie_adblock_core::{
+    FilterEngine, ListCheck, ListError, ListInput, ListOrigin, PublicSuffixes, RequestInfo, RequestKind,
+    check_list as core_check_list, exception_scope_names as core_exception_scope_names,
+};
 use std::time::Duration;
 
 mod protection;
@@ -57,13 +60,18 @@ mod ffi {
         NotText,
         LooksLikeHtml,
         NoRules,
+        /// A build only: the lists together ran out of the time they share;
+        /// the list named is not too slow on its own (issue #333).
+        SharedTimeout,
     }
 
     /// The result of checking one list.
     struct ListReport {
         status: ListStatus,
         network_rules: u32,
-        /// Exception rules left out because they match every address.
+        /// Exception rules left out because they match every address, and the
+        /// rules a list that is not built in may not have (`$badfilter`,
+        /// exceptions for a public suffix).
         ignored_exceptions: u32,
         /// `/regex/` rules left out because they compile too big or the list
         /// has too many.
@@ -140,25 +148,60 @@ mod ffi {
         type Engine;
         type EngineBuilder;
 
+        /// The names in `list` that scope its exception rules and have a dot
+        /// (issue #331). The caller passes back, as `public_suffixes` below,
+        /// those that its registry says are public suffixes. A name with no
+        /// dot counts as one without asking.
+        fn exception_scope_names(list: &[u8]) -> Vec<String>;
+
         /// Decide whether `list` is a usable filter list, within `budget_ms`
-        /// milliseconds. Nothing is built or kept. Never panics.
-        fn check_list(list: &[u8], budget_ms: u32) -> ListReport;
+        /// milliseconds. Nothing is built or kept. Never panics. `built_in` is
+        /// true for a list Aerie ships (EasyList, EasyPrivacy); for any other,
+        /// `$badfilter` rules and exceptions for a public suffix are ignored
+        /// and counted. `public_suffixes` is not read for a built-in list.
+        fn check_list(
+            list: &[u8],
+            budget_ms: u32,
+            built_in: bool,
+            public_suffixes: Vec<String>,
+        ) -> ListReport;
 
         /// Bound and parse the user's own rules (issue #107) within
-        /// `budget_ms`. Nothing is built or kept. Never panics.
-        fn check_custom_rules(text: &[u8], budget_ms: u32) -> CustomReport;
+        /// `budget_ms`. Nothing is built or kept. Never panics. The rules are
+        /// never built in (see `check_list`).
+        fn check_custom_rules(
+            text: &[u8],
+            budget_ms: u32,
+            public_suffixes: Vec<String>,
+        ) -> CustomReport;
 
         /// A builder that collects lists (copying them).
         fn new_engine_builder() -> Box<EngineBuilder>;
-        fn add_list(self: &mut EngineBuilder, list: &[u8]);
+        /// Add a list that Aerie does not ship (catalogue or user-added).
+        fn add_list(self: &mut EngineBuilder, list: &[u8], public_suffixes: Vec<String>);
+        /// Add a list that Aerie ships (EasyList, EasyPrivacy).
+        fn add_built_in_list(self: &mut EngineBuilder, list: &[u8]);
         /// Add the user's own rules: like `add_list`, but a text with hide
         /// rules and no network rule is accepted.
-        fn add_own_list(self: &mut EngineBuilder, list: &[u8]);
+        fn add_own_list(self: &mut EngineBuilder, list: &[u8], public_suffixes: Vec<String>);
+        /// Add a list the user added or subscribed to: like `add_list`, and
+        /// `build_pair_into` also compiles it into the first-party engine.
+        fn add_custom_list(self: &mut EngineBuilder, list: &[u8], public_suffixes: Vec<String>);
 
         /// Check every added list, then replace the rules of `engine` with all
-        /// of them compiled together. The lists share `budget_ms`. When any list
-        /// fails, `engine` keeps its old rules and the report names the list.
-        fn build_into(self: &EngineBuilder, budget_ms: u32, engine: &mut Engine) -> BuildReport;
+        /// of them compiled together, and the rules of `first_party` with the
+        /// lists from `add_custom_list` alone, compiled from the same checked
+        /// text: no list is checked twice (issue #332). The lists share
+        /// `budget_ms`, and each list's check gets `list_budget_ms` of its
+        /// own (issue #333). When any list fails, both engines keep their old
+        /// rules and the report names the list.
+        fn build_pair_into(
+            self: &EngineBuilder,
+            budget_ms: u32,
+            list_budget_ms: u32,
+            engine: &mut Engine,
+            first_party: &mut Engine,
+        ) -> BuildReport;
 
         /// An engine with no rules. It blocks nothing.
         fn new_empty_engine() -> Box<Engine>;
@@ -204,8 +247,30 @@ use ffi::{
     RequestType,
 };
 
-/// The lists, and whether each is the user's own rules.
-pub struct EngineBuilder(Vec<(Vec<u8>, bool)>);
+/// One list of a builder. `public_suffixes` is `None` for a built-in list.
+struct BuilderList {
+    bytes: Vec<u8>,
+    own: bool,
+    /// Also compiled into the first-party engine (`add_custom_list`).
+    custom: bool,
+    public_suffixes: Option<PublicSuffixes>,
+}
+
+impl BuilderList {
+    fn input(&self) -> ListInput<'_> {
+        ListInput {
+            bytes: &self.bytes,
+            own: self.own,
+            origin: match &self.public_suffixes {
+                Some(suffixes) => ListOrigin::Downloaded(suffixes),
+                None => ListOrigin::BuiltIn,
+            },
+        }
+    }
+}
+
+/// The lists, in the order they were added.
+pub struct EngineBuilder(Vec<BuilderList>);
 
 fn status_from_error(e: ListError) -> ListStatus {
     match e {
@@ -214,11 +279,22 @@ fn status_from_error(e: ListError) -> ListStatus {
         ListError::NotText => ListStatus::NotText,
         ListError::LooksLikeHtml => ListStatus::LooksLikeHtml,
         ListError::NoRules => ListStatus::NoRules,
+        ListError::SharedTimeout => ListStatus::SharedTimeout,
     }
 }
 
-fn check_list(list: &[u8], budget_ms: u32) -> ListReport {
-    match core_check_list(list, Duration::from_millis(budget_ms.into())) {
+fn exception_scope_names(list: &[u8]) -> Vec<String> {
+    core_exception_scope_names(list).into_iter().collect()
+}
+
+fn check_list(list: &[u8], budget_ms: u32, built_in: bool, public_suffixes: Vec<String>) -> ListReport {
+    let suffixes = PublicSuffixes::from_iter(public_suffixes);
+    let origin = if built_in {
+        ListOrigin::BuiltIn
+    } else {
+        ListOrigin::Downloaded(&suffixes)
+    };
+    match core_check_list(list, Duration::from_millis(budget_ms.into()), origin) {
         Ok(check) => ListReport {
             status: ListStatus::Ok,
             network_rules: u32::try_from(check.network_rules).unwrap_or(u32::MAX),
@@ -263,8 +339,9 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-fn check_custom_rules(text: &[u8], budget_ms: u32) -> CustomReport {
-    match analyze_custom_rules(text, Duration::from_millis(budget_ms.into())) {
+fn check_custom_rules(text: &[u8], budget_ms: u32, public_suffixes: Vec<String>) -> CustomReport {
+    let suffixes = PublicSuffixes::from_iter(public_suffixes);
+    match analyze_custom_rules(text, Duration::from_millis(budget_ms.into()), &suffixes) {
         Ok(rules) => CustomReport {
             status: CustomStatus::Ok,
             network_rules: count(rules.network_rules),
@@ -299,35 +376,82 @@ fn new_engine_builder() -> Box<EngineBuilder> {
 }
 
 impl EngineBuilder {
-    fn add_list(&mut self, list: &[u8]) {
-        self.0.push((list.to_vec(), false));
+    fn add_list(&mut self, list: &[u8], public_suffixes: Vec<String>) {
+        self.0.push(BuilderList {
+            bytes: list.to_vec(),
+            own: false,
+            custom: false,
+            public_suffixes: Some(PublicSuffixes::from_iter(public_suffixes)),
+        });
     }
 
-    fn add_own_list(&mut self, list: &[u8]) {
-        self.0.push((list.to_vec(), true));
+    fn add_custom_list(&mut self, list: &[u8], public_suffixes: Vec<String>) {
+        self.0.push(BuilderList {
+            bytes: list.to_vec(),
+            own: false,
+            custom: true,
+            public_suffixes: Some(PublicSuffixes::from_iter(public_suffixes)),
+        });
     }
 
-    fn build_into(&self, budget_ms: u32, engine: &mut Engine) -> BuildReport {
-        let lists = self.0.iter().map(|(l, own)| (l.as_slice(), *own));
-        match FilterEngine::from_checked_lists_with(lists, Duration::from_millis(budget_ms.into())) {
-            Ok((built, checks)) => {
-                engine.0 = built;
-                let ignored: usize = checks.iter().map(|c| c.ignored_exceptions).sum();
-                let dropped_regex: usize = checks.iter().map(|c| c.dropped_regex_rules).sum();
-                BuildReport {
-                    status: ListStatus::Ok,
-                    failed_index: 0,
-                    ignored_exceptions: u32::try_from(ignored).unwrap_or(u32::MAX),
-                    dropped_regex_rules: count(dropped_regex),
-                }
+    fn add_built_in_list(&mut self, list: &[u8]) {
+        self.0.push(BuilderList {
+            bytes: list.to_vec(),
+            own: false,
+            custom: false,
+            public_suffixes: None,
+        });
+    }
+
+    fn add_own_list(&mut self, list: &[u8], public_suffixes: Vec<String>) {
+        self.0.push(BuilderList {
+            bytes: list.to_vec(),
+            own: true,
+            custom: false,
+            public_suffixes: Some(PublicSuffixes::from_iter(public_suffixes)),
+        });
+    }
+
+    fn build_pair_into(
+        &self,
+        budget_ms: u32,
+        list_budget_ms: u32,
+        engine: &mut Engine,
+        first_party: &mut Engine,
+    ) -> BuildReport {
+        let lists = self.0.iter().map(|list| (list.input(), list.custom));
+        let built = FilterEngine::from_checked_lists_split(
+            lists,
+            Duration::from_millis(budget_ms.into()),
+            Duration::from_millis(list_budget_ms.into()),
+        );
+        build_report(built.map(|(all, custom, checks)| {
+            engine.0 = all;
+            first_party.0 = custom;
+            checks
+        }))
+    }
+}
+
+/// The report of a build, from the checks of its lists or the failure.
+fn build_report(built: Result<Vec<ListCheck>, (usize, ListError)>) -> BuildReport {
+    match built {
+        Ok(checks) => {
+            let ignored: usize = checks.iter().map(|c| c.ignored_exceptions).sum();
+            let dropped_regex: usize = checks.iter().map(|c| c.dropped_regex_rules).sum();
+            BuildReport {
+                status: ListStatus::Ok,
+                failed_index: 0,
+                ignored_exceptions: count(ignored),
+                dropped_regex_rules: count(dropped_regex),
             }
-            Err((index, e)) => BuildReport {
-                status: status_from_error(e),
-                failed_index: u32::try_from(index).unwrap_or(u32::MAX),
-                ignored_exceptions: 0,
-                dropped_regex_rules: 0,
-            },
         }
+        Err((index, e)) => BuildReport {
+            status: status_from_error(e),
+            failed_index: count(index),
+            ignored_exceptions: 0,
+            dropped_regex_rules: 0,
+        },
     }
 }
 
@@ -412,6 +536,12 @@ mod tests {
         (RequestType::Object, RequestKind::Object),
     ];
 
+    /// `build_pair_into`, for the tests that look at one engine only.
+    fn build(b: &EngineBuilder, budget_ms: u32, engine: &mut Engine) -> BuildReport {
+        let mut first_party = new_empty_engine();
+        b.build_pair_into(budget_ms, budget_ms, engine, &mut first_party)
+    }
+
     #[test]
     fn every_request_type_maps_to_its_kind() {
         for (ffi_type, kind) in ALL {
@@ -430,32 +560,32 @@ mod tests {
 
     #[test]
     fn check_list_reports_ignored_exceptions() {
-        let r = check_list(b"||ads.example^\n@@http\n@@|ws\n@@||ads.example/ok\n", 1000);
+        let r = check_list(b"||ads.example^\n@@http\n@@|ws\n@@||ads.example/ok\n", 1000, false, Vec::new());
         assert_eq!(r.status, ListStatus::Ok);
         assert_eq!(r.ignored_exceptions, 2);
-        assert_eq!(check_list(b"||ads.example^\n", 1000).ignored_exceptions, 0);
+        assert_eq!(check_list(b"||ads.example^\n", 1000, false, Vec::new()).ignored_exceptions, 0);
     }
 
     #[test]
     fn check_list_and_build_report_dropped_regex_rules() {
         let list = b"||ads.example^\n/(?:a{1000}){500}/$script\n@@/(x+){1000}{1000}/\n/ok-[0-9]+/\n";
-        let r = check_list(list, 5000);
+        let r = check_list(list, 5000, false, Vec::new());
         assert_eq!((r.status, r.dropped_regex_rules), (ListStatus::Ok, 2));
         let mut b = new_engine_builder();
-        b.add_list(list);
-        b.add_list(list);
+        b.add_list(list, Vec::new());
+        b.add_list(list, Vec::new());
         let mut engine = new_empty_engine();
-        let r = b.build_into(5000, &mut engine);
+        let r = build(&b, 5000, &mut engine);
         assert_eq!((r.status, r.dropped_regex_rules), (ListStatus::Ok, 4));
     }
 
     #[test]
     fn build_reports_ignored_exceptions_across_lists() {
         let mut builder = EngineBuilder(Vec::new());
-        builder.add_list(b"||ads.example^\n@@http\n");
-        builder.add_list(b"||tracker.example^\n@@.\n@@|wss\n");
+        builder.add_list(b"||ads.example^\n@@http\n", Vec::new());
+        builder.add_list(b"||tracker.example^\n@@.\n@@|wss\n", Vec::new());
         let mut engine = new_empty_engine();
-        let r = builder.build_into(1000, &mut engine);
+        let r = build(&builder, 1000, &mut engine);
         assert_eq!(r.status, ListStatus::Ok);
         assert_eq!(r.ignored_exceptions, 3);
     }
@@ -494,7 +624,7 @@ mod tests {
 
     #[test]
     fn bridge_checks_the_users_own_rules() {
-        let r = check_custom_rules(b"||a.test^\n##.x\nb.test##+js(y)\n@@http\n", 5000);
+        let r = check_custom_rules(b"||a.test^\n##.x\nb.test##+js(y)\n@@http\n", 5000, Vec::new());
         assert_eq!(r.status, CustomStatus::Ok);
         assert_eq!((r.network_rules, r.hide_rules, r.ignored_exceptions, r.dropped), (1, 1, 1, 1));
         assert_eq!(r.issue_count, 2);
@@ -503,33 +633,58 @@ mod tests {
             [(3, CustomReason::Scriptlet), (4, CustomReason::MatchesEveryAddress)]
         );
         assert_eq!(r.issues[0].rule, "b.test##+js(y)");
-        assert_eq!(check_custom_rules(&vec![b'a'; 300 * 1024], 5000).status, CustomStatus::TooLarge);
-        assert_eq!(check_custom_rules("!\n".repeat(10_001).as_bytes(), 5000).status, CustomStatus::TooManyLines);
-        assert_eq!(check_custom_rules(b"\xff", 5000).status, CustomStatus::NotText);
-        assert_eq!(check_custom_rules(b"||a.test^\n", 0).status, CustomStatus::Timeout);
+        assert_eq!(check_custom_rules(&vec![b'a'; 300 * 1024], 5000, Vec::new()).status, CustomStatus::TooLarge);
+        assert_eq!(check_custom_rules("!\n".repeat(10_001).as_bytes(), 5000, Vec::new()).status, CustomStatus::TooManyLines);
+        assert_eq!(check_custom_rules(b"\xff", 5000, Vec::new()).status, CustomStatus::NotText);
+        assert_eq!(check_custom_rules(b"||a.test^\n", 0, Vec::new()).status, CustomStatus::Timeout);
     }
 
     #[test]
     fn the_users_own_hide_rules_build_where_a_downloaded_list_of_them_does_not() {
         let mut engine = new_empty_engine();
         let mut b = new_engine_builder();
-        b.add_list(b"##.x\n");
-        assert_eq!(b.build_into(5000, &mut engine).status, ListStatus::NoRules);
+        b.add_list(b"##.x\n", Vec::new());
+        assert_eq!(build(&b, 5000, &mut engine).status, ListStatus::NoRules);
         let mut own = new_engine_builder();
-        own.add_own_list(b"##.x\n");
-        assert_eq!(own.build_into(5000, &mut engine).status, ListStatus::Ok);
+        own.add_own_list(b"##.x\n", Vec::new());
+        assert_eq!(build(&own, 5000, &mut engine).status, ListStatus::Ok);
         let mut html = new_engine_builder();
-        html.add_own_list(b"<html>");
-        assert_eq!(html.build_into(5000, &mut engine).status, ListStatus::LooksLikeHtml);
+        html.add_own_list(b"<html>", Vec::new());
+        assert_eq!(build(&html, 5000, &mut engine).status, ListStatus::LooksLikeHtml);
+    }
+
+    #[test]
+    fn only_a_built_in_list_keeps_badfilter_and_public_suffix_exceptions() {
+        let list = b"||ads.example^\n@@||cdn.co.uk^\n@@||co.uk^\n||ads.example^$badfilter\n";
+        assert_eq!(exception_scope_names(list), ["cdn.co.uk", "co.uk"]);
+        let suffixes = || vec!["co.uk".to_string()];
+        assert_eq!(check_list(list, 5000, false, suffixes()).ignored_exceptions, 2);
+        assert_eq!(check_list(list, 5000, true, suffixes()).ignored_exceptions, 0);
+        assert_eq!(check_custom_rules(list, 5000, suffixes()).ignored_exceptions, 2);
+
+        let blocked = |e: &Engine| {
+            e.should_block("https://ads.example/", "ads.example", "news.co.uk", RequestType::Other, true)
+        };
+        let mut engine = new_empty_engine();
+        let mut b = new_engine_builder();
+        b.add_built_in_list(b"||ads.example^\n");
+        b.add_list(list, suffixes());
+        let r = build(&b, 5000, &mut engine);
+        assert_eq!((r.status, r.ignored_exceptions), (ListStatus::Ok, 2));
+        assert!(blocked(&engine));
+        let mut b = new_engine_builder();
+        b.add_built_in_list(list);
+        assert_eq!(build(&b, 5000, &mut engine).ignored_exceptions, 0);
+        assert!(!blocked(&engine));
     }
 
     #[test]
     fn bridge_checks_a_list() {
-        let ok = check_list(b"! Title: T\n||a.test^\n", 5000);
+        let ok = check_list(b"! Title: T\n||a.test^\n", 5000, false, Vec::new());
         assert_eq!((ok.status, ok.network_rules, ok.title.as_str()), (ListStatus::Ok, 1, "T"));
-        assert_eq!(check_list(b"<html>", 5000).status, ListStatus::LooksLikeHtml);
-        assert_eq!(check_list(b"! x\n", 5000).status, ListStatus::NoRules);
-        assert_eq!(check_list(b"||a.test^\n", 0).status, ListStatus::Timeout);
+        assert_eq!(check_list(b"<html>", 5000, false, Vec::new()).status, ListStatus::LooksLikeHtml);
+        assert_eq!(check_list(b"! x\n", 5000, false, Vec::new()).status, ListStatus::NoRules);
+        assert_eq!(check_list(b"||a.test^\n", 0, false, Vec::new()).status, ListStatus::Timeout);
     }
 
     #[test]
@@ -539,16 +694,76 @@ mod tests {
             e.should_block(&format!("https://{h}/"), h, "p.test", RequestType::Other, true)
         };
         let mut b = new_engine_builder();
-        b.add_list(b"||one.test^\n");
-        b.add_list(b"||two.test^\n");
-        assert_eq!(b.build_into(5000, &mut engine).status, ListStatus::Ok);
+        b.add_list(b"||one.test^\n", Vec::new());
+        b.add_list(b"||two.test^\n", Vec::new());
+        assert_eq!(build(&b, 5000, &mut engine).status, ListStatus::Ok);
         assert!(blocked(&engine, "one.test") && blocked(&engine, "two.test") && !blocked(&engine, "old.test"));
 
         let mut bad = new_engine_builder();
-        bad.add_list(b"||new.test^\n");
-        bad.add_list(b"<html>");
-        let report = bad.build_into(5000, &mut engine);
+        bad.add_list(b"||new.test^\n", Vec::new());
+        bad.add_list(b"<html>", Vec::new());
+        let report = build(&bad, 5000, &mut engine);
         assert_eq!((report.status, report.failed_index), (ListStatus::LooksLikeHtml, 1));
         assert!(blocked(&engine, "one.test") && !blocked(&engine, "new.test"));
+    }
+
+    #[test]
+    fn a_custom_list_goes_into_both_engines_and_a_failure_keeps_both() {
+        let first = |e: &Engine, host: &str| {
+            e.should_block(&format!("https://{host}/a.js"), host, host, RequestType::Script, false)
+        };
+        let mut b = new_engine_builder();
+        b.add_built_in_list(b"||built-in.test^\n");
+        b.add_custom_list(b"||custom.test^\n@@http\n", Vec::new());
+        b.add_list(b"||catalogue.test^\n", Vec::new());
+        let mut all = new_empty_engine();
+        let mut first_party = new_empty_engine();
+        let r = b.build_pair_into(5000, 5000, &mut all, &mut first_party);
+        assert_eq!((r.status, r.ignored_exceptions), (ListStatus::Ok, 1));
+        for host in ["built-in.test", "custom.test", "catalogue.test"] {
+            assert!(first(&all, host), "{host}");
+        }
+        assert!(first(&first_party, "custom.test"));
+        assert!(!first(&first_party, "built-in.test"));
+        assert!(!first(&first_party, "catalogue.test"));
+
+        let mut bad = new_engine_builder();
+        bad.add_custom_list(b"||new.test^\n", Vec::new());
+        bad.add_list(b"<html>", Vec::new());
+        let r = bad.build_pair_into(5000, 5000, &mut all, &mut first_party);
+        assert_eq!((r.status, r.failed_index), (ListStatus::LooksLikeHtml, 1));
+        assert!(first(&first_party, "custom.test") && !first(&first_party, "new.test"));
+        assert!(first(&all, "catalogue.test") && !first(&all, "new.test"));
+    }
+
+    /// The broad exceptions of issue #64 and the public-suffix exceptions and
+    /// `$badfilter` of issue #331, in a list the user added: the first-party
+    /// engine ignores and counts them, as the main engine does.
+    #[test]
+    fn a_custom_list_cannot_switch_blocking_off_in_the_first_party_engine() {
+        let bad = [
+            "@@http", "@@|http", "@@.", "@@/./", "@@||*", "@@*$script", "@@", "@@$image", "@@*", "@@^",
+            "@@||com^", "@@||co.uk^", "@@*$domain=com", "@@||*.co.uk^", "||ads.example^$badfilter",
+        ];
+        let mut list = String::from("||ads.example^\n||ads.example.com^\n||ads.example.co.uk^\n");
+        for line in bad {
+            list.push_str(line);
+            list.push('\n');
+        }
+        let mut b = new_engine_builder();
+        b.add_custom_list(list.as_bytes(), vec!["co.uk".to_string()]);
+        let mut all = new_empty_engine();
+        let mut first_party = new_empty_engine();
+        let r = b.build_pair_into(5000, 5000, &mut all, &mut first_party);
+        assert_eq!((r.status, r.ignored_exceptions), (ListStatus::Ok, count(bad.len())));
+        for host in ["ads.example", "ads.example.com", "ads.example.co.uk"] {
+            for (source, third) in [(host, false), ("news.co.uk", true)] {
+                for kind in [RequestType::Script, RequestType::Image] {
+                    let url = format!("https://{host}/a.js");
+                    assert!(first_party.should_block(&url, host, source, kind, third), "{host} from {source}");
+                    assert!(all.should_block(&url, host, source, kind, third), "{host} from {source}");
+                }
+            }
+        }
     }
 }

@@ -97,4 +97,4 @@ A catalogue list whose languages fit the browser's locale or `intl.accept_langua
 ## Privacy
 
 **Crash report**
-A minidump the crash handler writes to `Crash Reports/pending` in the browser's config folder when a process crashes. It stays on the device, is readable by the user only, and is never uploaded. Settings > Crash reports lists them (time, process type, version) and deletes them. At most 20 are kept; the oldest go first.
+A minidump the crash handler writes to `Crash Reports/pending` in the browser's config folder when a process crashes. It stays on the device, is readable by the user only, and is never uploaded. Settings > Crash reports lists them (time, process type, version) and deletes them. At most 20 are kept; the oldest go first. A dump file that Crashpad's database does not list cannot be shown, so it is deleted too (issue #283).

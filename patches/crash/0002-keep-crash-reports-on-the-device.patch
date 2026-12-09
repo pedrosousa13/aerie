@@ -1,4 +1,4 @@
-Aerie-Purpose: Keep crash reports on the device: no pending report is deleted at startup, only the oldest beyond 20 are, and nothing can turn on a crash upload or request one.
+Aerie-Purpose: Keep crash reports on the device: no pending report is deleted at startup, only the oldest beyond 20 and dumps Crashpad's database does not list are, the startup prune logs its result, and nothing can turn on a crash upload or request one.
 Aerie-Upstream-Area: components/crash/core/app/crashpad.cc (ApplyUploadConsent, RequestSingleCrashUploadImpl); chrome/browser/crash_upload_list/helium_crash_reporting.cc, BUILD.gn
 Aerie-Kind: hook
 
@@ -6,10 +6,11 @@ Issue #262, on top of crash/0001 (no upload URL, mode always Disabled). Helium d
 pending report at startup in Disabled mode, so no dump ever reached the user. Now a dump stays
 in <user data>/Crash Reports/pending until the user deletes it on the Crash reports page of
 Settings (crash/0003), and at startup the oldest beyond 20 are pruned on a thread-pool task
-(components/aerie_crash_reports). Uploads stay impossible at the lowest level too: the
-database's upload switch is only ever set to off, whatever consent a caller passes, and a
-request to upload one report (the chrome://crashes button, the crash dialog) does nothing, because
-an explicit request would bypass that switch. docs/crash-reports.md has the whole account.
+(components/aerie_crash_reports). The same prune deletes a dump file that Crashpad's database
+does not list (issue #283), and the startup prune logs how many it deleted and how many are left.
+Uploads stay impossible at the lowest level too: the database's upload switch is only ever set to
+off, whatever consent a caller passes, and a request to upload one report (the chrome://crashes
+button, the crash dialog) does nothing, because an explicit request would bypass that switch. docs/crash-reports.md has the whole account.
 
 --- a/chrome/browser/crash_upload_list/BUILD.gn
 +++ b/chrome/browser/crash_upload_list/BUILD.gn
@@ -43,7 +44,7 @@ an explicit request would bypass that switch. docs/crash-reports.md has the whol
  #include "components/crash/core/app/crashpad.h"
  #include "components/metrics/metrics_pref_names.h"
  #include "components/prefs/pref_change_registrar.h"
-@@ -20,26 +25,28 @@
+@@ -20,26 +25,39 @@
  
  namespace {
  
@@ -85,13 +86,24 @@ an explicit request would bypass that switch. docs/crash-reports.md has the whol
 +       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
 +      base::BindOnce(
 +          [](base::FilePath dir) {
-+            aerie_crash_reports::CrashReportStore(dir).Prune();
++            // Log the result of every startup prune, an error when over the limit.
++            aerie_crash_reports::CrashReportStore store(dir);
++            const size_t deleted = store.Prune();
++            const size_t left = store.CountDumps();
++            if (left > aerie_crash_reports::kMaxReports) {
++              LOG(ERROR) << "Aerie: crash dump prune deleted " << deleted << ", "
++                         << left << " left; the limit is "
++                         << aerie_crash_reports::kMaxReports;
++            } else {
++              LOG(INFO) << "Aerie: crash dump prune deleted " << deleted << ", "
++                        << left << " left";
++            }
 +          },
 +          dir));
  }
  
  }  // namespace
-@@ -88,28 +93,9 @@
+@@ -88,28 +104,9 @@
  
    crash_reporter::SetUploadConsentFromUser(false);
  
@@ -123,7 +135,7 @@ an explicit request would bypass that switch. docs/crash-reports.md has the whol
  }
  
  void SetCrashReportingMode(CrashReportingMode mode) {
-@@ -121,26 +107,12 @@
+@@ -121,26 +118,12 @@
    // Aerie: crash reports are never uploaded, whatever the user picks.
    mode = CrashReportingMode::kDisabled;
  
