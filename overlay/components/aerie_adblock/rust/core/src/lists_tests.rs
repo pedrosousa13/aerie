@@ -181,3 +181,88 @@ fn a_domain_scoped_empty_pattern_exception_is_kept_and_an_unscoped_one_is_counte
     let check = check_list(unscoped.as_bytes(), BUDGET, ListOrigin::BuiltIn).unwrap();
     assert_eq!(check.ignored_exceptions, 1);
 }
+
+// ---- A rebuild that runs out of time (issue #333) ----
+
+/// A clock that moves on one millisecond each time it is read, so a list's
+/// time is its number of lines, not the speed of the machine.
+fn ticking_clock() -> impl Fn() -> Instant {
+    let start = Instant::now();
+    let ticks = std::cell::Cell::new(0u64);
+    move || {
+        ticks.set(ticks.get() + 1);
+        start + Duration::from_millis(ticks.get())
+    }
+}
+
+fn rules(prefix: &str, count: usize) -> String {
+    (0..count).map(|i| format!("||{prefix}{i}.test^\n")).collect()
+}
+
+fn input(bytes: &[u8]) -> ListInput<'_> {
+    ListInput { bytes, own: false, origin: ListOrigin::BuiltIn }
+}
+
+fn build_on(
+    lists: &[&str],
+    budget_ms: u64,
+    list_budget_ms: u64,
+) -> Result<(), (usize, ListError)> {
+    let clock = ticking_clock();
+    checked_texts_on(
+        lists.iter().map(|l| input(l.as_bytes())),
+        Duration::from_millis(budget_ms),
+        Duration::from_millis(list_budget_ms),
+        Duration::from_secs(60),
+        &clock,
+    )
+    .map(|_| ())
+}
+
+#[test]
+fn a_good_list_after_a_slow_one_is_not_blamed_for_the_shared_budget() {
+    // A list of n rules reads the clock about n times to check (and n times
+    // to sanitize, which the shared time does not count). The slow list's
+    // check ends near tick 81, within its own 90; the good list starts with
+    // about 19 of the shared 100 left and needs 21.
+    let slow = rules("slow", 80);
+    let good = rules("good", 20);
+    assert_eq!(build_on(&[&slow, &good], 100, 90), Err((1, ListError::SharedTimeout)));
+}
+
+#[test]
+fn a_list_too_slow_on_its_own_is_a_timeout_of_that_list() {
+    let fast = rules("fast", 2);
+    let slow = rules("slow", 100);
+    // Far from the shared budget, past the list's own.
+    assert_eq!(build_on(&[&fast, &slow], 10_000, 50), Err((1, ListError::Timeout)));
+}
+
+#[test]
+fn the_first_list_that_spends_the_whole_shared_budget_is_too_slow_alone() {
+    // Its own time is all the time spent, so it is to blame.
+    let slow = rules("slow", 100);
+    assert_eq!(build_on(&[&slow], 50, 10_000), Err((0, ListError::Timeout)));
+}
+
+#[test]
+fn lists_within_their_budgets_build() {
+    let a = rules("a", 10);
+    let b = rules("b", 10);
+    assert_eq!(build_on(&[&a, &b], 10_000, 10_000), Ok(()));
+}
+
+#[test]
+fn with_a_shared_budget_of_each_lists_budget_times_the_lists_no_list_is_blamed_for_it() {
+    // The retry of a rebuild that ran out of the shared time (issue #333):
+    // two lists that each take just under their own budget, then a good one,
+    // all build. The sanitize steps do not count against the shared time.
+    let list_budget_ms = 100;
+    let slow_a = rules("a", 90);
+    let slow_b = rules("b", 90);
+    let good = rules("good", 5);
+    let lists = [slow_a.as_str(), slow_b.as_str(), good.as_str()];
+    assert_eq!(build_on(&lists, list_budget_ms * 3, list_budget_ms), Ok(()));
+    // Each of the slow lists is within its own budget.
+    assert_eq!(build_on(&[&slow_a], 10_000, list_budget_ms), Ok(()));
+}

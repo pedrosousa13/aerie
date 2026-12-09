@@ -60,6 +60,9 @@ mod ffi {
         NotText,
         LooksLikeHtml,
         NoRules,
+        /// A build only: the lists together ran out of the time they share;
+        /// the list named is not too slow on its own (issue #333).
+        SharedTimeout,
     }
 
     /// The result of checking one list.
@@ -189,11 +192,13 @@ mod ffi {
         /// of them compiled together, and the rules of `first_party` with the
         /// lists from `add_custom_list` alone, compiled from the same checked
         /// text: no list is checked twice (issue #332). The lists share
-        /// `budget_ms`. When any list fails, both engines keep their old rules
-        /// and the report names the list.
+        /// `budget_ms`, and each list's check gets `list_budget_ms` of its
+        /// own (issue #333). When any list fails, both engines keep their old
+        /// rules and the report names the list.
         fn build_pair_into(
             self: &EngineBuilder,
             budget_ms: u32,
+            list_budget_ms: u32,
             engine: &mut Engine,
             first_party: &mut Engine,
         ) -> BuildReport;
@@ -274,6 +279,7 @@ fn status_from_error(e: ListError) -> ListStatus {
         ListError::NotText => ListStatus::NotText,
         ListError::LooksLikeHtml => ListStatus::LooksLikeHtml,
         ListError::NoRules => ListStatus::NoRules,
+        ListError::SharedTimeout => ListStatus::SharedTimeout,
     }
 }
 
@@ -406,9 +412,19 @@ impl EngineBuilder {
         });
     }
 
-    fn build_pair_into(&self, budget_ms: u32, engine: &mut Engine, first_party: &mut Engine) -> BuildReport {
+    fn build_pair_into(
+        &self,
+        budget_ms: u32,
+        list_budget_ms: u32,
+        engine: &mut Engine,
+        first_party: &mut Engine,
+    ) -> BuildReport {
         let lists = self.0.iter().map(|list| (list.input(), list.custom));
-        let built = FilterEngine::from_checked_lists_split(lists, Duration::from_millis(budget_ms.into()));
+        let built = FilterEngine::from_checked_lists_split(
+            lists,
+            Duration::from_millis(budget_ms.into()),
+            Duration::from_millis(list_budget_ms.into()),
+        );
         build_report(built.map(|(all, custom, checks)| {
             engine.0 = all;
             first_party.0 = custom;
@@ -523,7 +539,7 @@ mod tests {
     /// `build_pair_into`, for the tests that look at one engine only.
     fn build(b: &EngineBuilder, budget_ms: u32, engine: &mut Engine) -> BuildReport {
         let mut first_party = new_empty_engine();
-        b.build_pair_into(budget_ms, engine, &mut first_party)
+        b.build_pair_into(budget_ms, budget_ms, engine, &mut first_party)
     }
 
     #[test]
@@ -702,7 +718,7 @@ mod tests {
         b.add_list(b"||catalogue.test^\n", Vec::new());
         let mut all = new_empty_engine();
         let mut first_party = new_empty_engine();
-        let r = b.build_pair_into(5000, &mut all, &mut first_party);
+        let r = b.build_pair_into(5000, 5000, &mut all, &mut first_party);
         assert_eq!((r.status, r.ignored_exceptions), (ListStatus::Ok, 1));
         for host in ["built-in.test", "custom.test", "catalogue.test"] {
             assert!(first(&all, host), "{host}");
@@ -714,7 +730,7 @@ mod tests {
         let mut bad = new_engine_builder();
         bad.add_custom_list(b"||new.test^\n", Vec::new());
         bad.add_list(b"<html>", Vec::new());
-        let r = bad.build_pair_into(5000, &mut all, &mut first_party);
+        let r = bad.build_pair_into(5000, 5000, &mut all, &mut first_party);
         assert_eq!((r.status, r.failed_index), (ListStatus::LooksLikeHtml, 1));
         assert!(first(&first_party, "custom.test") && !first(&first_party, "new.test"));
         assert!(first(&all, "catalogue.test") && !first(&all, "new.test"));
@@ -738,7 +754,7 @@ mod tests {
         b.add_custom_list(list.as_bytes(), vec!["co.uk".to_string()]);
         let mut all = new_empty_engine();
         let mut first_party = new_empty_engine();
-        let r = b.build_pair_into(5000, &mut all, &mut first_party);
+        let r = b.build_pair_into(5000, 5000, &mut all, &mut first_party);
         assert_eq!((r.status, r.ignored_exceptions), (ListStatus::Ok, count(bad.len())));
         for host in ["ads.example", "ads.example.com", "ads.example.co.uk"] {
             for (source, third) in [(host, false), ("news.co.uk", true)] {

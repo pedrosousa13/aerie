@@ -23,6 +23,11 @@ enum class ListFailure {
   kDownload,     // The download failed (network error, size cap, bad status).
   kInsecureUrl,  // Not https (or a redirect left https).
   kNonPublicUrl,  // https, but the host is on the user's own network or computer.
+  // A rebuild only (issue #333): the lists together ran out of the time they
+  // share while the list named was within its own. Nothing is wrong with that
+  // list, so this is never an error on it: no message, no code. Last, so the
+  // loops over the messages below never meet it.
+  kSharedTimeout,
 };
 
 // A short sentence for the settings page. Fixed text, never list content.
@@ -48,6 +53,8 @@ inline std::string ListFailureMessage(ListFailure failure) {
       return "Only https addresses are allowed.";
     case ListFailure::kNonPublicUrl:
       return "This address is on your own network or computer, so Aerie does not fetch filter lists from it.";
+    case ListFailure::kSharedTimeout:
+      return std::string();
   }
   return std::string();
 }
@@ -76,6 +83,8 @@ inline const char* ListFailureCode(ListFailure failure) {
       return "insecure_url";
     case ListFailure::kNonPublicUrl:
       return "non_public_url";
+    case ListFailure::kSharedTimeout:
+      return "";
   }
   return "";
 }

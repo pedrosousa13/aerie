@@ -33,7 +33,8 @@ const MAX_TITLE_BYTES: usize = 100;
 pub enum ListError {
     /// Bigger than `MAX_LIST_BYTES`.
     TooLarge,
-    /// The parse used up its time budget.
+    /// The parse used up its time budget. In a rebuild: this list, measured
+    /// alone, took longer than the time each list gets.
     Timeout,
     /// Not UTF-8 text, or it has a NUL byte (gzip and images land here).
     NotText,
@@ -41,6 +42,10 @@ pub enum ListError {
     LooksLikeHtml,
     /// Text, but not one network rule in it.
     NoRules,
+    /// A rebuild only (issue #333): the lists together used up the budget
+    /// they share, while this list was within its own. Nothing is wrong with
+    /// the list's text, and it is not too slow alone.
+    SharedTimeout,
 }
 
 impl std::fmt::Display for ListError {
@@ -51,6 +56,7 @@ impl std::fmt::Display for ListError {
             ListError::NotText => "the list is not text",
             ListError::LooksLikeHtml => "the list looks like a web page, not a filter list",
             ListError::NoRules => "the list has no blocking rules",
+            ListError::SharedTimeout => "the lists together took too long to parse",
         })
     }
 }
@@ -109,7 +115,31 @@ pub(crate) fn check_list_with(
     max_line_bytes: usize,
     origin: ListOrigin<'_>,
 ) -> Result<ListCheck, ListError> {
-    scan_list(bytes, deadline, require_rules, max_line_bytes, origin, None)
+    let deadlines = Deadlines { list: deadline, shared: deadline, now: &Instant::now };
+    scan_list(bytes, &deadlines, require_rules, max_line_bytes, origin, None)
+}
+
+/// When `scan_list` stops. Past `list` the list is too slow on its own
+/// (`ListError::Timeout`); past `shared`, while within `list`, the lists
+/// together ran out of time (`ListError::SharedTimeout`). `now` reads the
+/// clock (a fake one in the tests).
+struct Deadlines<'c> {
+    list: Instant,
+    shared: Instant,
+    now: &'c dyn Fn() -> Instant,
+}
+
+impl Deadlines<'_> {
+    fn check(&self) -> Result<(), ListError> {
+        let now = (self.now)();
+        if now >= self.list {
+            Err(ListError::Timeout)
+        } else if now >= self.shared {
+            Err(ListError::SharedTimeout)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// `check_list_with` that, when `sanitized` is given, also puts there the
@@ -121,7 +151,7 @@ pub(crate) fn check_list_with(
 /// sanitize pass keeps.
 fn scan_list<'t>(
     bytes: &'t [u8],
-    deadline: Instant,
+    deadlines: &Deadlines<'_>,
     require_rules: bool,
     max_line_bytes: usize,
     origin: ListOrigin<'_>,
@@ -145,9 +175,7 @@ fn scan_list<'t>(
     // As `sanitize_list_report_until` splits: every `\r` at a line end goes.
     for line in text.split('\n') {
         // Every line: a regex line is compiled, so it is not cheap.
-        if Instant::now() >= deadline {
-            return Err(ListError::Timeout);
-        }
+        deadlines.check()?;
         let line = line.trim_end_matches('\r');
         let outcome = line_outcome(line, max_line_bytes, &mut filter);
         match outcome {
@@ -230,19 +258,26 @@ impl FilterEngine {
         sanitize_budget: Duration,
     ) -> Result<(Self, Vec<ListCheck>), (usize, ListError)> {
         let lists = lists.into_iter().map(|list| (list, false));
-        let (all, _, checks) = Self::from_checked_lists_split_within(lists, budget, sanitize_budget)?;
+        // No list has a limit of its own: the shared one is the only one.
+        let (all, _, checks) =
+            Self::from_checked_lists_split_within(lists, budget, budget, sanitize_budget)?;
         Ok((all, checks))
     }
 
     /// Like `from_checked_lists_with`, and also builds, from the same checked
     /// text, a second engine of the lists marked `true` alone (the engine that
     /// judges first-party requests in Standard). No line is checked or probed
-    /// twice (issue #332).
+    /// twice (issue #332). Each list's check also gets `list_budget` of its
+    /// own (issue #333): a list past it is too slow (`ListError::Timeout`),
+    /// and one that runs into the shared `budget` within it is
+    /// `ListError::SharedTimeout`. A shared `budget` of `list_budget` times
+    /// the number of lists never runs out first.
     pub fn from_checked_lists_split<'a>(
         lists: impl IntoIterator<Item = (ListInput<'a>, bool)>,
         budget: Duration,
+        list_budget: Duration,
     ) -> Result<(Self, Self, Vec<ListCheck>), (usize, ListError)> {
-        Self::from_checked_lists_split_within(lists, budget, SANITIZE_BUDGET)
+        Self::from_checked_lists_split_within(lists, budget, list_budget, SANITIZE_BUDGET)
     }
 
     /// `from_checked_lists_split` with the sanitize budget of
@@ -250,10 +285,11 @@ impl FilterEngine {
     fn from_checked_lists_split_within<'a>(
         lists: impl IntoIterator<Item = (ListInput<'a>, bool)>,
         budget: Duration,
+        list_budget: Duration,
         sanitize_budget: Duration,
     ) -> Result<(Self, Self, Vec<ListCheck>), (usize, ListError)> {
         let (inputs, marked): (Vec<ListInput<'a>>, Vec<bool>) = lists.into_iter().unzip();
-        let (texts, checks) = checked_texts(inputs, budget, sanitize_budget)?;
+        let (texts, checks) = checked_texts_on(inputs, budget, list_budget, sanitize_budget, &Instant::now)?;
         let mut all = FilterSet::new(false);
         let mut second = FilterSet::new(false);
         for (text, also_second) in texts.into_iter().zip(marked) {
@@ -271,13 +307,28 @@ impl FilterEngine {
 /// once: the check keeps the lines (`scan_list`), and the sanitize step joins
 /// them into the text. The checks share `budget`, one deadline for all the
 /// lists; each sanitize step gets `sanitize_budget` of its own, from when its
-/// check ends. On a failure the error carries the index of the list.
-fn checked_texts<'a>(
+/// check ends, and its time does not count against `budget`. On a failure the
+/// error carries the index of the list.
+///
+/// A list's check also stops at `list_budget` from when it starts, or at
+/// `budget` if that is shorter: measured alone, a list that takes longer is
+/// too slow (`ListError::Timeout`). A list whose check runs into the shared
+/// deadline while within its own limit is `ListError::SharedTimeout`: the
+/// lists before it used the time, so it is not to blame (issue #333). The
+/// first list's time is all the time spent, so it never gets that error.
+/// `now` reads the clock (a fake one in the tests).
+fn checked_texts_on<'a>(
     lists: impl IntoIterator<Item = ListInput<'a>>,
     budget: Duration,
+    list_budget: Duration,
     sanitize_budget: Duration,
+    now: &dyn Fn() -> Instant,
 ) -> Result<(Vec<String>, Vec<ListCheck>), (usize, ListError)> {
-    let deadline = Instant::now() + budget;
+    // A list's time starts where the one before it ended, the first's where
+    // the build began.
+    let mut list_start = now();
+    let mut shared = list_start + budget;
+    let list_budget = list_budget.min(budget);
     let mut texts = Vec::new();
     let mut checks = Vec::new();
     for (index, list) in lists.into_iter().enumerate() {
@@ -286,13 +337,15 @@ fn checked_texts<'a>(
         } else {
             MAX_LINE_BYTES
         };
+        let deadlines = Deadlines { list: list_start + list_budget, shared, now };
         let mut kept = Vec::new();
-        let check = scan_list(list.bytes, deadline, !list.own, max_line, list.origin, Some(&mut kept))
+        let check = scan_list(list.bytes, &deadlines, !list.own, max_line, list.origin, Some(&mut kept))
             .map_err(|e| (index, e))?;
-        let sanitize_deadline = Instant::now() + sanitize_budget;
+        let sanitize_start = now();
+        let sanitize_deadline = sanitize_start + sanitize_budget;
         let mut text = String::with_capacity(list.bytes.len());
         for line in kept {
-            if Instant::now() >= sanitize_deadline {
+            if now() >= sanitize_deadline {
                 return Err((index, ListError::Timeout));
             }
             text.push_str(line);
@@ -300,6 +353,10 @@ fn checked_texts<'a>(
         }
         texts.push(text);
         checks.push(check);
+        list_start = now();
+        // The sanitize step has its own budget: its time does not count
+        // against the shared one, so the checks alone share `budget`.
+        shared += list_start - sanitize_start;
     }
     Ok((texts, checks))
 }

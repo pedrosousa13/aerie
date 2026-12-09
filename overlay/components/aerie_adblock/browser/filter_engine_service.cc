@@ -24,9 +24,6 @@ namespace aerie_adblock {
 namespace {
 // A list file is never bigger than a download (5 MiB); 8 MiB leaves room.
 constexpr size_t kMaxListFileBytes = 8 * 1024 * 1024;
-// The time all lists of one rebuild share for checking. EasyList and
-// EasyPrivacy together take about 0.2 s.
-constexpr base::TimeDelta kBuildBudget = base::Seconds(30);
 }  // namespace
 
 namespace {
@@ -39,7 +36,8 @@ struct BuiltEngine {
 
 // Reads the lists and compiles them into a new engine. Runs on the build
 // sequence; touches nothing but its arguments.
-BuiltEngine BuildEngine(std::vector<FilterEngineService::ListInput> inputs) {
+BuiltEngine BuildEngine(std::vector<FilterEngineService::ListInput> inputs,
+                        FilterEngineService::BuildBudget budget) {
   std::vector<std::string> texts;
   std::vector<bool> custom;
   std::vector<bool> own;
@@ -56,7 +54,13 @@ BuiltEngine BuildEngine(std::vector<FilterEngineService::ListInput> inputs) {
     if (input.text.empty() && !input.path.empty() &&
         !base::ReadFileToStringWithMaxSize(input.path, &input.text,
                                            kMaxListFileBytes)) {
-      return {nullptr, BuildResult{ListFailure::kUnreadable, i}};
+      // A file over the cap comes back cut to it: that copy is bad. Anything
+      // else is a read failure, which says nothing about the copy (issue
+      // #333).
+      const ListFailure failure = input.text.size() >= kMaxListFileBytes
+                                      ? ListFailure::kTooLarge
+                                      : ListFailure::kUnreadable;
+      return {nullptr, BuildResult{failure, i}};
     }
     // The size cap holds on what is in hand, not on what the state file
     // says about it (issue #105). A list that is not essential and would
@@ -77,7 +81,8 @@ BuiltEngine BuildEngine(std::vector<FilterEngineService::ListInput> inputs) {
   }
   auto engine = std::make_unique<AdblockEngine>();
   BuildResult result =
-      engine->LoadLists(texts, kBuildBudget, custom, own, built_in);
+      engine->LoadListsWithListBudget(texts, budget.shared, budget.per_list,
+                                      custom, own, built_in);
   if (result.failure != ListFailure::kNone) {
     result.failed_index = result.failed_index < source.size()
                               ? source[result.failed_index]
@@ -216,10 +221,22 @@ void FilterEngineService::Start(std::string_view data) {
 }
 
 void FilterEngineService::ReplaceLists(std::vector<ListInput> lists,
+                                       BuildBudget budget,
                                        ReplaceCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (replace_lists_observer_) {
+    replace_lists_observer_.Run(budget);
+  }
+  base::OnceCallback<BuiltEngine()> build =
+      base::BindOnce(&BuildEngine, std::move(lists), budget);
+  if (!fail_next_builds_.empty()) {
+    build = base::BindOnce(
+        [](BuildResult result) { return BuiltEngine{nullptr, result}; },
+        std::move(fail_next_builds_.front()));
+    fail_next_builds_.pop_front();
+  }
   build_task_runner_->PostTaskAndReplyWithResult(
-      FROM_HERE, base::BindOnce(&BuildEngine, std::move(lists)),
+      FROM_HERE, std::move(build),
       base::BindOnce(
           [](base::WeakPtr<FilterEngineService> self,
              scoped_refptr<base::SequencedTaskRunner> build_task_runner,

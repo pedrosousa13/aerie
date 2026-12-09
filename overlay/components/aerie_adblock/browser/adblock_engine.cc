@@ -101,6 +101,8 @@ ListFailure FromRust(ListStatus status) {
       return ListFailure::kLooksLikeHtml;
     case ListStatus::NoRules:
       return ListFailure::kNoRules;
+    case ListStatus::SharedTimeout:
+      return ListFailure::kSharedTimeout;
   }
   return ListFailure::kNotText;
 }
@@ -234,6 +236,17 @@ BuildResult AdblockEngine::LoadLists(const std::vector<std::string>& lists,
                                      const std::vector<bool>& custom,
                                      const std::vector<bool>& own,
                                      const std::vector<bool>& built_in) {
+  // No list has a limit of its own: the shared one is the only one.
+  return LoadListsWithListBudget(lists, budget, budget, custom, own, built_in);
+}
+
+BuildResult AdblockEngine::LoadListsWithListBudget(
+    const std::vector<std::string>& lists,
+    base::TimeDelta budget,
+    base::TimeDelta list_budget,
+    const std::vector<bool>& custom,
+    const std::vector<bool>& own,
+    const std::vector<bool>& built_in) {
   // Both engines are built aside, from one check of each list (issue #332),
   // and swapped in only when every list is good, so a failure leaves the old
   // rules (and the old first-party engine) alone.
@@ -259,7 +272,8 @@ BuildResult AdblockEngine::LoadLists(const std::vector<std::string>& lists,
     }
   }
   BuildReport report =
-      builder->build_pair_into(BudgetMs(budget), *all, *custom_only);
+      builder->build_pair_into(BudgetMs(budget), BudgetMs(list_budget), *all,
+                               *custom_only);
   BuildResult result;
   result.failure = FromRust(report.status);
   result.failed_index = report.failed_index;
