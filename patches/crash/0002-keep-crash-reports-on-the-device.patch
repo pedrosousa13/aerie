@@ -43,7 +43,7 @@ an explicit request would bypass that switch. docs/crash-reports.md has the whol
  #include "components/crash/core/app/crashpad.h"
  #include "components/metrics/metrics_pref_names.h"
  #include "components/prefs/pref_change_registrar.h"
-@@ -20,26 +25,28 @@
+@@ -20,26 +25,39 @@
  
  namespace {
  
@@ -85,13 +85,24 @@ an explicit request would bypass that switch. docs/crash-reports.md has the whol
 +       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
 +      base::BindOnce(
 +          [](base::FilePath dir) {
-+            aerie_crash_reports::CrashReportStore(dir).Prune();
++            // Log the result: a dump that cannot be deleted is otherwise silent.
++            aerie_crash_reports::CrashReportStore store(dir);
++            const size_t deleted = store.Prune();
++            const size_t left = store.CountDumps();
++            if (left > aerie_crash_reports::kMaxReports) {
++              LOG(ERROR) << "Aerie: " << left << " crash dumps left after pruning "
++                         << deleted << "; the limit is "
++                         << aerie_crash_reports::kMaxReports;
++            } else if (deleted > 0) {
++              LOG(INFO) << "Aerie: pruned " << deleted << " crash dumps, " << left
++                        << " left";
++            }
 +          },
 +          dir));
  }
  
  }  // namespace
-@@ -88,28 +93,9 @@
+@@ -88,28 +104,9 @@
  
    crash_reporter::SetUploadConsentFromUser(false);
  
@@ -123,7 +134,7 @@ an explicit request would bypass that switch. docs/crash-reports.md has the whol
  }
  
  void SetCrashReportingMode(CrashReportingMode mode) {
-@@ -121,26 +107,12 @@
+@@ -121,26 +118,12 @@
    // Aerie: crash reports are never uploaded, whatever the user picks.
    mode = CrashReportingMode::kDisabled;
  

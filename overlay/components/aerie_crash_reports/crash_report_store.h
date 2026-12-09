@@ -53,12 +53,16 @@ class CrashReportStore {
   // report cannot be deleted. Other reports are never touched.
   bool Delete(const std::string& id);
 
-  // Deletes every report. Returns how many were deleted; one that cannot be deleted stays.
+  // Deletes every report, and every dump the database does not list (as Prune() does).
+  // Returns how many were deleted; one that cannot be deleted stays.
   size_t DeleteAll();
 
   // Deletes the oldest reports so that at most `max_reports` are left, and repairs file
-  // modes as List() does. Returns how many were deleted; a report that cannot be deleted
-  // stays, so a caller that needs to know compares List() with the limit.
+  // modes as List() does. A dump file the database does not list (List() cannot show it)
+  // is deleted too, whatever the limit, unless the handler may still be finishing it; a
+  // link is removed as a link and its target is never touched. Returns how many were
+  // deleted; a report that cannot be deleted stays, so a caller that needs to know
+  // compares CountDumps() with the limit.
   size_t Prune(size_t max_reports = kMaxReports);
 
  private:

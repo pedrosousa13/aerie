@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
 #include <utility>
 
 #include "base/files/file.h"
@@ -18,9 +20,12 @@
 #include "third_party/crashpad/crashpad/util/misc/uuid.h"
 
 #if BUILDFLAG(IS_POSIX)
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include "base/strings/string_util.h"
 #endif
 
 namespace aerie_crash_reports {
@@ -134,6 +139,74 @@ void KeepOwnerOnly(const base::FilePath& root) {
 #endif
 }
 
+#if BUILDFLAG(IS_POSIX)
+// How long the handler may still be busy with a dump the database does not list yet: it
+// writes the dump, moves it into "pending" and lets go of its lock within this time.
+constexpr base::TimeDelta kHandlerGrace = base::Minutes(1);
+
+bool ChangedWithinGrace(const struct stat& st) {
+  return base::Time::Now() - base::Time::FromTimeT(st.st_mtime) < kHandlerGrace;
+}
+#endif
+
+// Deletes every "*.dmp" in "pending" and "completed" that the database does not list
+// (`listed` holds the paths it does), so that what CountDumps() sees, List() shows and
+// Prune() and DeleteAll() delete are the same dumps. Crashpad skips such a dump, for
+// example when a crashed handler left its lock behind, and never deletes it. A link is
+// removed as a link: its target is never opened or deleted, and a folder that is a link
+// is not entered. A dump the handler may still be finishing is left. Returns how many
+// were deleted.
+size_t DeleteUnlisted(const base::FilePath& root,
+                      const std::set<base::FilePath>& listed) {
+  size_t deleted = 0;
+#if BUILDFLAG(IS_POSIX)
+  for (const char* sub : {"pending", "completed"}) {
+    const base::FilePath dir = root.AppendASCII(sub);
+    const int dir_fd = open(dir.value().c_str(),
+                            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_fd < 0) {
+      continue;
+    }
+    std::vector<std::string> names;
+    const int walk_fd = dup(dir_fd);
+    if (DIR* walk = walk_fd >= 0 ? fdopendir(walk_fd) : nullptr) {
+      while (const dirent* entry = readdir(walk)) {
+        names.emplace_back(entry->d_name);
+      }
+      closedir(walk);
+    } else if (walk_fd >= 0) {
+      close(walk_fd);
+    }
+    for (const std::string& name : names) {
+      if (!base::EndsWith(name, ".dmp") || listed.contains(dir.Append(name))) {
+        continue;
+      }
+      struct stat st;
+      if (fstatat(dir_fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+          S_ISDIR(st.st_mode)) {
+        continue;
+      }
+      const std::string stem = name.substr(0, name.size() - 4);
+      struct stat lock;
+      if (S_ISREG(st.st_mode) &&
+          (ChangedWithinGrace(st) ||
+           (fstatat(dir_fd, (stem + ".lock").c_str(), &lock, AT_SYMLINK_NOFOLLOW) == 0 &&
+            ChangedWithinGrace(lock)))) {
+        continue;
+      }
+      // unlinkat() removes the entry itself and never follows a link.
+      if (unlinkat(dir_fd, name.c_str(), 0) == 0) {
+        ++deleted;
+        unlinkat(dir_fd, (stem + ".meta").c_str(), 0);
+        unlinkat(dir_fd, (stem + ".lock").c_str(), 0);
+      }
+    }
+    close(dir_fd);
+  }
+#endif
+  return deleted;
+}
+
 }  // namespace
 
 CrashReportStore::CrashReportStore(const base::FilePath& database_dir)
@@ -200,13 +273,17 @@ size_t CrashReportStore::Prune(size_t max_reports) {
   }
   KeepOwnerOnly(database_dir_);
   std::vector<Entry> entries = Sorted(*database);
+  std::set<base::FilePath> listed;
+  for (const Entry& entry : entries) {
+    listed.insert(entry.report.file_path);
+  }
   size_t deleted = 0;
   for (size_t i = max_reports; i < entries.size(); ++i) {
     if (database->DeleteReport(entries[i].report.uuid) == Database::kNoError) {
       ++deleted;
     }
   }
-  return deleted;
+  return deleted + DeleteUnlisted(database_dir_, listed);
 }
 
 }  // namespace aerie_crash_reports
