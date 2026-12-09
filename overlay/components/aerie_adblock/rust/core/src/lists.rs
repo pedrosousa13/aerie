@@ -20,7 +20,7 @@
 
 use crate::custom::MAX_CUSTOM_LINE_BYTES;
 use crate::{
-    FilterEngine, MAX_LINE_BYTES, MAX_LIST_BYTES, LineFate, ListFilter, ListOrigin, keeps_line,
+    FilterEngine, MAX_LINE_BYTES, MAX_LIST_BYTES, LineOutcome, ListFilter, ListOrigin, line_outcome,
     parse_options, SANITIZE_BUDGET,
 };
 use adblock::lists::{FilterSet, ParsedLine, parse_filter, read_list_metadata};
@@ -149,22 +149,20 @@ fn scan_list<'t>(
             return Err(ListError::Timeout);
         }
         let line = line.trim_end_matches('\r');
-        if line.len() > max_line_bytes || line.contains('\0') {
-            continue;
-        }
-        match filter.fate(line) {
-            LineFate::Keep => {}
-            LineFate::DroppedRegex => continue,
-            LineFate::IgnoredException => {
+        let outcome = line_outcome(line, max_line_bytes, &mut filter);
+        match outcome {
+            LineOutcome::Kept | LineOutcome::NotKept => {}
+            LineOutcome::IgnoredException => {
                 ignored_exceptions += 1;
                 continue;
             }
+            LineOutcome::Skipped | LineOutcome::DroppedRegex => continue,
         }
         if let Ok(ParsedLine::Network(_)) = parse_filter(line, false, parse_options()) {
             network_rules += 1;
         }
         if let Some(kept) = sanitized.as_deref_mut() {
-            if keeps_line(line) {
+            if outcome == LineOutcome::Kept {
                 kept.push(line);
             }
         }

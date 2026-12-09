@@ -340,6 +340,34 @@ TEST_F(FilterEngineServiceTest, DestroyingTheServiceBeforeTheSwapAnswersDropsThe
   EXPECT_FALSE(replaced);
 }
 
+// Issue #332: the swap task on the engine's sequence only swaps. Freeing the
+// old compiled engine takes time, so it happens on the build sequence.
+TEST_F(FilterEngineServiceTest, TheOldEngineIsFreedOnTheBuildSequence) {
+  static const std::string kEngine = SerializedEngine("||ads.example^\n");
+  auto engine_sequence = base::MakeRefCounted<base::TestSimpleTaskRunner>();
+  auto builds = base::MakeRefCounted<base::TestSimpleTaskRunner>();
+  FilterEngineService owned(engine_sequence);
+  owned.Start(kEngine);
+  engine_sequence->RunPendingTasks();
+  task_environment_.RunUntilIdle();
+  owned.SetBuildTaskRunnerForTesting(builds);
+  bool replaced = false;
+  owned.ReplaceLists(
+      {{"||other.example^\n", {}}},
+      base::BindLambdaForTesting([&](BuildResult) { replaced = true; }));
+  builds->RunPendingTasks();
+  task_environment_.RunUntilIdle();
+  EXPECT_FALSE(builds->HasPendingTask());
+  engine_sequence->RunPendingTasks();  // The swap.
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(replaced);
+  EXPECT_FALSE(engine_sequence->HasPendingTask());
+  // The old engine waits on the build sequence to be freed.
+  EXPECT_TRUE(builds->HasPendingTask());
+  builds->RunPendingTasks();
+  EXPECT_FALSE(builds->HasPendingTask());
+}
+
 TEST_F(FilterEngineServiceTest, ABadListLeavesTheWorkingRulesAlone) {
   static const std::string kEngine = SerializedEngine("||ads.example^\n");
   service_.Start(kEngine);

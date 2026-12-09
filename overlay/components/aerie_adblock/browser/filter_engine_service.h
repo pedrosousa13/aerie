@@ -149,9 +149,12 @@ class FilterEngineService {
   // bad (unreadable, not a list, too slow) nothing changes and |callback| gets
   // the failure and the list's index; the old rules, which keep blocking,
   // stay. A list that is not essential and would take the lists over the size
-  // cap, by the size of its text, is left out (BuildResult::skipped). When the
+  // cap, by the size of its text, is left out (BuildResult::skipped). The
+  // engine that a new one replaces is freed on the build sequence. When the
   // service is destroyed first, at any point before |callback| would run, it
-  // never runs, and a finished engine is freed on the build sequence.
+  // never runs. A finished engine is then freed on the build sequence if the
+  // build had not answered yet, or on the engine's sequence if the swap was
+  // already posted. It is never freed on the UI sequence.
   void ReplaceLists(std::vector<ListInput> lists, ReplaceCallback callback);
 
   // Runs the builds of ReplaceLists() on |task_runner| from now on. Tests hold

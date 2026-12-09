@@ -911,21 +911,15 @@ pub(crate) fn sanitize_list_report_until(
             break;
         }
         let line = line.trim_end_matches('\r');
-        if line.len() > max_line_bytes || line.contains('\0') {
-            continue;
-        }
-        match filter.fate(line) {
-            LineFate::Keep => {}
-            LineFate::DroppedRegex => continue,
-            LineFate::IgnoredException => {
+        match line_outcome(line, max_line_bytes, &mut filter) {
+            LineOutcome::Kept => {}
+            LineOutcome::IgnoredException => {
                 if ignored_exceptions.len() < MAX_REPORTED_RULES {
                     ignored_exceptions.push(line.to_string());
                 }
                 continue;
             }
-        }
-        if !keeps_line(line) {
-            continue;
+            LineOutcome::Skipped | LineOutcome::DroppedRegex | LineOutcome::NotKept => continue,
         }
         out.push_str(line);
         out.push('\n');
@@ -935,6 +929,42 @@ pub(crate) fn sanitize_list_report_until(
         ignored_exceptions,
         dropped_regex_rules: filter.dropped_regex_rules,
         timed_out,
+    }
+}
+
+/// What the per-line steps that every list goes through make of one line.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LineOutcome {
+    /// Longer than the line cap, or holds a NUL: skipped before the filter
+    /// sees it.
+    Skipped,
+    /// `LineFate::DroppedRegex`.
+    DroppedRegex,
+    /// `LineFate::IgnoredException`.
+    IgnoredException,
+    /// The filter kept it, but `keeps_line` drops it from the sanitized text.
+    NotKept,
+    /// Goes into the sanitized text, and so to the engine.
+    Kept,
+}
+
+/// The per-line steps that `sanitize_list_report_until`, `lists::scan_list`
+/// and the custom-rules report (`custom::judge`) share, so the report and the
+/// engine cannot drift: skip a line over `max_line_bytes` or with a NUL, then
+/// `ListFilter::fate`, then `keeps_line`. |line| has its `\r` trimmed.
+pub(crate) fn line_outcome(line: &str, max_line_bytes: usize, filter: &mut ListFilter<'_>) -> LineOutcome {
+    if line.len() > max_line_bytes || line.contains('\0') {
+        return LineOutcome::Skipped;
+    }
+    match filter.fate(line) {
+        LineFate::Keep => {}
+        LineFate::DroppedRegex => return LineOutcome::DroppedRegex,
+        LineFate::IgnoredException => return LineOutcome::IgnoredException,
+    }
+    if keeps_line(line) {
+        LineOutcome::Kept
+    } else {
+        LineOutcome::NotKept
     }
 }
 

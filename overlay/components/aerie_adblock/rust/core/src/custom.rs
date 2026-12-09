@@ -23,8 +23,8 @@
 
 use crate::lists::looks_like_html;
 use crate::{
-    LineFate, LineKind, ListFilter, ListOrigin, MAX_REPORTED_RULES, PublicSuffixes, classify_line,
-    is_safe_selector, keeps_line, parse_options,
+    LineKind, LineOutcome, ListFilter, ListOrigin, MAX_REPORTED_RULES, PublicSuffixes, classify_line,
+    is_safe_selector, line_outcome, parse_options,
 };
 use adblock::lists::{ParsedLine, parse_filter};
 use std::time::{Duration, Instant};
@@ -205,17 +205,13 @@ fn judge(line: &str, filter: &mut ListFilter<'_>) -> Verdict {
     if trimmed.starts_with('[') && trimmed.ends_with(']') {
         return Verdict::Keep;
     }
-    // The engine skips these before its filter sees them.
-    if line.len() > MAX_CUSTOM_LINE_BYTES || line.contains('\0') {
-        return Verdict::Drop(reason_for_dropped(line, false));
-    }
-    match filter.fate(line) {
-        LineFate::Keep => {}
-        LineFate::DroppedRegex => return Verdict::Drop(reason_for_dropped(line, false)),
-        LineFate::IgnoredException => return Verdict::Drop(RuleReason::MatchesEveryAddress),
-    }
-    if !keeps_line(line) {
-        return Verdict::Drop(reason_for_dropped(line, false));
+    // The steps the engine takes: too long or NUL, the filter, `keeps_line`.
+    match line_outcome(line, MAX_CUSTOM_LINE_BYTES, filter) {
+        LineOutcome::Kept => {}
+        LineOutcome::IgnoredException => return Verdict::Drop(RuleReason::MatchesEveryAddress),
+        LineOutcome::Skipped | LineOutcome::DroppedRegex | LineOutcome::NotKept => {
+            return Verdict::Drop(reason_for_dropped(line, false));
+        }
     }
     match classify_line(line) {
         // Cannot be: `keeps_line` drops these. Do not claim they are kept.

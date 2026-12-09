@@ -135,9 +135,13 @@ class FilterEngineService::Host {
 
   // The short task that swaps a finished build in. Null (a failed build)
   // keeps the old engine; it still comes here, so callbacks keep their order.
-  void Install(std::unique_ptr<AdblockEngine> engine) {
+  // Freeing the old compiled engine takes time, so it is handed to
+  // |free_on| (the build sequence) instead of being freed here.
+  void Install(std::unique_ptr<AdblockEngine> engine,
+               scoped_refptr<base::SequencedTaskRunner> free_on) {
     if (engine) {
-      engine_ = std::move(engine);
+      std::swap(engine_, engine);
+      free_on->DeleteSoon(FROM_HERE, std::move(engine));
     }
   }
 
@@ -240,7 +244,7 @@ void FilterEngineService::OnBuilt(ReplaceCallback callback,
                                   BuildResult result) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   host_.AsyncCall(&Host::Install)
-      .WithArgs(std::move(engine))
+      .WithArgs(std::move(engine), build_task_runner_)
       .Then(base::BindOnce(
           [](base::WeakPtr<FilterEngineService> self, ReplaceCallback callback,
              BuildResult result) {
