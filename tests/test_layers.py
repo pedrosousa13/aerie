@@ -535,7 +535,7 @@ class StoreCleanupTest(unittest.TestCase):
     def logged(self, *words):
         return any(all(w in line for w in words) for line in self.logs)
 
-    def test_a_placed_file_reached_through_a_symlink_is_not_deleted(self):
+    def test_a_placed_file_reached_through_a_symlink_is_skipped_and_the_run_goes_on(self):
         self.place_paths({"d/f": "x"})
         outside = self.root / "outside"
         outside.mkdir()
@@ -543,11 +543,14 @@ class StoreCleanupTest(unittest.TestCase):
         (self.tree / "d/f").unlink()
         (self.tree / "d").rmdir()
         os.symlink(outside, self.tree / "d")
-        with self.assertRaisesRegex(layers.LayerError, "symlink|outside"):
-            self.place_paths({})
+        self.place_paths({"b/g": "y"})
         self.assertEqual((outside / "f").read_text(), "keep")
+        self.assertTrue(self.logged("d/f", "symlink"), self.logs)
+        self.assertIn("d/f", json.loads((self.store / layers.MANIFEST).read_text()))
+        self.assertEqual((self.tree / "b/g").read_text(), "y")  # the run went on
+        self.place_paths({})  # and a later run does too
 
-    def test_a_manifest_entry_outside_the_tree_is_not_deleted(self):
+    def test_a_manifest_entry_outside_the_tree_is_skipped_and_the_run_goes_on(self):
         self.place_paths({"a/f": "x"})
         outside = self.root / "outside.txt"
         outside.write_text("keep")
@@ -555,9 +558,12 @@ class StoreCleanupTest(unittest.TestCase):
         entries = json.loads(manifest.read_text())
         entries["../outside.txt"] = {"present": False, "sha256": None, "mode": None}
         manifest.write_text(json.dumps(entries))
-        with self.assertRaises(layers.LayerError):
-            self.place_paths({})
+        self.place_paths({})
         self.assertEqual(outside.read_text(), "keep")
+        self.assertFalse((self.tree / "a/f").exists())  # the run went on
+        self.assertTrue(self.logged("../outside.txt", "outside"), self.logs)
+        self.assertIn("../outside.txt", json.loads(manifest.read_text()))
+        self.place_paths({})
 
     def test_a_created_directory_reached_through_a_symlink_is_not_removed(self):
         self.place_paths({"d/sub/f": "x"})

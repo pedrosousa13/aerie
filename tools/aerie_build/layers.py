@@ -19,7 +19,8 @@ The model:
 * The directories a layer creates are recorded too (created-dirs.json). Once
   such a directory is empty, it is removed. A directory that still holds any
   file stays.
-* A deletion never goes through a symlink or out of the tree. Without a
+* A deletion never goes through a symlink or out of the tree: such a manifest
+  entry is skipped with a log line and kept, and the run goes on. Without a
   manifest, nothing is deleted; an unreadable manifest stops the run.
 
 Crash safety. A journal file exists while a run changes the store or tree.
@@ -246,10 +247,15 @@ class Store:
             (self.files_dir / rel).unlink(missing_ok=True)
 
 
-def _parent_inside(tree: Path, rel: str) -> bool:
-    """Whether rel's directory resolves inside the tree, so no symlink carries a change outside it."""
-    _check_rel(rel)
-    return (tree / rel).parent.resolve().is_relative_to(tree.resolve())
+def _unsafe_to_delete(tree: Path, rel: str) -> str | None:
+    """Why deleting rel could reach outside the tree, or None when it cannot. Never raises."""
+    try:
+        _check_rel(rel)
+    except LayerError:
+        return "the path leads outside the source tree"
+    if not (tree / rel).parent.resolve().is_relative_to(tree.resolve()):
+        return "its directory leads outside the source tree (a symlink?)"
+    return None
 
 
 def _missing_dirs(tree: Path, rel: str) -> list[str]:
@@ -269,7 +275,7 @@ def _remove_empty_created_dirs(tree: Path, store: Store) -> None:
     user's file) stays, and stays on record so that a later run can remove it.
     """
     for rel in sorted(store.created_dirs, key=lambda r: (-len(PurePosixPath(r).parts), r)):
-        if not _parent_inside(tree, rel):
+        if _unsafe_to_delete(tree, rel):
             continue
         try:
             (tree / rel).rmdir()
@@ -344,7 +350,21 @@ def _apply(tree, store_dir, layers, stage_root, log, dry_run) -> Report:
 
     pristine = ws.reader.pristine
     final = {rel: data for rel, data in ws.reader.staged.items() if data != pristine(rel)}
-    stale = sorted(set(store.entries) - set(final))
+    skipped: set[str] = set()
+
+    def skip(rel: str, reason: str) -> None:
+        # Skip, do not stop: a bad entry must not block every later run. It stays in the manifest.
+        log(f"will not delete {rel}: {reason}; skipped, and kept in the layer manifest")
+        skipped.add(rel)
+
+    stale = []
+    for rel in sorted(set(store.entries) - set(final)):
+        try:
+            _check_rel(rel)  # a path that leaves the tree cannot even be read safely
+        except LayerError:
+            skip(rel, "the path leads outside the source tree")
+            continue
+        stale.append(rel)
     targets: dict[str, bytes | None] = {rel: pristine(rel) for rel in stale}
     targets.update(final)
 
@@ -354,9 +374,11 @@ def _apply(tree, store_dir, layers, stage_root, log, dry_run) -> Report:
         if want == have:
             continue
         restore = rel not in final
-        if want is None and not _parent_inside(tree, rel):
-            raise LayerError(f"will not delete {rel}: its directory leads outside the source tree (a symlink?)")
         if want is None:
+            reason = _unsafe_to_delete(tree, rel)
+            if reason:
+                skip(rel, reason)
+                continue
             kind = "remove" if restore else "delete"
         elif have is None:
             kind = "restore" if restore else "create"
@@ -388,6 +410,7 @@ def _apply(tree, store_dir, layers, stage_root, log, dry_run) -> Report:
     _remove_empty_created_dirs(tree, store)
     # Manifest first, files after: a crash in between leaves harmless orphans, never a
     # manifest entry without its snapshot.
+    stale = [rel for rel in stale if rel not in skipped]
     store.forget(stale)
     store.save()
     store.drop_files(stale)
