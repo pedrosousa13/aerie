@@ -63,6 +63,7 @@ class FilterEngineService::Host {
     std::vector<std::string> texts;
     std::vector<bool> custom;
     std::vector<bool> own;
+    std::vector<bool> built_in;
     // Which input each text came from: a list left out (below) moves the
     // others up.
     std::vector<size_t> source;
@@ -92,8 +93,9 @@ class FilterEngineService::Host {
       texts.push_back(std::move(input.text));
       custom.push_back(input.custom);
       own.push_back(input.own);
+      built_in.push_back(input.built_in);
     }
-    BuildResult result = engine_.LoadLists(texts, kBuildBudget, custom, own);
+    BuildResult result = engine_.LoadLists(texts, kBuildBudget, custom, own, built_in);
     if (result.failure != ListFailure::kNone) {
       result.failed_index = result.failed_index < source.size()
                                 ? source[result.failed_index]

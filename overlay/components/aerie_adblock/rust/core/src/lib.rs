@@ -227,8 +227,10 @@ fn has_positive_domain_option(line: &str) -> bool {
 }
 
 /// Splits a network rule (the `@@` already cut off) into its pattern and its
-/// `$options`. Options follow the last `$` and never contain a `/`; without
-/// them the whole line is the pattern.
+/// `$options`, the text after the last `$`. When that text holds a `/`, it is
+/// taken as part of the pattern (a `/regex/` may hold a `$`), and the line has
+/// no options: an option value with a `/` (`$removeparam=/re/`) hides them
+/// all. `option_tokens` is the scan that does not miss them.
 fn split_options(line: &str) -> (&str, Option<&str>) {
     match line.rfind('$') {
         Some(i) if !line[i + 1..].contains('/') => (&line[..i], Some(&line[i + 1..])),
@@ -300,6 +302,129 @@ fn regex_is_bounded(pattern: &str) -> bool {
         .is_ok()
 }
 
+/// The names that are public suffixes (`co.uk`, `github.io`), as the browser's
+/// registry says. This crate has no suffix list: the browser asks its own
+/// registry about the names `exception_scope_names` finds, and passes back
+/// those that are suffixes. A name with no dot is always a suffix (`com`, `uk`,
+/// `localhost`), whether it is in the set or not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PublicSuffixes(BTreeSet<String>);
+
+impl PublicSuffixes {
+    fn covers(&self, name: &str) -> bool {
+        !name.contains('.') || self.0.contains(name)
+    }
+}
+
+impl<S: Into<String>> FromIterator<S> for PublicSuffixes {
+    fn from_iter<I: IntoIterator<Item = S>>(names: I) -> Self {
+        PublicSuffixes(names.into_iter().map(Into::into).collect())
+    }
+}
+
+/// Where a list came from. It decides what the list may switch off
+/// (issue #331).
+#[derive(Clone, Copy, Debug)]
+pub enum ListOrigin<'a> {
+    /// A list Aerie ships (EasyList, EasyPrivacy), from the build or from its
+    /// publisher's update. Its `$badfilter` rules, and its exceptions for a
+    /// whole public suffix, are kept.
+    BuiltIn,
+    /// Any other list: a catalogue list, a list the user added, the user's own
+    /// rules. A `$badfilter` rule would cancel the same rule in every list
+    /// (EasyList's too), and an exception whose host anchor or `$domain=`
+    /// names a public suffix switches blocking off for most of the web. Both
+    /// are ignored and counted as ignored exceptions.
+    Downloaded(&'a PublicSuffixes),
+}
+
+impl ListOrigin<'_> {
+    /// Does this list lose `line`, on top of what every list loses?
+    fn refuses(self, line: &str) -> bool {
+        let ListOrigin::Downloaded(suffixes) = self else {
+            return false;
+        };
+        is_badfilter_rule(line) || line_scope_names(line).any(|name| suffixes.covers(&name))
+    }
+}
+
+/// Every `,`-separated token after any `$` of a network rule: its options,
+/// and maybe some text that is not one. Not `split_options`: an option value
+/// may hold a `/` (`$removeparam=/re/,badfilter`,
+/// `$csp=... https://x,domain=com`), and then that finds no options at all.
+/// Only for `ListOrigin::refuses`, where a false match only drops a rule from
+/// a list Aerie does not ship.
+fn option_tokens(line: &str) -> impl Iterator<Item = &str> {
+    line.split('$').skip(1).flat_map(|tail| tail.split(','))
+}
+
+/// Is this a network rule with the `$badfilter` option?
+fn is_badfilter_rule(line: &str) -> bool {
+    let line = line.trim();
+    if line.starts_with('!') || !matches!(classify_line(line), LineKind::Network) {
+        return false;
+    }
+    option_tokens(line).any(|option| option.trim().eq_ignore_ascii_case("badfilter"))
+}
+
+/// The names that scope an exception rule: the host of its `||host` anchor and
+/// each positive `$domain=` (or `from=`) entry, in lower case, without a
+/// trailing dot. The host is the dotted part after its last `*`
+/// (`||ads*.example.com^` is `example.com`), without a leading dot; when no
+/// dot is left there, it is the part before the first `*`. Entity entries
+/// (`site.*`) are left out: they name a site on every suffix, not a suffix.
+/// Nothing for a line that is not an exception.
+fn line_scope_names(line: &str) -> impl Iterator<Item = String> + '_ {
+    let rule = line.trim().strip_prefix("@@").unwrap_or("");
+    let pattern = rule.split('$').next().unwrap_or("");
+    let options = option_tokens(rule);
+    let host = pattern.strip_prefix("||").and_then(|rest| {
+        // `||*.com^`, `||.com^` and `||*com^` reach every host on `com`: a
+        // leading wildcard or dot adds nothing to the scope.
+        let rest = rest.trim_start_matches(['*', '.']);
+        let token_end = rest
+            .find(['^', '/', '|', ':', '?', '$'])
+            .unwrap_or(rest.len());
+        // `||ads*.example.com^` reaches only hosts on `example.com`.
+        if let Some((_, tail)) = rest[..token_end].rsplit_once('*') {
+            let tail = tail.trim_start_matches('.');
+            if tail.contains('.') {
+                return Some(tail);
+            }
+        }
+        let end = rest[..token_end].find('*').unwrap_or(token_end);
+        let host = &rest[..end];
+        // `||ads.*` is a label prefix (`ads.` then anything), not a suffix.
+        if host.ends_with('.') && rest[end..].starts_with('*') {
+            return None;
+        }
+        Some(host)
+    });
+    let domains = options
+        .filter_map(|option| {
+            option
+                .strip_prefix("domain=")
+                .or_else(|| option.strip_prefix("from="))
+        })
+        .flat_map(|domains| domains.split('|'))
+        .filter(|d| !d.starts_with('~') && !d.ends_with(".*"));
+    host.into_iter()
+        .chain(domains)
+        .map(|name| name.trim_end_matches('.').to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+}
+
+/// The names in `bytes` that the browser must look up for
+/// `ListOrigin::Downloaded`: those that scope an exception rule and have a
+/// dot (a name with none is a suffix without asking). Each once.
+pub fn exception_scope_names(bytes: &[u8]) -> BTreeSet<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .flat_map(|line| line_scope_names(line).collect::<Vec<_>>())
+        .filter(|name| name.contains('.'))
+        .collect()
+}
+
 /// What the list filter does with one line.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LineFate {
@@ -307,7 +432,8 @@ pub(crate) enum LineFate {
     Keep,
     /// A `/regex/` rule that compiles too big, or past `MAX_REGEX_RULES`.
     DroppedRegex,
-    /// An exception rule that matches every address.
+    /// An exception rule that matches every address, or a rule that
+    /// `ListOrigin::refuses`.
     IgnoredException,
 }
 
@@ -316,14 +442,23 @@ pub(crate) enum LineFate {
 /// of one list inside bounds (each compiles small, at most `MAX_REGEX_RULES`)
 /// and finds the exception rules that match every address. The regex check
 /// runs before any code compiles the line, the exception probe included.
-#[derive(Default)]
-pub(crate) struct ListFilter {
+/// What else a list loses depends on its origin (`ListOrigin`).
+pub(crate) struct ListFilter<'a> {
+    origin: ListOrigin<'a>,
     regex_rules: usize,
     /// How many `/regex/` rules `fate` dropped.
     pub(crate) dropped_regex_rules: usize,
 }
 
-impl ListFilter {
+impl<'a> ListFilter<'a> {
+    pub(crate) fn new(origin: ListOrigin<'a>) -> Self {
+        ListFilter {
+            origin,
+            regex_rules: 0,
+            dropped_regex_rules: 0,
+        }
+    }
+
     fn keeps_regex(&mut self, line: &str) -> bool {
         let Some(pattern) = regex_pattern(line) else {
             return true;
@@ -340,7 +475,7 @@ impl ListFilter {
             self.dropped_regex_rules += 1;
             return LineFate::DroppedRegex;
         }
-        if is_ignored_exception(line) {
+        if self.origin.refuses(line) || is_ignored_exception(line) {
             return LineFate::IgnoredException;
         }
         LineFate::Keep
@@ -357,7 +492,9 @@ impl ListFilter {
 /// request everywhere (`@@http`, `@@.`, `@@/./`, `@@||*`, `@@*$script`).
 ///
 /// A host-anchored rule (`@@||host...`) needs a literal first character
-/// and is not tested: it is scoped by its host.
+/// and is not tested: it is scoped by its host. A host that is a whole public
+/// suffix (`@@||com^`) is caught by `ListOrigin::refuses`, for the lists Aerie
+/// does not ship.
 ///
 /// The caller passes a `/regex/` exception through `ListFilter` first, so the
 /// compile here is of a regex that is already known to be small.
@@ -648,7 +785,9 @@ pub const MAX_REPORTED_RULES: usize = 20;
 /// Make list bytes safe to parse: lossy UTF-8, NULs and carriage returns
 /// gone, over-long lines and exception rules that match every address
 /// dropped, and every cosmetic rule that is not a plain hide with a safe
-/// selector dropped. Never fails and never panics.
+/// selector dropped. Never fails and never panics. For a list Aerie ships
+/// (`ListOrigin::BuiltIn`); any other list goes through
+/// `sanitize_list_report_with`.
 pub fn sanitize_list(bytes: &[u8]) -> String {
     sanitize_list_report(bytes).text
 }
@@ -657,19 +796,28 @@ pub fn sanitize_list(bytes: &[u8]) -> String {
 /// #107) use it with `custom::MAX_CUSTOM_LINE_BYTES`, and the report of
 /// `custom::analyze_custom_rules` is built from this same function, so what
 /// the report says is dropped is what the engine drops.
-pub fn sanitize_list_with_line_limit(bytes: &[u8], max_line_bytes: usize) -> String {
-    sanitize_list_report_with(bytes, max_line_bytes).text
+pub fn sanitize_list_with_line_limit(
+    bytes: &[u8],
+    max_line_bytes: usize,
+    origin: ListOrigin<'_>,
+) -> String {
+    sanitize_list_report_with(bytes, max_line_bytes, origin).text
 }
 
 /// Like `sanitize_list`, and also says which exception rules were ignored,
-/// so the caller can log them.
+/// so the caller can log them. For a list Aerie ships, as `sanitize_list`.
 pub fn sanitize_list_report(bytes: &[u8]) -> SanitizedList {
-    sanitize_list_report_with(bytes, MAX_LINE_BYTES)
+    sanitize_list_report_with(bytes, MAX_LINE_BYTES, ListOrigin::BuiltIn)
 }
 
-/// `sanitize_list_report` with the line limit given by the caller.
-pub fn sanitize_list_report_with(bytes: &[u8], max_line_bytes: usize) -> SanitizedList {
-    sanitize_list_report_until(bytes, max_line_bytes, Instant::now() + SANITIZE_BUDGET)
+/// `sanitize_list_report` with the line limit and the list's origin given by
+/// the caller.
+pub fn sanitize_list_report_with(
+    bytes: &[u8],
+    max_line_bytes: usize,
+    origin: ListOrigin<'_>,
+) -> SanitizedList {
+    sanitize_list_report_until(bytes, max_line_bytes, Instant::now() + SANITIZE_BUDGET, origin)
 }
 
 /// `sanitize_list_report_with` that stops at `deadline`: the lines after it
@@ -679,11 +827,12 @@ pub(crate) fn sanitize_list_report_until(
     bytes: &[u8],
     max_line_bytes: usize,
     deadline: Instant,
+    origin: ListOrigin<'_>,
 ) -> SanitizedList {
     let text = String::from_utf8_lossy(bytes);
     let mut out = String::with_capacity(text.len());
     let mut ignored_exceptions = Vec::new();
-    let mut filter = ListFilter::default();
+    let mut filter = ListFilter::new(origin);
     let mut timed_out = false;
     for line in text.split('\n') {
         if Instant::now() >= deadline {
@@ -733,7 +882,8 @@ impl FilterEngine {
         }
     }
 
-    /// Compile filter lists (EasyList syntax) into one engine. Lines that
+    /// Compile filter lists (EasyList syntax) into one engine, as lists Aerie
+    /// ships (`ListOrigin::BuiltIn`): the build tool's path. Lines that
     /// do not parse are skipped, as `adblock` does. A list over
     /// `MAX_LIST_BYTES` is an error and nothing is built.
     pub fn from_lists<'a>(lists: impl IntoIterator<Item = &'a [u8]>) -> Result<Self, LoadError> {
@@ -751,8 +901,12 @@ impl FilterEngine {
             if list.len() > MAX_LIST_BYTES {
                 return Err(LoadError::TooLarge);
             }
-            let report =
-                sanitize_list_report_until(list, MAX_LINE_BYTES, Instant::now() + sanitize_budget);
+            let report = sanitize_list_report_until(
+                list,
+                MAX_LINE_BYTES,
+                Instant::now() + sanitize_budget,
+                ListOrigin::BuiltIn,
+            );
             if report.timed_out {
                 return Err(LoadError::Timeout);
             }
@@ -831,7 +985,7 @@ impl FilterEngine {
 }
 
 mod lists;
-pub use lists::{ListCheck, ListError, check_list};
+pub use lists::{ListCheck, ListError, ListInput, check_list};
 
 #[cfg(test)]
 mod tests;

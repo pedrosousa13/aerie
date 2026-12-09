@@ -224,10 +224,31 @@ How it works:
   matched exactly and in lower case, as `adblock` does.
 
   Known limit: the probe set is fixed and public, so a rule written to dodge it gets through. A
-  rule that matches every address except those five probes (for example `@@.com^`, `@@||com^`,
-  or a regex that excludes `.invalid`) is not caught. The check stops mistakes and lazy abuse,
-  not a list author who has read this page. Lists are reviewed before they are pinned, and
-  custom lists are the user's own choice.
+  rule that matches every address except those five probes (for example `@@.com^`, or a regex
+  that excludes `.invalid`) is not caught. The check stops mistakes and lazy abuse, not a list
+  author who has read this page. Lists are reviewed before they are pinned, and custom lists are
+  the user's own choice.
+- **A list Aerie does not ship cannot switch off the others (issue #331).** The core knows where
+  each list came from (`ListOrigin`): `BuiltIn` for EasyList and EasyPrivacy (the copy in the
+  build and the copy their publisher serves), `Downloaded` for a catalogue list, a list the user
+  added and the user's own rules. A `Downloaded` list loses two more kinds of rule, at the check
+  (`check_list`), at the build (`sanitize_list`) and in the custom-rules report, and each counts in
+  `ignored_exceptions` (reason `matches_every_address` for the user's own rules):
+  - `$badfilter` rules. `adblock` cancels the identical rule in every list of the engine, so one
+    list could cancel all of EasyList. `badfilter` counts in any `,`-separated option after any
+    `$`, also when another option holds a `/` (`$removeparam=/re/,badfilter`). A built-in list's
+    own `$badfilter` rules still work. The shipped copies (7 Nov 2026) have none; on 9 Dec 2026 EasyList had 0 and EasyPrivacy 1.
+  - Exception rules whose `||host` anchor, or any positive `$domain=` (or `from=`) entry, is a
+    public suffix: `@@||com^`, `@@||co.uk^`, `@@$domain=com|net|org`, `@@$script,domain=com`,
+    `@@$domain=uk`. A leading `*` or dot on the host adds nothing (`@@||*.com^` and `@@||.com^`
+    count as `@@||com^`). A `*` inside the host scopes it to the dotted part after the last `*`
+    (`@@||ads*.example.com^` is `example.com`, so it is kept). The `$domain=` entries are found
+    after any `$` too, also when another option holds a `/`
+    (`@@||x^$removeparam=/re/,domain=com` is ignored). A name with no dot always counts. The core has no suffix list: it lists the
+    names with a dot (`exception_scope_names`), the browser asks `//net`'s registry
+    (`HostIsRegistryIdentifier`, private registries included, so `github.io` counts too; an IP
+    address does not), and passes back the suffixes. Entity entries (`domain=site.*`) are not
+    looked at. Scoped rules (`@@||cdn.example.com^`, `@@$domain=news.example.com`) work as before.
 - **Incognito.** An exception set from an off-the-record profile (the Aerie Guard icon in an
   incognito window) is kept in memory only, for that profile only
   (`FilterEngineService::SetSessionExceptions`, keyed by the profile). It is never written to

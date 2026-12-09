@@ -124,6 +124,9 @@ class FilterEngineService {
     bool custom = false;
     // The user's own rules (issue #107): may hold hide rules only.
     bool own = false;
+    // A list Aerie ships (EasyList, EasyPrivacy). Only these keep `$badfilter`
+    // rules and exceptions for a whole public suffix (issue #331).
+    bool built_in = false;
     // Never left out for the size cap: the built-in lists and the user's own
     // rules. They are counted, so the others make room for them.
     bool essential = false;
