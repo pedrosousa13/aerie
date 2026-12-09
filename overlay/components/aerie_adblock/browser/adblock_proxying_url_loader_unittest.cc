@@ -454,12 +454,14 @@ TEST_F(AdblockProxyingURLLoaderTest, RendererDisconnectWhileAVerdictIsPending) {
   client_.RunUntilRedirectReceived();
   // The verdict waits until the proxy has seen the renderer go. Without the
   // hold, the engine sequence can answer before the proxy reads the closed
-  // pipe, and the hop is followed while the renderer is still known (#324).
+  // pipe, and the hop is followed while the renderer is still known
+  // (issue #324).
   service_->HoldRequestsUntilSettingsLoaded();
   FollowRedirect();
   loader_.reset();
   // The proxy deleted itself: its pipe to the network loader closed.
-  ASSERT_TRUE(base::test::RunUntil([&] { return log_.loaders_disconnected == 1; }));
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return log_.loaders_disconnected == 1; }));
   service_->ReleaseHeldRequests();
   task_environment_.RunUntilIdle();
   EXPECT_EQ(0, log_.follow_redirect_calls);
