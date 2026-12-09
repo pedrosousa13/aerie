@@ -314,18 +314,28 @@ TEST_F(CrashReportStoreTest, DeleteAllNeverFollowsALinkedDump) {
 }
 
 TEST_F(CrashReportStoreTest, PruneHoldsTheLimitWithDumpsTheDatabaseDoesNotList) {
-  for (int i = 0; i < 20; ++i) {
-    AddReport(TestDumpSpec(), (25 - i) * 60);
+  std::vector<std::string> listed;
+  for (int i = 0; i < 22; ++i) {
+    listed.push_back(AddReport(TestDumpSpec(), (25 - i) * 60));
   }
-  for (int i = 0; i < 5; ++i) {
-    AddUnlistedDump("aaaaaaaa-0000-0000-0000-00000000000" + base::NumberToString(i),
-                    600 + i);
+  std::vector<base::FilePath> strays;
+  for (int i = 0; i < 3; ++i) {
+    strays.push_back(AddUnlistedDump(
+        "aaaaaaaa-0000-0000-0000-00000000000" + base::NumberToString(i), 600 + i));
   }
   CrashReportStore store(dir_.GetPath());
+  ASSERT_EQ(store.List().size(), 22u);
   ASSERT_EQ(store.CountDumps(), 25u);
-  store.Prune();
-  EXPECT_LE(store.CountDumps(), kMaxReports);
-  EXPECT_EQ(store.List().size(), 20u);
+  EXPECT_EQ(store.Prune(), 5u);
+  EXPECT_EQ(store.CountDumps(), kMaxReports);
+  EXPECT_EQ(store.List().size(), kMaxReports);
+  for (const base::FilePath& stray : strays) {
+    EXPECT_FALSE(base::PathExists(stray));
+  }
+  // The two oldest listed reports go; the newest twenty stay.
+  EXPECT_FALSE(base::PathExists(DumpPath(listed[0])));
+  EXPECT_FALSE(base::PathExists(DumpPath(listed[1])));
+  EXPECT_TRUE(base::PathExists(DumpPath(listed[2])));
 }
 
 TEST_F(CrashReportStoreTest, PruneLeavesADumpTheHandlerMayStillBeFinishing) {
@@ -334,6 +344,21 @@ TEST_F(CrashReportStoreTest, PruneLeavesADumpTheHandlerMayStillBeFinishing) {
   CrashReportStore store(dir_.GetPath());
   EXPECT_EQ(store.Prune(), 0u);
   EXPECT_TRUE(base::PathExists(fresh));
+  // Not listed and not deleted yet, so not counted either: the count, the list and the
+  // limit agree on it until the handler is done.
+  EXPECT_EQ(store.CountDumps(), 0u);
+  EXPECT_TRUE(store.List().empty());
+}
+
+TEST_F(CrashReportStoreTest, DeleteAllRemovesAFreshDumpTheDatabaseDoesNotList) {
+  const std::string listed = AddReport(TestDumpSpec());
+  const base::FilePath fresh =
+      AddUnlistedDump("cccccccc-0000-0000-0000-000000000000", /*age_seconds=*/0);
+  CrashReportStore store(dir_.GetPath());
+  store.DeleteAll();
+  EXPECT_FALSE(base::PathExists(fresh));
+  EXPECT_FALSE(base::PathExists(DumpPath(listed)));
+  EXPECT_EQ(store.CountDumps(), 0u);
 }
 
 }  // namespace aerie_crash_reports

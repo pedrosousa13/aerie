@@ -10,13 +10,15 @@ Issue #262. A crash report is kept on the device, never uploaded, and the user c
 - A crash leaves `<config>/Crash Reports/pending/<id>.dmp`. Files are mode 0600 and folders 0700; the
   list step tightens a file that is looser.
 - Helium deleted pending reports at startup. Aerie keeps them and prunes to the newest 20 at startup and
-  whenever Settings lists them (`CrashReportStore::Prune`). The startup prune logs what it deleted, and
-  logs an error when more than 20 dumps are left.
+  whenever Settings lists them (`CrashReportStore::Prune`). The startup prune logs one line with how
+  many dumps it deleted and how many are left, as an error when more than 20 are left.
 - A `.dmp` file in `pending/` or `completed/` that Crashpad's database does not list (for example one
   with a lock that a crashed handler left behind) cannot be listed, so Prune and Delete all delete it
   whatever the cap (issue #283). A link is removed as a link and its target is never opened or
-  deleted. A dump or lock changed in the last minute is left, because the handler may still be
-  finishing it. So the count, the list and the delete agree on which dumps exist.
+  deleted. Prune leaves one whose lock was taken in the last minute, because the handler may still be
+  finishing it, and the count skips it too; Delete all deletes it. Right before each such delete
+  the database is asked again, so a report it has listed since stays. So the count, the list and the
+  delete agree on which dumps exist.
 
 ## Settings > Crash reports
 
