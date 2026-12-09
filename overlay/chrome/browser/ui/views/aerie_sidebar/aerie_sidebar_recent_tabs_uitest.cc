@@ -471,7 +471,8 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarRecentTabsUiTest,
       browser(), embedded_test_server()->GetURL("localhost", "/keys")));
   content::WebContents* page = tabs()->GetActiveWebContents();
   // Until the new page has painted, the renderer drops input (paint holding:
-  // the user has not seen the page yet), and the load can end before that.
+  // the user has not seen the page yet), and the load can end before that
+  // (issue #324).
   WaitForFirstPaint(page);
   page->Focus();
   // A key sent before the page has the focus goes elsewhere, and focus reaches
