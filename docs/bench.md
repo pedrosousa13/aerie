@@ -736,7 +736,7 @@ Bench run, in the same browser or in a variant (see below).
 | --- | --- | --- | --- |
 | `hardening_https_only` | HTTPS-only mode | An http page on a non-exempt name (`plain.bench.test`) shows the HTTPS-only warning page with a visible Continue to site button, and the fixture server sees no request before the click. | After the click the page loads over http and the server sees it. |
 | `hardening_localhost_dev` | HTTPS-only mode | `http://localhost:<port>`, `dev.localhost` and `127.0.0.1` load with no warning page, and `127.0.0.2` and `::1` are not upgraded to https. | `strict.bench.test` gets the warning page in the same run. |
-| `hardening_http_exception` | HTTPS-only mode | One click allows a host over http, it is listed under Sites allowed over HTTP in settings, another host stays blocked, and Remove brings the warning page back. | The host is not on the list and is blocked before the click. |
+| `hardening_http_exception` | HTTPS-only mode | One click allows a host over http, it is listed under Sites allowed over HTTP in settings, another host stays blocked, and Remove brings the warning page back. The other host fails as a leak only when it loads or its http request reaches the fixture server. A network error there fails with its own message (issue #305). | The host is not on the list and is blocked before the click. |
 | `hardening_third_party_cookies` | Third-party cookies | A frame from another site reads no cookie that its own site set. | A variant with third-party cookies allowed reads it. |
 | `hardening_storage_partitioning` | Partitioned storage | A frame stores a value under site a and sees none under site c. | A variant with `--disable-features=ThirdPartyStoragePartitioning` sees it under both. |
 | `hardening_webrtc` | WebRTC IP leak protection | ICE gathering (with a loopback STUN server) finishes, produces at least one candidate, and no candidate has a local address or an mDNS name. | A variant with the `default` policy and mDNS hiding off exposes a raw local address. |
@@ -770,6 +770,10 @@ Notes:
   `hardening_pref_defaults` covers it through the preloading pref.
 - A check that cannot show its own negative control fails. It never passes
   because nothing was seen.
+- The HTTPS-only warning page is a navigation that fails with
+  `ERR_BLOCKED_BY_CLIENT`. CDP reports the failure before the error page is in
+  place, so after a failed navigation the HTTPS checks wait until
+  `chrome-error://chromewebdata/` has loaded before they read the page (issue #305).
 - `tests/fixtures/hardening/*.json` hold the observations that `judge()` is
   tested against. They were written from what each browser feature is meant to
   do, before a hardened build existed. Replace them with observations from a

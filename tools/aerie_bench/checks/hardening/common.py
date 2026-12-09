@@ -108,11 +108,26 @@ def classify(nav_error: str | None, state: dict | None) -> str:
     return "other"
 
 
+# A failed navigation (also the HTTPS-only warning page, which is a navigation cancelled with
+# ERR_BLOCKED_BY_CLIENT) ends in an error document at this URL. CDP answers Page.navigate with the error
+# before that document is in place, so a probe sent at once can read the page that was there before
+# (issue #305). Wait until the error document has committed and finished loading.
+ERROR_PAGE_JS = "location.href === 'chrome-error://chromewebdata/' && document.readyState === 'complete'"
+ERROR_PAGE_WAIT = 10.0
+
+
 def navigate_state(session: Session, url: str) -> dict:
-    """Navigate and describe the result: {url, outcome, error, state}."""
+    """Navigate and describe the result: {url, outcome, error, state}. After a failed navigation,
+    ``error_page`` says whether the error document appeared before the state was read."""
     nav = session.navigate_url(url)
+    error_page = None
+    if nav["error"] and nav["error"].startswith("net::"):
+        error_page = bool(session.wait_for(ERROR_PAGE_JS, timeout=ERROR_PAGE_WAIT))
     try:
         state = session.evaluate(INTERSTITIAL_JS)
     except Exception as exc:  # an error page that refuses script is still data
         state = {"title": None, "interstitial": False, "script_error": str(exc)}
-    return {"url": url, "outcome": classify(nav["error"], state), "error": nav["error"], "state": state}
+    result = {"url": url, "outcome": classify(nav["error"], state), "error": nav["error"], "state": state}
+    if error_page is not None:
+        result["error_page"] = error_page
+    return result

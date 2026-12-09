@@ -887,3 +887,107 @@ class FingerprintPopupTest(unittest.TestCase):
         self.assertTrue(all(fingerprint_popup.WINDOW_FLAG in flags for flags, _ in calls))
         self.assertIn(("--disable-features=HeliumNoise",), [tuple(f for f in flags if f != fingerprint_popup.WINDOW_FLAG) for flags, _ in calls])
         self.assertTrue(fake.opened and all(gesture for _, gesture in fake.opened), "window.open needs a user gesture")
+
+
+class HttpExceptionSecondHostTest(unittest.TestCase):
+    """Issue #305: what the second host ended in decides the failure text."""
+
+    def obs(self, **changes):
+        case = next(c for ch, c in load_cases()
+                    if ch == "hardening_http_exception" and c["name"] == "one_click_listed_and_removable")
+        return {**case["obs"], **changes}
+
+    def test_a_net_error_on_the_second_host_is_its_own_failure_not_a_leak(self):
+        status, detail = https.HttpException.judge(self.obs(other_site="net_error", other_error="net::ERR_FAILED"))
+        self.assertEqual(status, "fail")
+        self.assertNotIn("also opened", detail)
+        self.assertIn("net::ERR_FAILED", detail)
+        self.assertIn("no page opened", detail)
+
+    def test_a_second_host_that_reached_the_fixture_server_is_a_leak_even_with_a_net_error(self):
+        status, detail = https.HttpException.judge(self.obs(other_site="net_error", other_hits=1))
+        self.assertEqual(status, "fail")
+        self.assertIn("also opened other.bench.test", detail)
+
+    def test_a_second_host_that_loaded_is_a_leak(self):
+        status, detail = https.HttpException.judge(self.obs(other_site="loaded"))
+        self.assertEqual(status, "fail")
+        self.assertIn("also opened other.bench.test", detail)
+
+
+class HttpExceptionDriverTest(unittest.TestCase):
+    """Issue #305: the HTTPS-only warning page is a navigation that fails with ERR_BLOCKED_BY_CLIENT. CDP
+    reports that failure before the error page is in place, so a probe sent at once can read the page
+    that was there before. The check must wait for the error page, not read whatever is there."""
+
+    WARNING = {"title": "Site is not secure", "href": "chrome-error://chromewebdata/", "interstitial": True,
+               "type": "HTTPS_ONLY", "proceed_visible": True}
+
+    class Browser:
+        """Settings list, exception per host, and a warning page that appears only once the error document
+        has committed: until something waits for it, a probe reads the previous page."""
+
+        def __init__(self, leak=False):
+            self.fixtures = FakeFixtures()
+            self.allowed, self.leak = set(), leak
+            self.document = {"title": "", "href": "about:blank", "interstitial": False}
+            self.pending = None
+            self.host = None
+
+        def navigate_url(self, url, wait=None):
+            self.document = {"title": "", "href": "about:blank", "interstitial": False}
+            if url.startswith("chrome://"):
+                self.host = None
+                return {"url": url, "error": None}
+            self.host = url.split("//")[1].split(":")[0]
+            if self.host in self.allowed or self.leak and self.allowed:
+                self.fixtures.requests.append({"host": url.split("//")[1].split("/")[0], "path": "/index.html"})
+                self.document = {"title": common.FIXTURE_TITLE, "href": url, "interstitial": False}
+                return {"url": url, "error": None}
+            self.pending = dict(HttpExceptionDriverTest.WARNING)
+            return {"url": url, "error": "net::ERR_BLOCKED_BY_CLIENT"}
+
+        def _commit(self):
+            if self.pending:
+                self.document, self.pending = self.pending, None
+
+        def evaluate(self, expression, await_promise=False, user_gesture=False):
+            if "deepQueryAll(document, '.http-exception')" in expression:
+                return sorted(self.allowed)
+            if "remove-http-exception" in expression:
+                self.allowed.discard(https.EXCEPTION_HOST)
+                return True
+            if "#proceed-button" in expression and "click()" in expression:
+                if not self.document.get("interstitial"):
+                    return False
+                self.allowed.add(self.host)
+                self.fixtures.requests.append({"host": f"{self.host}:41000", "path": "/index.html"})
+                self.document = {"title": common.FIXTURE_TITLE, "href": "http://x/", "interstitial": False}
+                return True
+            if expression.startswith("(() => {\n  const proceed"):
+                return dict(self.document)
+            return None
+
+        def wait_for(self, expression, timeout=15.0, interval=0.25):
+            if "chrome-error://" in expression:
+                self._commit()
+                return True
+            if expression.startswith("document.title ==="):
+                return self.document.get("title") == common.FIXTURE_TITLE
+            return True
+
+    def run_check(self, browser):
+        with unittest.mock.patch("time.sleep"):
+            return https.HttpException().run(browser)
+
+    def test_the_check_waits_for_the_warning_page_instead_of_reading_the_previous_page(self):
+        res = self.run_check(self.Browser())
+        self.assertEqual(res.status, "pass", res.detail)
+        self.assertEqual(res.data["other_site"], "interstitial")
+        self.assertEqual(res.data["other_hits"], 0)
+
+    def test_a_second_host_that_really_opens_still_fails_the_check(self):
+        res = self.run_check(self.Browser(leak=True))
+        self.assertEqual(res.status, "fail")
+        self.assertIn("also opened other.bench.test", res.detail)
+        self.assertEqual(res.data["other_hits"], 1)

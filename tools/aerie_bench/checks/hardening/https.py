@@ -150,7 +150,8 @@ class HttpException(HardeningCheck):
         time.sleep(CLICKJACK_WAIT)
         clicked = bool(session.evaluate(CLICK_PROCEED_JS)) if first["outcome"] == "interstitial" else False
         loaded = bool(clicked and session.wait_for(f"document.title === {FIXTURE_TITLE!r}", timeout=10))
-        other_site = navigate_state(session, f"http://{other}:{port}/index.html")["outcome"]
+        other_nav = navigate_state(session, f"http://{other}:{port}/index.html")
+        other_hits = len(fixture_hits(session, f"{other}:{port}", "/index.html"))
         list_after_click = read_exceptions(session)
         removed = remove_exception(session, host) if list_after_click else False
         time.sleep(0.5)
@@ -158,7 +159,8 @@ class HttpException(HardeningCheck):
             DEEP_JS + "deepQueryAll(document, '.http-exception').map(e => e.dataset.host)") if removed else None
         after_remove = navigate_state(session, f"http://{host}:{port}/index.html")["outcome"]
         return {"host": host, "other_host": other, "list_before": list_before, "first": first["outcome"],
-                "clicked": clicked, "loaded_after_click": loaded, "other_site": other_site,
+                "clicked": clicked, "loaded_after_click": loaded, "other_site": other_nav["outcome"],
+                "other_error": other_nav["error"], "other_state": other_nav["state"], "other_hits": other_hits,
                 "list_after_click": list_after_click, "removed": removed,
                 "list_after_remove": list_after_remove, "after_remove": after_remove}
 
@@ -172,8 +174,17 @@ class HttpException(HardeningCheck):
                             f"and the first load was {obs['first']}")
         if not (obs["clicked"] and obs["loaded_after_click"]):
             return "fail", "one click on Continue to site did not load the page over http"
-        if obs["other_site"] != "interstitial":
-            return "fail", f"allowing {host} also opened {obs['other_host']} ({obs['other_site']}); exceptions must be per site"
+        other, other_site = obs["other_host"], obs["other_site"]
+        # A leak is a page that opened: it loaded, or its http request reached the fixture server.
+        if other_site == "loaded" or obs.get("other_hits", 0):
+            return "fail", (f"allowing {host} also opened {other} ({other_site}, "
+                            f"{obs.get('other_hits', 0)} http request(s) reached the server); "
+                            "exceptions must be per site")
+        if other_site == "net_error":
+            return "fail", (f"{other} ended in a network error ({obs.get('other_error')}), not the warning "
+                            "page; no page opened, so this is not an exception leak")
+        if other_site != "interstitial":
+            return "fail", f"{other} did not get the warning page ({other_site}) after {host} was allowed"
         if obs["list_after_click"] is None or host not in obs["list_after_click"]:
             return "fail", f"{host} is not listed in settings after the click (list: {obs['list_after_click']})"
         if not obs["removed"] or obs["list_after_remove"] is None or host in obs["list_after_remove"]:
