@@ -61,6 +61,10 @@ class LayerError(RuntimeError):
     """A layer cannot be applied to this tree."""
 
 
+def _quiet(_message: str) -> None:
+    """The default log: say nothing."""
+
+
 def _check_rel(rel: str) -> None:
     pure = PurePosixPath(rel)
     if not rel or pure.is_absolute() or ".." in pure.parts:
@@ -191,14 +195,15 @@ class Store:
         self.entries: dict[str, dict] = {}
         self.created_dirs: set[str] = set()
 
-    def load(self, log: Callable[[str], None] = lambda _m: None) -> None:
+    def load(self, log: Callable[[str], None] = _quiet) -> None:
         """Read the manifest. Without one, no layer has changed the tree yet, so nothing is restored or deleted."""
         path = self.dir / MANIFEST
-        if not path.exists():
+        manifest_found = path.exists()
+        if not manifest_found:
             log(f"no layer manifest in {self.dir}: nothing to restore or delete in this run")
             self.entries = {}
         else:
-            self.entries = self._read_json(path, log)
+            self.entries = self._read_json(path, "layer manifest", log)
         for rel, entry in self.entries.items():
             if entry["present"]:
                 data = _read(self.files_dir / rel)
@@ -207,15 +212,43 @@ class Store:
                         f"the pristine snapshot of {rel} in {self.dir} is missing or damaged; "
                         "rebuild the source tree with: ./aerie build --clean")
         dirs = self.dir / CREATED_DIRS
-        self.created_dirs = set(self._read_json(dirs, log)) if dirs.exists() else set()
+        if dirs.exists():
+            self.created_dirs = set(self._read_json(dirs, "record of created directories", log))
+        elif manifest_found:
+            self.created_dirs = self._created_dirs_from_manifest()
+            log(f"no {CREATED_DIRS} in {self.dir} (a store from before it existed): recorded "
+                f"{len(self.created_dirs)} directories from the manifest; each is removed once it is empty")
+        else:
+            self.created_dirs = set()
+            log(f"no {CREATED_DIRS} in {self.dir}: no directory a layer created is removed in this run")
+
+    def _created_dirs_from_manifest(self) -> set[str]:
+        """The directories a layer likely created, for a store saved before created-dirs.json existed.
+
+        Walks up from each file that did not exist upstream, and stops at the
+        first directory that holds an upstream file of the manifest, or at the
+        tree root. A guess can be too wide; it is safe because cleanup only
+        removes an empty directory.
+        """
+        upstream_dirs = {parent.as_posix() for rel, entry in self.entries.items() if entry["present"]
+                         for parent in PurePosixPath(rel).parents}
+        found = set()
+        for rel, entry in self.entries.items():
+            if entry["present"]:
+                continue
+            for parent in PurePosixPath(rel).parents:
+                if parent == PurePosixPath(".") or parent.as_posix() in upstream_dirs:
+                    break
+                found.add(parent.as_posix())
+        return found
 
     @staticmethod
-    def _read_json(path: Path, log: Callable[[str], None]):
+    def _read_json(path: Path, what: str, log: Callable[[str], None]):
         try:
             return json.loads(path.read_text())
         except (OSError, ValueError) as exc:
             # Never guess: an empty manifest would take patched files for pristine ones.
-            message = (f"cannot read the layer manifest {path} ({exc}); nothing was deleted; "
+            message = (f"cannot read the {what} {path} ({exc}); nothing was deleted; "
                        "rebuild the source tree with: ./aerie build --clean")
             log(message)
             raise LayerError(message) from exc
@@ -313,7 +346,7 @@ def apply_layers(
     store_dir: Path,
     layers: Sequence[Layer],
     stage_root: Path,
-    log: Callable[[str], None] = lambda _m: None,
+    log: Callable[[str], None] = _quiet,
     dry_run: bool = False,
 ) -> Report:
     """Bring the tree to "pristine + layers", writing only what differs.

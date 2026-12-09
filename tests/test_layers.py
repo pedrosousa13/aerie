@@ -591,6 +591,34 @@ class StoreCleanupTest(unittest.TestCase):
         self.assertTrue((self.tree / "a/f").exists())
         self.assertTrue(self.logged("manifest"), self.logs)
 
+    def test_a_store_from_before_created_dirs_still_removes_the_emptied_directories(self):
+        (self.tree / "a").mkdir()
+        (self.tree / "a/up.cc").write_text("upstream")
+        self.place_paths({"a/up.cc": "changed", "a/new/deep/f": "x", "x/y/f": "z"})
+        (self.store / layers.CREATED_DIRS).unlink()
+        self.place_paths({"a/up.cc": "changed"})
+        self.assertFalse((self.tree / "a/new").exists())
+        self.assertFalse((self.tree / "x").exists())
+        self.assertEqual((self.tree / "a/up.cc").read_text(), "changed")
+        # "a" held an upstream file, so it is not taken for a directory a layer created.
+        self.assertEqual(json.loads((self.store / layers.CREATED_DIRS).read_text()), [])
+        self.assertTrue(self.logged(layers.CREATED_DIRS), self.logs)
+
+    def test_a_missing_created_dirs_file_is_logged(self):
+        self.place_paths({"a/f": "x"})
+        shutil.rmtree(self.store)
+        self.place_paths({"a/f": "x"})
+        self.assertTrue(self.logged(layers.CREATED_DIRS), self.logs)
+
+    def test_an_unreadable_created_dirs_file_is_named_as_such(self):
+        self.place_paths({"a/f": "x"})
+        (self.store / layers.CREATED_DIRS).write_text("[not json")
+        with self.assertRaises(layers.LayerError) as caught:
+            self.place_paths({})
+        self.assertIn(layers.CREATED_DIRS, str(caught.exception))
+        self.assertNotIn("manifest", str(caught.exception))
+        self.assertTrue((self.tree / "a/f").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
