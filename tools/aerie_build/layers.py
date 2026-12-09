@@ -71,12 +71,13 @@ def _check_rel(rel: str) -> None:
         raise LayerError(f"unsafe tree path: {rel!r}")
 
 
-def _is_safe_rel(rel: str) -> bool:
+def _why_unsafe_rel(rel: str) -> str | None:
+    """Why rel cannot name a file in the tree, or None when it can."""
     try:
         _check_rel(rel)
     except LayerError:
-        return False
-    return True
+        return "the path leads outside the source tree"
+    return None
 
 
 def _sha(data: bytes) -> str:
@@ -155,7 +156,7 @@ class Workspace:
         A manifest entry that leaves the tree is left out: it cannot be read, and the
         store skips it with a log line instead of stopping the run.
         """
-        return {rel for rel in self.reader.snapshotted if _is_safe_rel(rel)} | set(self.reader.staged)
+        return {rel for rel in self.reader.snapshotted if not _why_unsafe_rel(rel)} | set(self.reader.staged)
 
     def materialize(self, rels: Iterable[str]) -> None:
         """Write the current content of each path under stage_dir, for external tools."""
@@ -297,13 +298,17 @@ class Store:
             (self.files_dir / rel).unlink(missing_ok=True)
 
 
-def _unsafe_to_delete(tree: Path, rel: str) -> str | None:
+def _why_unsafe_to_delete(tree: Path, rel: str) -> str | None:
     """Why deleting rel could reach outside the tree, or None when it cannot. Never raises."""
+    reason = _why_unsafe_rel(rel)
+    if reason:
+        return reason
     try:
-        _check_rel(rel)
-    except LayerError:
-        return "the path leads outside the source tree"
-    if not (tree / rel).parent.resolve().is_relative_to(tree.resolve()):
+        parent = (tree / rel).parent.resolve()
+        top = tree.resolve()
+    except (OSError, RuntimeError):  # a symlink loop: RuntimeError before Python 3.13, OSError after
+        return "its directory cannot be resolved (a symlink loop?)"
+    if not parent.is_relative_to(top):
         return "its directory leads outside the source tree (a symlink?)"
     return None
 
@@ -325,7 +330,7 @@ def _remove_empty_created_dirs(tree: Path, store: Store, log: Callable[[str], No
     user's file) stays, and stays on record so that a later run can remove it.
     """
     for rel in sorted(store.created_dirs, key=lambda r: (-len(PurePosixPath(r).parts), r)):
-        reason = _unsafe_to_delete(tree, rel)
+        reason = _why_unsafe_to_delete(tree, rel)
         if reason:
             log(f"will not remove directory {rel}: {reason}; skipped, and kept in {CREATED_DIRS}")
             continue
@@ -411,10 +416,9 @@ def _apply(tree, store_dir, layers, stage_root, log, dry_run) -> Report:
 
     stale = []
     for rel in sorted(set(store.entries) - set(final)):
-        try:
-            _check_rel(rel)  # a path that leaves the tree cannot even be read safely
-        except LayerError:
-            skip(rel, "the path leads outside the source tree")
+        reason = _why_unsafe_rel(rel)  # a path that leaves the tree cannot even be read safely
+        if reason:
+            skip(rel, reason)
             continue
         stale.append(rel)
     targets: dict[str, bytes | None] = {rel: pristine(rel) for rel in stale}
@@ -427,7 +431,7 @@ def _apply(tree, store_dir, layers, stage_root, log, dry_run) -> Report:
             continue
         restore = rel not in final
         if want is None:
-            reason = _unsafe_to_delete(tree, rel)
+            reason = _why_unsafe_to_delete(tree, rel)
             if reason:
                 skip(rel, reason)
                 continue

@@ -609,6 +609,16 @@ class StoreCleanupTest(unittest.TestCase):
                 self.place_paths({})
                 self.assertFalse((self.tree / "b").exists())
 
+    def test_a_created_directory_under_a_symlink_loop_is_skipped_and_the_run_goes_on(self):
+        self.place_paths({"d/sub/f": "x"})
+        (self.tree / "d/sub/f").unlink()
+        (self.tree / "d/sub").rmdir()
+        (self.tree / "d").rmdir()
+        os.symlink("d", self.tree / "d")  # d -> d
+        self.place_paths({"b/g": "y"})
+        self.assertEqual((self.tree / "b/g").read_text(), "y")
+        self.assertTrue(self.logged("d/sub", "skipped"), self.logs)
+
     def test_a_missing_manifest_deletes_nothing_and_says_so(self):
         self.place_paths({"a/f": "x"})
         shutil.rmtree(self.store)
