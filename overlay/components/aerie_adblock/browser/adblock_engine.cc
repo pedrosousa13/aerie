@@ -234,13 +234,12 @@ BuildResult AdblockEngine::LoadLists(const std::vector<std::string>& lists,
                                      const std::vector<bool>& custom,
                                      const std::vector<bool>& own,
                                      const std::vector<bool>& built_in) {
-  // Both engines are built aside and swapped in only when both are good, so a
-  // failure leaves the old rules (and the old first-party engine) alone.
+  // Both engines are built aside, from one check of each list (issue #332),
+  // and swapped in only when every list is good, so a failure leaves the old
+  // rules (and the old first-party engine) alone.
   rust::Box<Engine> all = new_empty_engine();
   rust::Box<Engine> custom_only = new_empty_engine();
   rust::Box<EngineBuilder> builder = new_engine_builder();
-  rust::Box<EngineBuilder> custom_builder = new_engine_builder();
-  bool has_custom = false;
   for (size_t i = 0; i < lists.size(); ++i) {
     const auto bytes = base::SpanToRustSlice(base::as_byte_span(lists[i]));
     if (i < own.size() && own[i]) {
@@ -253,14 +252,14 @@ BuildResult AdblockEngine::LoadLists(const std::vector<std::string>& lists,
       builder->add_built_in_list(bytes);
       continue;  // A built-in list is never a custom one (see |custom|).
     }
-    rust::Vec<rust::String> suffixes = PublicSuffixesIn(bytes);
     if (i < custom.size() && custom[i]) {
-      custom_builder->add_list(bytes, suffixes);
-      has_custom = true;
+      builder->add_custom_list(bytes, PublicSuffixesIn(bytes));
+    } else {
+      builder->add_list(bytes, PublicSuffixesIn(bytes));
     }
-    builder->add_list(bytes, std::move(suffixes));
   }
-  BuildReport report = builder->build_into(BudgetMs(budget), *all);
+  BuildReport report =
+      builder->build_pair_into(BudgetMs(budget), *all, *custom_only);
   BuildResult result;
   result.failure = FromRust(report.status);
   result.failed_index = report.failed_index;
@@ -269,18 +268,6 @@ BuildResult AdblockEngine::LoadLists(const std::vector<std::string>& lists,
   }
   result.ignored_exceptions = report.ignored_exceptions;
   result.dropped_regex_rules = report.dropped_regex_rules;
-  if (has_custom) {
-    BuildReport custom_report =
-        custom_builder->build_into(BudgetMs(budget), *custom_only);
-    if (FromRust(custom_report.status) != ListFailure::kNone) {
-      // The same texts just built fine; only a timeout can land here.
-      result.failure = FromRust(custom_report.status);
-      result.failed_index = 0;
-      result.ignored_exceptions = 0;
-      result.dropped_regex_rules = 0;
-      return result;
-    }
-  }
   engine_ = std::move(all);
   first_party_engine_ = std::move(custom_only);
   return result;

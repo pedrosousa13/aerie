@@ -6,6 +6,7 @@
 #define COMPONENTS_AERIE_ADBLOCK_BROWSER_FILTER_ENGINE_SERVICE_H_
 
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -17,6 +18,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
+#include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/threading/sequence_bound.h"
 #include "components/aerie_adblock/browser/adblock_engine.h"
@@ -46,12 +48,19 @@ inline SessionKey SessionKeyFor(content::BrowserContext* browser_context) {
 //
 // Design points (decided in issue #8):
 //   - One engine for the whole browser process, shared by every profile.
-//   - The engine lives on its own sequence (a thread pool sequence). It is
-//     built there and every query runs there, so the engine needs no locks
-//     and the UI thread never parses a list or matches a rule.
+//   - The engine lives on its own sequence (a thread pool sequence). The
+//     shipped engine is loaded there and every query runs there, so the
+//     engine needs no locks and the UI thread never parses a list or matches
+//     a rule.
 //   - Requests are held until the engine is ready. Every query is posted to
 //     the same sequence as the load, so it runs after the load, in order.
 //     No query is answered "allow" because the engine is still loading.
+//   - A rebuild from filter lists (ReplaceLists) runs on a second sequence,
+//     for building only (issue #332): reading and checking the lists can take
+//     seconds, and verdicts must not wait for it. The finished engine is
+//     swapped in with one short task on the engine's sequence; queries until
+//     then use the old engine. Builds run one at a time, in order, so the last
+//     ReplaceLists() call is the one whose engine stays.
 //   - It runs in the browser process only. Nothing here is reachable from a
 //     renderer.
 //
@@ -134,13 +143,26 @@ class FilterEngineService {
   using ReplaceCallback = base::OnceCallback<void(BuildResult)>;
 
   // Compiles |lists| together and replaces the engine's rules with them. The
-  // work runs on the engine's sequence, after the load and every earlier
-  // query. If any list is bad (unreadable, not a list, too slow) nothing
-  // changes and |callback| gets the failure and the list's index; the old
-  // rules, which keep blocking, stay. A list that is not essential and would
-  // take the lists over the size cap, by the size of its text, is left out
-  // (BuildResult::skipped). Later queries wait for the build.
+  // build runs on the build sequence, after every earlier build; the new
+  // engine replaces the old one on the engine's sequence, and |callback| runs
+  // after that. Queries asked before then get the old rules. If any list is
+  // bad (unreadable, not a list, too slow) nothing changes and |callback| gets
+  // the failure and the list's index; the old rules, which keep blocking,
+  // stay. A list that is not essential and would take the lists over the size
+  // cap, by the size of its text, is left out (BuildResult::skipped). The
+  // engine that a new one replaces is freed on the build sequence. When the
+  // service is destroyed first, at any point before |callback| would run, it
+  // never runs. A finished engine is then freed on the build sequence if the
+  // build had not answered yet, or on the engine's sequence if the swap was
+  // already posted. It is never freed on the UI sequence.
   void ReplaceLists(std::vector<ListInput> lists, ReplaceCallback callback);
+
+  // Runs the builds of ReplaceLists() on |task_runner| from now on. Tests hold
+  // a build with it.
+  void SetBuildTaskRunnerForTesting(
+      scoped_refptr<base::SequencedTaskRunner> task_runner) {
+    build_task_runner_ = std::move(task_runner);
+  }
 
   // Sites where blocking is off, as set by the user (issue #10). A request
   // whose top-level site is, or is a subdomain of, one of these is never
@@ -235,8 +257,13 @@ class FilterEngineService {
   static void CrashOnLoadFailure();
 
   void OnLoaded(bool ok, base::TimeDelta elapsed);
+  void OnBuilt(ReplaceCallback callback,
+               std::unique_ptr<AdblockEngine> engine,
+               BuildResult result);
 
   base::SequenceBound<Host> host_;
+  // Where ReplaceLists() builds (MayBlock: it reads the list files).
+  scoped_refptr<base::SequencedTaskRunner> build_task_runner_;
   std::set<std::string> exceptions_;
   std::map<SessionKey, std::set<std::string>> session_exceptions_;
   std::vector<base::OnceClosure> held_cosmetic_;
@@ -247,6 +274,8 @@ class FilterEngineService {
   CosmeticPolicyCallback cosmetic_policy_;
   BlockingLevelPolicyCallback level_policy_;
   bool started_ = false;
+  // The UI sequence, where the service is made and used.
+  SEQUENCE_CHECKER(sequence_checker_);
   base::WeakPtrFactory<FilterEngineService> weak_factory_{this};
 };
 
