@@ -7,20 +7,26 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
 #include <utility>
 
 #include "base/files/file.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
+#include "base/strings/strcat.h"
 #include "build/build_config.h"
 #include "components/aerie_crash_reports/dump_facts.h"
 #include "third_party/crashpad/crashpad/client/crash_report_database.h"
 #include "third_party/crashpad/crashpad/util/misc/uuid.h"
 
 #if BUILDFLAG(IS_POSIX)
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include "base/strings/string_util.h"
 #endif
 
 namespace aerie_crash_reports {
@@ -134,6 +140,146 @@ void KeepOwnerOnly(const base::FilePath& root) {
 #endif
 }
 
+// The folders that hold dump files: what the handler wrote ("pending") and what it has
+// marked ("completed"). AllReports() lists the same two through the database.
+constexpr const char* kDumpFolders[] = {"pending", "completed"};
+
+// A dump file's name ends so; the lock that Crashpad takes on it swaps this for ".lock".
+constexpr char kDumpExtension[] = ".dmp";
+
+#if BUILDFLAG(IS_POSIX)
+// How long the handler may still be busy with a dump the database does not list yet. It
+// holds the dump's lock while it moves the dump into "pending" or "completed" and writes
+// its metadata, and lets go within this time; a locked dump is one Crashpad skips.
+constexpr base::TimeDelta kHandlerGrace = base::Minutes(1);
+
+// Every "*.dmp" name in the folder `dir_fd`. The walk reads a duplicate of the descriptor,
+// so `dir_fd` stays open for the caller.
+std::vector<std::string> DumpNames(int dir_fd) {
+  std::vector<std::string> names;
+  const int walk_fd = dup(dir_fd);
+  if (DIR* walk = walk_fd >= 0 ? fdopendir(walk_fd) : nullptr) {
+    while (const dirent* entry = readdir(walk)) {
+      if (base::EndsWith(entry->d_name, kDumpExtension)) {
+        names.emplace_back(entry->d_name);
+      }
+    }
+    closedir(walk);
+  } else if (walk_fd >= 0) {
+    close(walk_fd);
+  }
+  return names;
+}
+
+std::string Stem(const std::string& dump_name) {
+  return dump_name.substr(0, dump_name.size() - (sizeof(kDumpExtension) - 1));
+}
+
+// True when the handler may still be finishing the dump `dump_name` in `dir_fd`: its lock
+// is there and was taken within kHandlerGrace. A lock left by a crashed handler is older.
+bool HandlerMayBeFinishing(int dir_fd, const std::string& dump_name) {
+  struct stat lock;
+  return fstatat(dir_fd, (Stem(dump_name) + ".lock").c_str(), &lock,
+                 AT_SYMLINK_NOFOLLOW) == 0 &&
+         base::Time::Now() - base::Time::FromTimeT(lock.st_mtime) < kHandlerGrace;
+}
+
+// True when the database knows the dump `dump_name` now. `listed` (the paths it listed
+// earlier) is only a shortcut: a report the handler has moved since is looked up again.
+bool KnownToDatabase(Database& database,
+                     const std::set<base::FilePath>& listed,
+                     const base::FilePath& path,
+                     const std::string& dump_name) {
+  if (listed.contains(path)) {
+    return true;
+  }
+  crashpad::UUID uuid;
+  Database::Report report;
+  return uuid.InitializeFromString(Stem(dump_name)) &&
+         database.LookUpCrashReport(uuid, &report) == Database::kNoError;
+}
+
+std::set<base::FilePath> ListedPaths(const std::vector<Database::Report>& reports) {
+  std::set<base::FilePath> listed;
+  for (const Database::Report& report : reports) {
+    listed.insert(report.file_path);
+  }
+  return listed;
+}
+#endif
+
+enum class Grace { kSpareFinishing, kNone };
+
+// Deletes every "*.dmp" in "pending" and "completed" that the database does not list
+// (`listed` holds the paths it does), so that what CountDumps() sees, List() shows and
+// Prune() and DeleteAll() delete are the same dumps. Crashpad skips such a dump, for
+// example when a crashed handler left its lock behind, and never deletes it. Right before
+// each delete the database is asked again, so a report it lists by then stays. A link is
+// removed as a link: its target is never opened or deleted, and a folder that is a link is
+// not entered. With Grace::kSpareFinishing, a dump the handler may still be finishing is
+// left. Returns how many were deleted.
+size_t DeleteUnlisted(Database& database,
+                      const base::FilePath& root,
+                      const std::set<base::FilePath>& listed,
+                      Grace grace) {
+  size_t deleted = 0;
+#if BUILDFLAG(IS_POSIX)
+  for (const char* sub : kDumpFolders) {
+    const base::FilePath dir = root.AppendASCII(sub);
+    const int dir_fd = open(dir.value().c_str(),
+                            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_fd < 0) {
+      continue;
+    }
+    for (const std::string& name : DumpNames(dir_fd)) {
+      struct stat st;
+      if (fstatat(dir_fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+          S_ISDIR(st.st_mode)) {
+        continue;
+      }
+      if (S_ISREG(st.st_mode) && grace == Grace::kSpareFinishing &&
+          HandlerMayBeFinishing(dir_fd, name)) {
+        continue;
+      }
+      if (KnownToDatabase(database, listed, dir.Append(name), name)) {
+        continue;
+      }
+      // unlinkat() removes the entry itself and never follows a link.
+      if (unlinkat(dir_fd, name.c_str(), 0) == 0) {
+        ++deleted;
+        const std::string stem = Stem(name);
+        unlinkat(dir_fd, (stem + ".meta").c_str(), 0);
+        unlinkat(dir_fd, (stem + ".lock").c_str(), 0);
+      }
+    }
+    close(dir_fd);
+  }
+#endif
+  return deleted;
+}
+
+// Deletes the oldest reports beyond `max_reports` and every dump the database does not
+// list. Returns how many were deleted.
+size_t PruneDatabase(const base::FilePath& dir, size_t max_reports, Grace grace) {
+  std::unique_ptr<Database> database = Open(dir);
+  if (!database) {
+    return 0;
+  }
+  KeepOwnerOnly(dir);
+  std::vector<Entry> entries = Sorted(*database);
+  std::set<base::FilePath> listed;
+  for (const Entry& entry : entries) {
+    listed.insert(entry.report.file_path);
+  }
+  size_t deleted = 0;
+  for (size_t i = max_reports; i < entries.size(); ++i) {
+    if (database->DeleteReport(entries[i].report.uuid) == Database::kNoError) {
+      ++deleted;
+    }
+  }
+  return deleted + DeleteUnlisted(*database, dir, listed, grace);
+}
+
 }  // namespace
 
 CrashReportStore::CrashReportStore(const base::FilePath& database_dir)
@@ -163,13 +309,43 @@ std::vector<ReportSummary> CrashReportStore::List() {
 
 size_t CrashReportStore::CountDumps() const {
   size_t count = 0;
-  for (const char* sub : {"pending", "completed"}) {
+#if BUILDFLAG(IS_POSIX)
+  // A dump the database does not list and the handler may still be finishing is not
+  // counted, as List() does not show it and Prune() leaves it: the three agree on it.
+  std::unique_ptr<Database> database = Open(database_dir_);
+  const std::set<base::FilePath> listed =
+      database ? ListedPaths(AllReports(*database)) : std::set<base::FilePath>();
+  for (const char* sub : kDumpFolders) {
+    const base::FilePath dir = database_dir_.AppendASCII(sub);
+    const int dir_fd = open(dir.value().c_str(),
+                            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_fd < 0) {
+      continue;
+    }
+    for (const std::string& name : DumpNames(dir_fd)) {
+      struct stat st;
+      if (fstatat(dir_fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+          S_ISDIR(st.st_mode)) {
+        continue;
+      }
+      if (S_ISREG(st.st_mode) && !listed.contains(dir.Append(name)) &&
+          HandlerMayBeFinishing(dir_fd, name)) {
+        continue;
+      }
+      ++count;
+    }
+    close(dir_fd);
+  }
+#else
+  for (const char* sub : kDumpFolders) {
     base::FileEnumerator files(database_dir_.AppendASCII(sub), false,
-                               base::FileEnumerator::FILES, "*.dmp");
+                               base::FileEnumerator::FILES,
+                               base::StrCat({"*", kDumpExtension}));
     for (base::FilePath p = files.Next(); !p.empty(); p = files.Next()) {
       ++count;
     }
   }
+#endif
   return count;
 }
 
@@ -190,23 +366,13 @@ bool CrashReportStore::Delete(const std::string& id) {
 }
 
 size_t CrashReportStore::DeleteAll() {
-  return Prune(0);
+  // The user asked for every dump to go, so a fresh one the database does not list goes
+  // too: no grace here, and nothing is left for CountDumps() to find.
+  return PruneDatabase(database_dir_, 0, Grace::kNone);
 }
 
 size_t CrashReportStore::Prune(size_t max_reports) {
-  std::unique_ptr<Database> database = Open(database_dir_);
-  if (!database) {
-    return 0;
-  }
-  KeepOwnerOnly(database_dir_);
-  std::vector<Entry> entries = Sorted(*database);
-  size_t deleted = 0;
-  for (size_t i = max_reports; i < entries.size(); ++i) {
-    if (database->DeleteReport(entries[i].report.uuid) == Database::kNoError) {
-      ++deleted;
-    }
-  }
-  return deleted;
+  return PruneDatabase(database_dir_, max_reports, Grace::kSpareFinishing);
 }
 
 }  // namespace aerie_crash_reports

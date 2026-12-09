@@ -46,19 +46,26 @@ class CrashReportStore {
   std::vector<ReportSummary> List();
 
   // How many dump files are on disk (pending and completed), counted from the folders and
-  // not through Crashpad, so a database that cannot be opened still shows what is left.
+  // not through Crashpad, so a database that cannot be opened still shows what is left. A
+  // dump the database does not list and the handler may still be finishing (its lock was
+  // taken in the last minute) is not counted, as Prune() leaves it and List() cannot show it.
   size_t CountDumps() const;
 
   // Deletes one report. False when `id` is not a report UUID of this database, or the
   // report cannot be deleted. Other reports are never touched.
   bool Delete(const std::string& id);
 
-  // Deletes every report. Returns how many were deleted; one that cannot be deleted stays.
+  // Deletes every report, and every dump the database does not list, even one the handler
+  // may still be finishing. Returns how many were deleted; one that cannot be deleted stays.
   size_t DeleteAll();
 
   // Deletes the oldest reports so that at most `max_reports` are left, and repairs file
-  // modes as List() does. Returns how many were deleted; a report that cannot be deleted
-  // stays, so a caller that needs to know compares List() with the limit.
+  // modes as List() does. A dump file the database does not list (List() cannot show it)
+  // is deleted too, whatever the limit, unless the handler may still be finishing it; the
+  // database is asked again right before each such delete, so a report it lists by then
+  // stays. A link is removed as a link and its target is never touched. Returns how many were
+  // deleted; a report that cannot be deleted stays, so a caller that needs to know
+  // compares CountDumps() with the limit.
   size_t Prune(size_t max_reports = kMaxReports);
 
  private:
