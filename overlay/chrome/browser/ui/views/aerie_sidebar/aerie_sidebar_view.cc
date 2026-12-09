@@ -2930,7 +2930,9 @@ void AerieSidebarView::UpdateSleepingSummary() {
                 base::NumberToString16(megabytes))
           : l10n_util::GetStringFUTF16(IDS_AERIE_SIDEBAR_SLEEPING_COUNT,
                                        base::NumberToString16(count)));
-  sleeping_summary_->SetTooltipText(
+  // A Label owns its tooltip: it computes it again on every layout, so a plain
+  // View::SetTooltipText() is wiped by the next layout (issue #324).
+  sleeping_summary_->SetCustomTooltipText(
       l10n_util::GetStringUTF16(IDS_AERIE_SIDEBAR_SLEEPING_TOOLTIP));
   sleeping_summary_->SetVisible(true);
 }
