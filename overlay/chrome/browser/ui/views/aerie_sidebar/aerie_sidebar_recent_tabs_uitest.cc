@@ -76,12 +76,23 @@ std::unique_ptr<net::test_server::HttpResponse> ServePage(
     const net::test_server::HttpRequest& request) {
   constexpr char kPrefix[] = "/page/";
   if (request.relative_url == "/keys") {
-    // A page that records the keys it is sent.
+    // A page that records the keys it is sent. waitForKey(k) resolves once a
+    // key k has come: key events reach the page on their own channel, so a
+    // script run after a key was sent can run before the key is handled.
     auto response = std::make_unique<net::test_server::BasicHttpResponse>();
     response->set_content_type("text/html");
     response->set_content(
         "<!doctype html><title>Keys</title><script>window.keys = [];"
-        "addEventListener('keydown', e => window.keys.push(e.key));</script>"
+        "const waiters = [];"
+        "addEventListener('keydown', e => {"
+        "  window.keys.push(e.key);"
+        "  for (const wake of waiters.splice(0)) wake();"
+        "});"
+        "window.waitForKey = k => new Promise(resolve => {"
+        "  const check = () => window.keys.includes(k) ? resolve(true)"
+        "                                              : waiters.push(check);"
+        "  check();"
+        "});</script>"
         "<body>keys");
     return response;
   }
@@ -229,6 +240,27 @@ class AerieSidebarRecentTabsUiTest : public InProcessBrowserTest {
   }
   void WaitForNoOverlay() {
     ASSERT_TRUE(base::test::RunUntil([&] { return !recent()->showing(); }));
+  }
+  // Until the page has had its first contentful paint.
+  void WaitForFirstPaint(content::WebContents* page) {
+    ASSERT_EQ(true, content::EvalJs(
+                        page,
+                        "new Promise(resolve => new PerformanceObserver("
+                        "  (list, observer) => {"
+                        "    if (list.getEntriesByName("
+                        "            'first-contentful-paint').length) {"
+                        "      observer.disconnect();"
+                        "      resolve(true);"
+                        "    }"
+                        "  }).observe({type: 'paint', buffered: true}))"));
+  }
+  // Until the page has the focus (its window is active and the page focused).
+  void WaitForPageFocus(content::WebContents* page) {
+    ASSERT_EQ(true, content::EvalJs(
+                        page,
+                        "document.hasFocus() || new Promise(resolve =>"
+                        "  addEventListener('focus', () => resolve(true),"
+                        "                   {once: true}))"));
   }
 
   // With AERIE_RECENT_SHOT_DIR set, saves screenshots of the overlay (and of the
@@ -436,10 +468,17 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarRecentTabsUiTest,
   ASSERT_TRUE(ui_test_utils::NavigateToURL(
       browser(), embedded_test_server()->GetURL("localhost", "/keys")));
   content::WebContents* page = tabs()->GetActiveWebContents();
+  // Until the new page has painted, the renderer drops input (paint holding:
+  // the user has not seen the page yet), and the load can end before that.
+  WaitForFirstPaint(page);
   page->Focus();
-  // Control: with no overlay open, the page does get Escape.
+  // A key sent before the page has the focus goes elsewhere, and focus reaches
+  // the page some time after Focus() returns: wait for it.
+  WaitForPageFocus(page);
+  // Control: with no overlay open, the page does get Escape. The key is
+  // handled by the page after SendKeys() returns, so the page is waited on.
   PressEscape();
-  EXPECT_EQ(true, content::EvalJs(page, "window.keys.includes('Escape')"));
+  EXPECT_EQ(true, content::EvalJs(page, "waitForKey('Escape')"));
   ASSERT_TRUE(content::ExecJs(page, "window.keys = []"));
 
   HoldCtrlAndPressTab();
@@ -447,8 +486,12 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarRecentTabsUiTest,
   PressEscape();
   WaitForNoOverlay();
   ReleaseCtrl();
-  // The keys the page was sent are in its list by now: this call is queued
-  // behind them.
+  WaitForPageFocus(page);
+  // A last key the page does get: the page handles its keys in order, so once
+  // it has this one, an Escape sent to it before would be in its list too.
+  SendKeys(ui::VKEY_A, ui_controls::kKeyPress | ui_controls::kKeyRelease,
+           ui_controls::kNoAccelerator);
+  EXPECT_EQ(true, content::EvalJs(page, "waitForKey('a')"));
   EXPECT_EQ(false, content::EvalJs(page, "window.keys.includes('Escape')"));
   EXPECT_EQ(page, tabs()->GetActiveWebContents());
 }
