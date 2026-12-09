@@ -61,7 +61,7 @@ class LayerError(RuntimeError):
     """A layer cannot be applied to this tree."""
 
 
-def _quiet(_message: str) -> None:
+def quiet(_message: str) -> None:
     """The default log: say nothing."""
 
 
@@ -209,7 +209,7 @@ class Store:
         self.created_dirs: set[str] = set()
         self.dirs_seeded = False  # created_dirs came from the manifest, not from created-dirs.json
 
-    def load(self, log: Callable[[str], None] = _quiet) -> None:
+    def load(self, log: Callable[[str], None] = quiet) -> None:
         """Read the manifest. Without one, no layer has changed the tree yet, so nothing is restored or deleted."""
         path = self.dir / MANIFEST
         manifest_found = path.exists()
@@ -370,7 +370,7 @@ def apply_layers(
     store_dir: Path,
     layers: Sequence[Layer],
     stage_root: Path,
-    log: Callable[[str], None] = _quiet,
+    log: Callable[[str], None] = quiet,
     dry_run: bool = False,
 ) -> Report:
     """Bring the tree to "pristine + layers", writing only what differs.

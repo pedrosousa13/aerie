@@ -30,6 +30,8 @@ import os
 from pathlib import Path
 from typing import Callable
 
+from .layers import quiet
+
 OVERLAY_DIR = "overlay"
 
 _SKIP_DIRS = frozenset({"target", "__pycache__", ".git"})
@@ -96,7 +98,7 @@ class OverlayLayer:
 
     name = "overlay"
 
-    def __init__(self, root: Path, log: Callable[[str], None] = lambda _m: None):
+    def __init__(self, root: Path, log: Callable[[str], None] = quiet):
         self.root = Path(root)
         self._log = log
 

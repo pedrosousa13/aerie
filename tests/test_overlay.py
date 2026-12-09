@@ -35,11 +35,9 @@ class OverlayLayerTest(unittest.TestCase):
         os.utime(path, ns=(OLD_NS, OLD_NS))
         return path
 
-    def apply(self, extra=(), log=None):
-        kwargs = {} if log is None else {"log": log}
+    def apply(self, extra=()):
         return layers.apply_layers(
-            self.tree, self.store, [overlay.OverlayLayer(self.root, self.logs.append), *extra], self.stage,
-            **kwargs)
+            self.tree, self.store, [overlay.OverlayLayer(self.root, self.logs.append), *extra], self.stage)
 
     def test_copies_files_into_the_tree(self):
         self.put("components/a/BUILD.gn", "one")
