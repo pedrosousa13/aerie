@@ -48,6 +48,7 @@
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/compositor/compositor.h"
 #include "ui/compositor/compositor_observer.h"
@@ -143,13 +144,13 @@ class AerieSidebarDragBrowserTest : public InProcessBrowserTest {
     ASSERT_TRUE(WaitFor([&] { return AllRowsRest(); }));
     // The model and the sidebar agree: the scheduled sync has run.
     base::RunLoop().RunUntilIdle();
-    LayOut();
+    FlushLayout();
   }
 
   // A sync adds and moves rows but only asks for a layout, which runs with the
   // next frame. Until then a new row has empty bounds, and a point read from it
   // lands on another row (issue #324). The rows are laid out as on screen.
-  void LayOut() { sidebar()->GetWidget()->LayoutRootViewIfNecessary(); }
+  void FlushLayout() { sidebar()->GetWidget()->LayoutRootViewIfNecessary(); }
 
   std::string IdAt(int index) {
     return service()->adapter()->RecordIdForTab(
@@ -283,7 +284,7 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarDragBrowserTest, StartingADragDoesNotMoveAnyR
   Press(row);
   Lift(row);
   ASSERT_TRUE(sidebar()->dragging());
-  sidebar()->GetWidget()->LayoutRootViewIfNecessary();
+  FlushLayout();
   for (size_t i = 0; i < 3; ++i) {
     EXPECT_EQ(sidebar()->row_at(i)->y(), ys[i]) << i;
   }
@@ -720,7 +721,7 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarDragBrowserTest, NoLayoutRunsWhileThePointerM
   Lift(row);
   DragTo(row, PointIn(sidebar()->row_at(1), 80), 2);
   ASSERT_TRUE(sidebar()->dragging());
-  sidebar()->GetWidget()->LayoutRootViewIfNecessary();
+  FlushLayout();
   ASSERT_FALSE(sidebar()->needs_layout());
   for (size_t i = 2; i < 8; ++i) {
     gfx::Point p = PointIn(sidebar()->row_at(i), 80);
@@ -888,9 +889,21 @@ class AerieSidebarDragTraceBrowserTest : public AerieSidebarDragBrowserTest {
 // ...") for the PR.
 IN_PROC_BROWSER_TEST_F(AerieSidebarDragTraceBrowserTest, DraggingAmong50RowsKeepsTheFramesAndLaysOutNothing) {
   OpenTabs(50);
+  // Each new tab commits its page, takes the page's title and stops loading
+  // well after its row is added, more so on a busy machine. Each of those
+  // steps updates the row and can ask for a layout, which the trace would
+  // count as the drag's (issue #324). The last update a tab sends is the one
+  // for the end of its load: a new tab page has no favicon to fetch, so none
+  // comes after it. The trace waits until every tab has stopped loading and
+  // the sidebar has caught up, then counts every layout.
+  for (int i = 0; i < browser()->tab_strip_model()->count(); ++i) {
+    ASSERT_TRUE(content::WaitForLoadStop(
+        browser()->tab_strip_model()->GetWebContentsAt(i)));
+  }
+  WaitForRows();
   // Rows opened a moment ago may still be growing; the trace starts at rest.
   ASSERT_TRUE(WaitFor([&] {
-    sidebar()->GetWidget()->LayoutRootViewIfNecessary();
+    FlushLayout();
     for (size_t i = 0; i < sidebar()->row_count(); ++i) {
       if (sidebar()->row_at(i)->height() != 34) {
         return false;
@@ -908,7 +921,7 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarDragTraceBrowserTest, DraggingAmong50RowsKeep
   // Starting the drag adds the ghost, the indicator and the drop bands to the
   // sidebar, which asks for one layout. That one is the drag's start, not a
   // frame of it, so it runs before the trace begins.
-  LayOut();
+  FlushLayout();
   std::vector<gfx::Rect> bounds;
   for (size_t i = 0; i < sidebar()->row_count(); ++i) {
     bounds.push_back(sidebar()->row_at(i)->bounds());
@@ -927,10 +940,6 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarDragTraceBrowserTest, DraggingAmong50RowsKeep
     const int span = height - 120;
     const int dy = 60 + (phase < 50 ? phase : 100 - phase) * span / 50;
     gfx::Point p(top.x(), top.y() + dy);
-    // Late title and icon updates of the 50 new tabs ask for layouts of their
-    // own, at any time (issue #324). They are laid out before the move, so a
-    // layout pending after it is the move's alone.
-    LayOut();
     ui::MouseEvent event = Mouse(ui::EventType::kMouseDragged, source, p);
     source->OnMouseDragged(event);
     if (sidebar()->needs_layout() || sidebar()->today_tree()->needs_layout()) {
@@ -1076,7 +1085,7 @@ class AerieSidebarSmartDragBrowserTest : public AerieSidebarDragBrowserTest {
       }
       return true;
     }));
-    LayOut();
+    FlushLayout();
     return setup;
   }
 };
