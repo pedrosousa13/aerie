@@ -626,6 +626,25 @@ class StoreCleanupTest(unittest.TestCase):
         self.assertEqual(json.loads((self.store / layers.CREATED_DIRS).read_text()), [])
         self.assertTrue(self.logged(layers.CREATED_DIRS), self.logs)
 
+    def test_a_recorded_directory_that_empties_is_removed_by_a_run_with_nothing_else_to_do(self):
+        self.place_paths({"a/f": "x"})
+        (self.tree / "a/user.txt").write_text("a user's file")
+        self.place_paths({})
+        self.assertTrue((self.tree / "a").is_dir())  # it still held a file
+        (self.tree / "a/user.txt").unlink()
+        self.place_paths({})
+        self.assertFalse((self.tree / "a").exists())
+        self.assertEqual(json.loads((self.store / layers.CREATED_DIRS).read_text()), [])
+
+    def test_a_store_from_before_created_dirs_is_seeded_once_by_a_run_with_nothing_else_to_do(self):
+        self.place_paths({"a/f": "x"})
+        (self.store / layers.CREATED_DIRS).unlink()
+        self.place_paths({"a/f": "x"})
+        self.assertEqual(json.loads((self.store / layers.CREATED_DIRS).read_text()), ["a"])
+        self.logs.clear()
+        self.place_paths({"a/f": "x"})
+        self.assertFalse(self.logged(layers.CREATED_DIRS), self.logs)
+
     def test_a_missing_created_dirs_file_is_logged(self):
         self.place_paths({"a/f": "x"})
         shutil.rmtree(self.store)

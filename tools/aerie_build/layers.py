@@ -194,6 +194,7 @@ class Store:
         self.files_dir = directory / FILES
         self.entries: dict[str, dict] = {}
         self.created_dirs: set[str] = set()
+        self.dirs_seeded = False  # created_dirs came from the manifest, not from created-dirs.json
 
     def load(self, log: Callable[[str], None] = _quiet) -> None:
         """Read the manifest. Without one, no layer has changed the tree yet, so nothing is restored or deleted."""
@@ -216,6 +217,7 @@ class Store:
             self.created_dirs = set(self._read_json(dirs, "record of created directories", log))
         elif manifest_found:
             self.created_dirs = self._created_dirs_from_manifest()
+            self.dirs_seeded = True
             log(f"no {CREATED_DIRS} in {self.dir} (a store from before it existed): recorded "
                 f"{len(self.created_dirs)} directories from the manifest; each is removed once it is empty")
         else:
@@ -429,6 +431,12 @@ def _apply(tree, store_dir, layers, stage_root, log, dry_run) -> Report:
     if dry_run:
         return report
     if not plan and not new and not stale:
+        # A recorded directory can empty without any file change, and a seeded record must be
+        # saved once, or every later run seeds it again.
+        recorded = set(store.created_dirs)
+        _remove_empty_created_dirs(tree, store, log)
+        if store.created_dirs != recorded or store.dirs_seeded:
+            store.save()
         journal.unlink(missing_ok=True)  # an interrupted run had finished everything but its last step
         return report
 
