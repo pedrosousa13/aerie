@@ -6,15 +6,14 @@
 #define CHROME_BROWSER_UI_VIEWS_AERIE_SIDEBAR_AERIE_SIDEBAR_ARCHIVE_PANEL_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
-#include <optional>
-
-#include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_badge.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_badge.h"
 #include "components/aerie_design_tokens/aerie_motion.h"
 #include "components/aerie_sidebar/aerie_sidebar_palette.h"
 #include "components/aerie_tab_model/archive.h"
@@ -64,7 +63,7 @@ class AerieSidebarArchivePanel : public views::BubbleDialogDelegate,
         const std::string& workspace_id) const = 0;
     // The badge of Workspace `workspace_id` (issue #351); empty with one
     // Workspace or for one that is gone.
-    virtual std::optional<AerieWorkspaceBadge::Data> WorkspaceBadge(
+    virtual std::optional<AerieWorkspaceIcon> WorkspaceBadge(
         const std::string& workspace_id) const = 0;
     // The pref value of the timeout: "12h", "24h", "7d" or "never".
     virtual std::string ArchiveAfter() const = 0;
@@ -181,7 +180,7 @@ class AerieSidebarArchiveRow : public views::Button {
  public:
   AerieSidebarArchiveRow(const aerie_tab_model::ArchivedRow& row,
                          const std::u16string& workspace_name,
-                         const std::optional<AerieWorkspaceBadge::Data>& badge,
+                         const std::optional<AerieWorkspaceIcon>& badge,
                          const aerie_sidebar::SidebarPalette& palette,
                          PressedCallback callback,
                          AerieSidebarArchivePanel* panel);

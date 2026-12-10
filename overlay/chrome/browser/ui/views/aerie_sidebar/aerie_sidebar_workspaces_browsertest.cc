@@ -1093,7 +1093,7 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   for (size_t i = 0; i < overlay->card_count(); ++i) {
     AerieWorkspaceBadge* badge = overlay->card_at(i)->workspace_badge();
     ASSERT_TRUE(badge) << "card " << i;
-    EXPECT_EQ(badge->data().workspace_id, home_);
+    EXPECT_EQ(badge->data().id, home_);
     EXPECT_EQ(badge->data().name, u"Personal");
     EXPECT_TRUE(badge->GetVisible());
   }
@@ -1124,8 +1124,8 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   for (AerieSidebarArchiveRow* row : panel->rows()) {
     AerieWorkspaceBadge* badge = row->workspace_badge();
     ASSERT_TRUE(badge);
-    EXPECT_EQ(badge->data().workspace_id, row->archived().workspace_id);
-    badged.insert(badge->data().workspace_id);
+    EXPECT_EQ(badge->data().id, row->archived().workspace_id);
+    badged.insert(badge->data().id);
   }
   EXPECT_EQ(badged, (std::set<std::string>{home_, work}));
   panel->ClosePanel(false);

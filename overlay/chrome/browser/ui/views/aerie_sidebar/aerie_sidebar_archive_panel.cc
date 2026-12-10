@@ -93,7 +93,7 @@ std::u16string TitleOf(const aerie_tab_model::ArchivedRow& row) {
 AerieSidebarArchiveRow::AerieSidebarArchiveRow(
     const aerie_tab_model::ArchivedRow& row,
     const std::u16string& workspace_name,
-    const std::optional<AerieWorkspaceBadge::Data>& badge,
+    const std::optional<AerieWorkspaceIcon>& badge,
     const aerie_sidebar::SidebarPalette& palette,
     PressedCallback callback,
     AerieSidebarArchivePanel* panel)

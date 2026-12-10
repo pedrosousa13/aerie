@@ -250,7 +250,7 @@ std::u16string AerieSidebarArchiveController::WorkspaceName(
   return workspace ? base::UTF8ToUTF16(workspace->name) : std::u16string();
 }
 
-std::optional<AerieWorkspaceBadge::Data>
+std::optional<AerieWorkspaceIcon>
 AerieSidebarArchiveController::WorkspaceBadge(
     const std::string& workspace_id) const {
   return host_->WorkspaceBadgeFor(workspace_id);

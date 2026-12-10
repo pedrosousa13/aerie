@@ -11,8 +11,8 @@
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_badge.h"
 #include "components/aerie_sidebar/aerie_sidebar_palette.h"
-#include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/views/view.h"
 
@@ -61,15 +61,6 @@ class AerieWorkspaceSwitcher : public views::View {
   METADATA_HEADER(AerieWorkspaceSwitcher, views::View)
 
  public:
-  struct Entry {
-    std::string id;
-    std::u16string name;
-    // The Workspace accent: the fill of the icon and its ring.
-    SkColor accent = 0;
-    // The letter on that fill (SidebarPalette::on_accent).
-    SkColor on_accent = 0;
-  };
-
   AerieWorkspaceSwitcher(
       base::RepeatingCallback<void(const std::string&)> switch_to,
       base::RepeatingClosure create);
@@ -79,7 +70,7 @@ class AerieWorkspaceSwitcher : public views::View {
 
   // Rebuilds the icons. `show_icons` is the single-Workspace rule;
   // `can_create` is false at the cap.
-  void Update(const std::vector<Entry>& entries,
+  void Update(const std::vector<AerieWorkspaceIcon>& entries,
               const std::string& active_id,
               bool show_icons,
               bool can_create,

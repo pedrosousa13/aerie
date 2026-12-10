@@ -5,13 +5,12 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_AERIE_SIDEBAR_AERIE_SIDEBAR_RECENT_TABS_OVERLAY_H_
 #define CHROME_BROWSER_UI_VIEWS_AERIE_SIDEBAR_AERIE_SIDEBAR_RECENT_TABS_OVERLAY_H_
 
+#include <optional>
 #include <string>
 #include <vector>
 
-#include <optional>
-
-#include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_badge.h"
 #include "base/memory/raw_ptr.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_badge.h"
 #include "components/aerie_sidebar/aerie_sidebar_palette.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/models/image_model.h"
@@ -39,7 +38,7 @@ class AerieRecentTabCard : public views::View {
     // never of a private tab (AerieSidebarRecentTabs enforces both).
     gfx::ImageSkia snapshot;
     // The tab's Workspace badge (issue #351); empty with one Workspace.
-    std::optional<AerieWorkspaceBadge::Data> workspace;
+    std::optional<AerieWorkspaceIcon> workspace;
   };
 
   explicit AerieRecentTabCard(const aerie_sidebar::SidebarPalette& palette);

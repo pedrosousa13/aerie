@@ -25,7 +25,6 @@
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/canvas.h"
-#include "ui/gfx/font_list.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/image_button.h"
@@ -97,15 +96,13 @@ class AerieWorkspaceSwitcher::IconButton : public views::Button {
  public:
   // `number` is the icon's place in the row, 1 first: its shortcut.
   IconButton(PressedCallback callback,
-             const AerieWorkspaceSwitcher::Entry& entry,
+             const AerieWorkspaceIcon& entry,
              int number,
              bool selected,
              const aerie_sidebar::SidebarPalette& palette)
       : views::Button(std::move(callback)),
-        id_(entry.id),
+        icon_(entry),
         initial_(AerieWorkspaceBadge::InitialOf(entry.name)),
-        accent_(entry.accent),
-        on_accent_(entry.on_accent),
         selected_(selected) {
     SetPreferredSize(gfx::Size(kIconButtonSize, kIconButtonSize));
     // The tooltip names the shortcut, in the accelerator's own text, so the
@@ -123,7 +120,7 @@ class AerieWorkspaceSwitcher::IconButton : public views::Button {
     AerieSidebarFocusRing::Get(this)->SetColor(palette.accent);
   }
 
-  const std::string& workspace_id() const { return id_; }
+  const std::string& workspace_id() const { return icon_.id; }
   bool selected() const { return selected_; }
 
   // Tab and Shift+Tab come in on the selected icon only.
@@ -140,34 +137,25 @@ class AerieWorkspaceSwitcher::IconButton : public views::Button {
   }
 
   void PaintButtonContents(gfx::Canvas* canvas) override {
-    const gfx::RectF bounds(GetLocalBounds());
-    const gfx::PointF center = bounds.CenterPoint();
-    cc::PaintFlags flags;
-    flags.setAntiAlias(true);
-    flags.setColor(accent_);
-    canvas->DrawCircle(center, kIconSize / 2.0f, flags);
+    // The letter at the label size.
+    AerieWorkspaceBadge::PaintDisc(canvas, GetLocalBounds(), kIconSize / 2.0f,
+                                   initial_, icon_,
+                                   aerie::tokens::kTypeSizeLabel);
     if (selected_) {
       cc::PaintFlags ring;
       ring.setAntiAlias(true);
       ring.setStyle(cc::PaintFlags::kStroke_Style);
       ring.setStrokeWidth(kRingWidth);
-      ring.setColor(accent_);
-      canvas->DrawCircle(center, kIconSize / 2.0f + kRingGap + kRingWidth / 2.0f,
+      ring.setColor(icon_.accent);
+      canvas->DrawCircle(gfx::RectF(GetLocalBounds()).CenterPoint(),
+                         kIconSize / 2.0f + kRingGap + kRingWidth / 2.0f,
                          ring);
     }
-    // The letter at the label size, in the on-accent text colour.
-    const gfx::FontList font = gfx::FontList().DeriveWithSizeDelta(
-        aerie::tokens::kTypeSizeLabel - gfx::FontList().GetFontSize());
-    canvas->DrawStringRectWithFlags(initial_, font, on_accent_,
-                                    GetLocalBounds(),
-                                    gfx::Canvas::TEXT_ALIGN_CENTER);
   }
 
  private:
-  const std::string id_;
+  const AerieWorkspaceIcon icon_;
   const std::u16string initial_;
-  const SkColor accent_;
-  const SkColor on_accent_;
   const bool selected_;
 };
 
@@ -228,7 +216,7 @@ void AerieWorkspaceSwitcher::SetVertical(bool vertical) {
 }
 
 void AerieWorkspaceSwitcher::Update(
-    const std::vector<Entry>& entries,
+    const std::vector<AerieWorkspaceIcon>& entries,
     const std::string& active_id,
     bool show_icons,
     bool can_create,
@@ -236,7 +224,7 @@ void AerieWorkspaceSwitcher::Update(
   active_id_ = active_id;
   icons_->RemoveAllChildViews();
   int number = 1;
-  for (const Entry& entry : entries) {
+  for (const AerieWorkspaceIcon& entry : entries) {
     icons_->AddChildView(std::make_unique<IconButton>(
         base::BindRepeating(
             [](AerieWorkspaceSwitcher* self, const std::string& id) {

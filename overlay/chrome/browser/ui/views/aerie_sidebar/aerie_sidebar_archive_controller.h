@@ -78,7 +78,7 @@ class AerieSidebarArchiveController
     // Where the first row of Today is, or would be.
     virtual gfx::Rect TodayTopSlot() const = 0;
     // The badge of Workspace `workspace_id`, or empty (issue #351).
-    virtual std::optional<AerieWorkspaceBadge::Data> WorkspaceBadgeFor(
+    virtual std::optional<AerieWorkspaceIcon> WorkspaceBadgeFor(
         const std::string& workspace_id) const = 0;
 
    protected:
@@ -132,7 +132,7 @@ class AerieSidebarArchiveController
   // AerieSidebarArchivePanel::Host:
   std::vector<aerie_tab_model::ArchivedRow> ArchivedRows() const override;
   std::u16string WorkspaceName(const std::string& workspace_id) const override;
-  std::optional<AerieWorkspaceBadge::Data> WorkspaceBadge(
+  std::optional<AerieWorkspaceIcon> WorkspaceBadge(
       const std::string& workspace_id) const override;
   std::string ArchiveAfter() const override;
   void SetArchiveAfter(const std::string& value) override;

@@ -367,9 +367,9 @@ class AerieSidebarView : public views::View,
   // Workspace's own look as its switcher icon is; of the Workspace of `tab`.
   // Empty in a window with no Workspaces, with one Workspace (nothing mixes
   // then) and for an unknown Workspace.
-  std::optional<AerieWorkspaceBadge::Data> WorkspaceBadgeFor(
+  std::optional<AerieWorkspaceIcon> WorkspaceBadgeFor(
       const std::string& workspace_id) const override;
-  std::optional<AerieWorkspaceBadge::Data> WorkspaceBadgeOfTab(
+  std::optional<AerieWorkspaceIcon> WorkspaceBadgeOfTab(
       tabs::TabInterface* tab) const;
   // "Move to workspace" (issue #351): each tab of `tab_ids` (Today records of
   // the shown Workspace) becomes a new tab at the end of Today of Workspace
@@ -1009,6 +1009,10 @@ class AerieSidebarView : public views::View,
   // Workspaces (issue #349).
   class WorkspaceKeys;
   void UpdateWorkspaceSwitcher();
+  // `workspace` as its icon shows it: its accent drawn in its own look, in the
+  // theme and mode the window has now. The switcher and the badge share it.
+  AerieWorkspaceIcon WorkspaceIconOf(
+      const aerie_tab_model::Workspace& workspace) const;
   // The "Move to workspace" list of the menu of the tabs `tab_ids` in
   // `section` (aerie_sidebar::MoveToWorkspaceTargets): empty in a window with
   // no Workspaces, with one Workspace and outside Today.

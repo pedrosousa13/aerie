@@ -18,7 +18,7 @@
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/views/accessibility/view_accessibility.h"
 
-AerieWorkspaceBadge::AerieWorkspaceBadge(const Data& data)
+AerieWorkspaceBadge::AerieWorkspaceBadge(const AerieWorkspaceIcon& data)
     : data_(data), initial_(InitialOf(data.name)) {
   const std::u16string label =
       l10n_util::GetStringFUTF16(IDS_AERIE_WORKSPACE_BADGE_NAME, data_.name);
@@ -42,20 +42,29 @@ gfx::Size AerieWorkspaceBadge::CalculatePreferredSize(
   return gfx::Size(aerie::tokens::kSizeIcon, aerie::tokens::kSizeIcon);
 }
 
-void AerieWorkspaceBadge::OnPaint(gfx::Canvas* canvas) {
-  const gfx::RectF bounds(GetLocalBounds());
+// static
+void AerieWorkspaceBadge::PaintDisc(gfx::Canvas* canvas,
+                                    const gfx::Rect& bounds,
+                                    float radius,
+                                    const std::u16string& initial,
+                                    const AerieWorkspaceIcon& icon,
+                                    int letter_size) {
   cc::PaintFlags flags;
   flags.setAntiAlias(true);
-  flags.setColor(data_.accent);
-  canvas->DrawCircle(bounds.CenterPoint(),
-                     std::min(bounds.width(), bounds.height()) / 2.0f, flags);
+  flags.setColor(icon.accent);
+  canvas->DrawCircle(gfx::RectF(bounds).CenterPoint(), radius, flags);
+  const gfx::FontList font = gfx::FontList().DeriveWithSizeDelta(
+      letter_size - gfx::FontList().GetFontSize());
+  canvas->DrawStringRectWithFlags(initial, font, icon.on_accent, bounds,
+                                  gfx::Canvas::TEXT_ALIGN_CENTER);
+}
+
+void AerieWorkspaceBadge::OnPaint(gfx::Canvas* canvas) {
+  const gfx::Rect bounds = GetLocalBounds();
   // The letter at the caption size: the badge is the icon size, smaller than
   // the switcher's disc, whose letter is at the label size.
-  const gfx::FontList font = gfx::FontList().DeriveWithSizeDelta(
-      aerie::tokens::kTypeSizeCaption - gfx::FontList().GetFontSize());
-  canvas->DrawStringRectWithFlags(initial_, font, data_.on_accent,
-                                  GetLocalBounds(),
-                                  gfx::Canvas::TEXT_ALIGN_CENTER);
+  PaintDisc(canvas, bounds, std::min(bounds.width(), bounds.height()) / 2.0f,
+            initial_, data_, aerie::tokens::kTypeSizeCaption);
 }
 
 BEGIN_METADATA(AerieWorkspaceBadge)

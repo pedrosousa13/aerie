@@ -4755,7 +4755,7 @@ void AerieSidebarView::SwitchToWorkspace(const std::string& id) {
   }
 }
 
-std::optional<AerieWorkspaceBadge::Data> AerieSidebarView::WorkspaceBadgeFor(
+std::optional<AerieWorkspaceIcon> AerieSidebarView::WorkspaceBadgeFor(
     const std::string& workspace_id) const {
   if (!model_ || !WorkspaceService() || model_->workspaces().size() < 2) {
     return std::nullopt;
@@ -4765,24 +4765,29 @@ std::optional<AerieWorkspaceBadge::Data> AerieSidebarView::WorkspaceBadgeFor(
   if (!workspace) {
     return std::nullopt;
   }
+  return WorkspaceIconOf(*workspace);
+}
+
+AerieWorkspaceIcon AerieSidebarView::WorkspaceIconOf(
+    const aerie_tab_model::Workspace& workspace) const {
   const ui::NativeTheme& native_theme =
       GetWidget() ? *GetNativeTheme()
                   : *ui::NativeTheme::GetInstanceForNativeUi();
   const aerie::tokens::EffectiveLook look = aerie_look::ComputeEffectiveLook(
-      *browser_->GetProfile()->GetPrefs(), workspace, native_theme,
+      *browser_->GetProfile()->GetPrefs(), &workspace, native_theme,
       GetWidget());
   const aerie_sidebar::SidebarPalette palette =
       aerie_sidebar::ResolveSidebarPalette(
-          look.theme, look.mode, aerie_look::WorkspaceColour(workspace));
-  AerieWorkspaceBadge::Data data;
-  data.workspace_id = workspace->id;
-  data.name = base::UTF8ToUTF16(workspace->name);
-  data.accent = palette.accent;
-  data.on_accent = palette.on_accent;
-  return data;
+          look.theme, look.mode, aerie_look::WorkspaceColour(&workspace));
+  AerieWorkspaceIcon icon;
+  icon.id = workspace.id;
+  icon.name = base::UTF8ToUTF16(workspace.name);
+  icon.accent = palette.accent;
+  icon.on_accent = palette.on_accent;
+  return icon;
 }
 
-std::optional<AerieWorkspaceBadge::Data> AerieSidebarView::WorkspaceBadgeOfTab(
+std::optional<AerieWorkspaceIcon> AerieSidebarView::WorkspaceBadgeOfTab(
     tabs::TabInterface* tab) const {
   aerie_tab_model::TabModelService* service = WorkspaceService();
   return service && tab ? WorkspaceBadgeFor(service->WorkspaceOfTab(tab))
@@ -4884,25 +4889,10 @@ void AerieSidebarView::UpdateWorkspaceSwitcher() {
   }
   const aerie_sidebar::WorkspaceSwitcherModel switcher =
       SwitcherModel(ActiveWorkspaceId());
-  // Each icon in its own Workspace accent: the colour of the Workspace drawn in
-  // the theme and mode the window has now.
-  const ui::NativeTheme& native_theme =
-      GetWidget() ? *GetNativeTheme()
-                  : *ui::NativeTheme::GetInstanceForNativeUi();
-  std::vector<AerieWorkspaceSwitcher::Entry> entries;
+  // Each icon in its own Workspace accent.
+  std::vector<AerieWorkspaceIcon> entries;
   for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
-    const aerie::tokens::EffectiveLook look = aerie_look::ComputeEffectiveLook(
-        *browser_->GetProfile()->GetPrefs(), &workspace, native_theme,
-        GetWidget());
-    AerieWorkspaceSwitcher::Entry entry;
-    entry.id = workspace.id;
-    entry.name = base::UTF8ToUTF16(workspace.name);
-    const aerie_sidebar::SidebarPalette palette =
-        aerie_sidebar::ResolveSidebarPalette(
-            look.theme, look.mode, aerie_look::WorkspaceColour(&workspace));
-    entry.accent = palette.accent;
-    entry.on_accent = palette.on_accent;
-    entries.push_back(std::move(entry));
+    entries.push_back(WorkspaceIconOf(workspace));
   }
   workspace_switcher_->Update(entries, ActiveWorkspaceId(),
                               switcher.ShowsIcons(), switcher.CanCreate(),
