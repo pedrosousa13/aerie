@@ -487,6 +487,17 @@ class SubstitutionLayerTest(Fixture):
         self.run_layers()
         self.assertEqual(self.text("chrome/s.grd"), substitution.substitute_grd_text(GRD, fake_fp)[0])
 
+    def test_a_string_file_entry_outside_the_tree_is_skipped_not_a_stop(self):
+        self.run_layers()
+        manifest = self.store / layers.MANIFEST
+        entries = json.loads(manifest.read_text())
+        for rel in ("../outside.grd", "../outside_de.xtb"):
+            entries[rel] = {"present": False, "sha256": None, "mode": None}
+        manifest.write_text(json.dumps(entries))
+        self.run_layers()
+        self.assertIn("Aerie", self.text("chrome/s.grd"))
+        self.assertIn("../outside.grd", json.loads(manifest.read_text()))
+
     def test_ignored_directories_are_left_alone(self):
         self.write("ash/x.grd", GRD)
         self.write("out/Default/y.grd", GRD)
@@ -501,6 +512,174 @@ class WorkspaceSafetyTest(Fixture):
         for bad in ("../x", "/etc/passwd", ""):
             with self.assertRaises(layers.LayerError):
                 ws.put(bad, b"x")
+
+
+class PlaceLayer:
+    """A layer that places the files of a dict into the tree, like the overlay does."""
+
+    name = "place"
+
+    def __init__(self, files):
+        self.files = files
+
+    def apply(self, ws):
+        for rel, text in self.files.items():
+            ws.put(rel, text.encode())
+
+
+class StoreCleanupTest(unittest.TestCase):
+    """The store deletes what a layer stops placing, and the directories it created, but never too much."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.tree = self.root / "tree"
+        self.store = self.root / "pristine"
+        self.stage = self.root / "stage"
+        self.tree.mkdir()
+        self.logs = []
+
+    def place_paths(self, files):
+        return layers.apply_layers(self.tree, self.store, [PlaceLayer(files)], self.stage, log=self.logs.append)
+
+    def logged(self, *words):
+        return any(all(w in line for w in words) for line in self.logs)
+
+    def test_a_placed_file_reached_through_a_symlink_is_skipped_and_the_run_goes_on(self):
+        self.place_paths({"d/f": "x"})
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "f").write_text("keep")
+        (self.tree / "d/f").unlink()
+        (self.tree / "d").rmdir()
+        os.symlink(outside, self.tree / "d")
+        self.place_paths({"b/g": "y"})
+        self.assertEqual((outside / "f").read_text(), "keep")
+        self.assertTrue(self.logged("d/f", "symlink"), self.logs)
+        self.assertIn("d/f", json.loads((self.store / layers.MANIFEST).read_text()))
+        self.assertEqual((self.tree / "b/g").read_text(), "y")  # the run went on
+        self.place_paths({})  # and a later run does too
+
+    def test_a_manifest_entry_outside_the_tree_is_skipped_and_the_run_goes_on(self):
+        self.place_paths({"a/f": "x"})
+        outside = self.root / "outside.txt"
+        outside.write_text("keep")
+        manifest = self.store / layers.MANIFEST
+        entries = json.loads(manifest.read_text())
+        entries["../outside.txt"] = {"present": False, "sha256": None, "mode": None}
+        manifest.write_text(json.dumps(entries))
+        self.place_paths({})
+        self.assertEqual(outside.read_text(), "keep")
+        self.assertFalse((self.tree / "a/f").exists())  # the run went on
+        self.assertTrue(self.logged("../outside.txt", "outside"), self.logs)
+        self.assertIn("../outside.txt", json.loads(manifest.read_text()))
+        self.place_paths({})
+
+    def test_a_created_directory_reached_through_a_symlink_is_not_removed(self):
+        self.place_paths({"d/sub/f": "x"})
+        outside = self.root / "outside"
+        (outside / "sub").mkdir(parents=True)
+        (self.tree / "d/sub/f").unlink()
+        (self.tree / "d/sub").rmdir()
+        (self.tree / "d").rmdir()
+        os.symlink(outside, self.tree / "d")
+        self.place_paths({})
+        self.assertTrue((outside / "sub").is_dir())
+        self.assertTrue(self.logged("d/sub", "symlink", "skipped"), self.logs)
+
+    def test_a_crash_between_the_two_store_files_still_removes_the_new_directories_later(self):
+        real = layers.write_atomic
+        for name in (layers.MANIFEST, layers.CREATED_DIRS):
+            with self.subTest(crash_at=name):
+                shutil.rmtree(self.tree)
+                self.tree.mkdir()
+                shutil.rmtree(self.store, ignore_errors=True)
+                self.place_paths({"a/f": "x"})
+
+                def flaky(path, data, **kw):
+                    if path.name == name:
+                        raise KeyboardInterrupt("simulated interrupt")
+                    real(path, data, **kw)
+
+                with mock.patch.object(layers, "write_atomic", flaky):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.place_paths({"a/f": "x", "b/c/g": "y"})
+                self.place_paths({"a/f": "x", "b/c/g": "y"})
+                self.place_paths({})
+                self.assertFalse((self.tree / "b").exists())
+
+    def test_a_created_directory_under_a_symlink_loop_is_skipped_and_the_run_goes_on(self):
+        self.place_paths({"d/sub/f": "x"})
+        (self.tree / "d/sub/f").unlink()
+        (self.tree / "d/sub").rmdir()
+        (self.tree / "d").rmdir()
+        os.symlink("d", self.tree / "d")  # d -> d
+        self.place_paths({"b/g": "y"})
+        self.assertEqual((self.tree / "b/g").read_text(), "y")
+        self.assertTrue(self.logged("d/sub", "skipped"), self.logs)
+
+    def test_a_missing_manifest_deletes_nothing_and_says_so(self):
+        self.place_paths({"a/f": "x"})
+        shutil.rmtree(self.store)
+        self.place_paths({})
+        self.assertTrue((self.tree / "a/f").exists())
+        self.assertTrue(self.logged("manifest"), self.logs)
+
+    def test_an_unreadable_manifest_deletes_nothing_and_says_so(self):
+        self.place_paths({"a/f": "x"})
+        (self.store / layers.MANIFEST).write_text("{not json")
+        with self.assertRaisesRegex(layers.LayerError, "manifest"):
+            self.place_paths({})
+        self.assertTrue((self.tree / "a/f").exists())
+        self.assertTrue(self.logged("manifest"), self.logs)
+
+    def test_a_store_from_before_created_dirs_still_removes_the_emptied_directories(self):
+        (self.tree / "a").mkdir()
+        (self.tree / "a/up.cc").write_text("upstream")
+        self.place_paths({"a/up.cc": "changed", "a/new/deep/f": "x", "x/y/f": "z"})
+        (self.store / layers.CREATED_DIRS).unlink()
+        self.place_paths({"a/up.cc": "changed"})
+        self.assertFalse((self.tree / "a/new").exists())
+        self.assertFalse((self.tree / "x").exists())
+        self.assertEqual((self.tree / "a/up.cc").read_text(), "changed")
+        # "a" held an upstream file, so it is not taken for a directory a layer created.
+        self.assertEqual(json.loads((self.store / layers.CREATED_DIRS).read_text()), [])
+        self.assertTrue(self.logged(layers.CREATED_DIRS), self.logs)
+
+    def test_a_recorded_directory_that_empties_is_removed_by_a_run_with_nothing_else_to_do(self):
+        self.place_paths({"a/f": "x"})
+        (self.tree / "a/user.txt").write_text("a user's file")
+        self.place_paths({})
+        self.assertTrue((self.tree / "a").is_dir())  # it still held a file
+        (self.tree / "a/user.txt").unlink()
+        self.place_paths({})
+        self.assertFalse((self.tree / "a").exists())
+        self.assertEqual(json.loads((self.store / layers.CREATED_DIRS).read_text()), [])
+
+    def test_a_store_from_before_created_dirs_is_seeded_once_by_a_run_with_nothing_else_to_do(self):
+        self.place_paths({"a/f": "x"})
+        (self.store / layers.CREATED_DIRS).unlink()
+        self.place_paths({"a/f": "x"})
+        self.assertEqual(json.loads((self.store / layers.CREATED_DIRS).read_text()), ["a"])
+        self.logs.clear()
+        self.place_paths({"a/f": "x"})
+        self.assertFalse(self.logged(layers.CREATED_DIRS), self.logs)
+
+    def test_a_missing_created_dirs_file_is_logged(self):
+        self.place_paths({"a/f": "x"})
+        shutil.rmtree(self.store)
+        self.place_paths({"a/f": "x"})
+        self.assertTrue(self.logged(layers.CREATED_DIRS), self.logs)
+
+    def test_an_unreadable_created_dirs_file_is_named_as_such(self):
+        self.place_paths({"a/f": "x"})
+        (self.store / layers.CREATED_DIRS).write_text("[not json")
+        with self.assertRaises(layers.LayerError) as caught:
+            self.place_paths({})
+        self.assertIn(layers.CREATED_DIRS, str(caught.exception))
+        self.assertNotIn("manifest", str(caught.exception))
+        self.assertTrue((self.tree / "a/f").exists())
 
 
 if __name__ == "__main__":
