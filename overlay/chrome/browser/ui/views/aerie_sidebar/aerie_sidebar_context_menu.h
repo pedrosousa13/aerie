@@ -36,8 +36,9 @@ class Widget;
 // sleep. Close tab follows the pinned-close setting for a Pinned or Favorites
 // tab. Rename and, only when the tab has a name of its own, Reset name follow
 // the section items (issue #145), then the folder items (issue #181) and, for a
-// Today tab with more than one Workspace, "Move to workspace" (issue #351). The menu is the views menu, so the keyboard works as in every menu:
-// arrows, Enter and Esc.
+// Today tab with more than one Workspace, "Move to workspace" (issue #351).
+// The menu is the views menu, so the keyboard works as in every menu: arrows,
+// Enter and Esc.
 class AerieSidebarContextMenu : public views::MenuDelegate {
  public:
   // The commands of the menu. The "Move to folder" list opens a menu of its

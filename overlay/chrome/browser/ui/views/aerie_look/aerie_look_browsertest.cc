@@ -471,8 +471,6 @@ IN_PROC_BROWSER_TEST_F(AerieLookBrowserTest, ThemeAndModeSurviveARestart) {
   EXPECT_EQ(fade().finished_count(), 0);
 }
 
-}  // namespace
-
 // The look of each Workspace (issue #351). The window draws the Workspace it
 // shows: its own theme and mode beat the global default, "default" shows the
 // global one, and a switch between two looks crossfades the whole chrome with
@@ -644,3 +642,5 @@ IN_PROC_BROWSER_TEST_F(AerieLookWorkspaceBrowserTest,
   SwitchTo(work_);
   EXPECT_FALSE(fade().running());
 }
+
+}  // namespace

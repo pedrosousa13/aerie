@@ -27,8 +27,9 @@ class Widget;
 
 // Where the effective look (issue #185) gets its inputs. The rule is the pure
 // function aerie::tokens::ResolveEffectiveLook(); this file reads the inputs:
-// the global prefs, the record of the Workspace the window shows and the native theme, whose
-// dark, contrast and forced-colours state the operating system fills in.
+// the global prefs, the record of the Workspace the window shows and the
+// native theme, whose dark, contrast and forced-colours state the operating
+// system fills in.
 namespace aerie_look {
 
 // `widget` may be null. When it is not, and the Workspace has no mode of its

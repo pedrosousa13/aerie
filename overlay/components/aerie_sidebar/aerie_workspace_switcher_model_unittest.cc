@@ -148,14 +148,14 @@ std::vector<std::string> TargetIds(const std::vector<WorkspaceEntry>& targets) {
 
 // The single-Workspace rule: with one Workspace the menu has no "Move to
 // workspace".
-TEST(MoveToWorkspaceTest, HiddenWithOneWorkspace) {
+TEST(AerieMoveToWorkspaceTest, HiddenWithOneWorkspace) {
   EXPECT_TRUE(
       MoveToWorkspaceTargets(Entries(1), Section::kToday, {"ws0"}).empty());
 }
 
 // With two or more, the list is every other Workspace, in the user's order,
 // with its name.
-TEST(MoveToWorkspaceTest, ListsEveryOtherWorkspaceInOrder) {
+TEST(AerieMoveToWorkspaceTest, ListsEveryOtherWorkspaceInOrder) {
   const std::vector<WorkspaceEntry> targets =
       MoveToWorkspaceTargets(Entries(4), Section::kToday, {"ws2"});
   EXPECT_EQ(TargetIds(targets),
@@ -168,7 +168,7 @@ TEST(MoveToWorkspaceTest, ListsEveryOtherWorkspaceInOrder) {
 
 // The menu of a selection (issue #265) offers the move for all its tabs: every
 // Workspace that not all of them are in already.
-TEST(MoveToWorkspaceTest, WorksOnAMultiSelection) {
+TEST(AerieMoveToWorkspaceTest, WorksOnAMultiSelection) {
   EXPECT_EQ(TargetIds(MoveToWorkspaceTargets(Entries(3), Section::kToday,
                                              {"ws1", "ws1", "ws1"})),
             (std::vector<std::string>{"ws0", "ws2"}));
@@ -184,7 +184,7 @@ TEST(MoveToWorkspaceTest, WorksOnAMultiSelection) {
 // tab in the target and the old one closed), which a Pinned tab and a Favorite
 // are not: their menus have no "Move to workspace", and nor does an empty
 // selection.
-TEST(MoveToWorkspaceTest, OnlyTodayTabsMove) {
+TEST(AerieMoveToWorkspaceTest, OnlyTodayTabsMove) {
   EXPECT_TRUE(
       MoveToWorkspaceTargets(Entries(3), Section::kPinned, {"ws0"}).empty());
   EXPECT_TRUE(
