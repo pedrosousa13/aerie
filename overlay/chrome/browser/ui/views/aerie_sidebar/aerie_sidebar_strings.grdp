@@ -897,10 +897,10 @@
   <message name="IDS_AERIE_WORKSPACE_SWITCHER_NAME" desc="Accessible name of the group of Workspace buttons in their own row of the sidebar, just above its bottom bar (issue #349). A Workspace is a named group of tabs with its own logins and site data, for example Personal or Work. One button per Workspace; the selected one is the Workspace the window shows.">
     Workspaces
   </message>
-  <message name="IDS_AERIE_WORKSPACE_NEW" desc="Label, tooltip and accessible name of the button after the Workspace buttons at the bottom of the sidebar that makes a new Workspace (issue #349). A Workspace is a named group of tabs with its own logins and site data.">
+  <message name="IDS_AERIE_WORKSPACE_NEW" desc="Label, tooltip and accessible name of the button after the Workspace buttons, in their own row of the sidebar just above its bottom bar, that makes a new Workspace (issue #349). A Workspace is a named group of tabs with its own logins and site data.">
     New workspace
   </message>
-  <message name="IDS_AERIE_WORKSPACE_NEW_FULL" desc="Tooltip of the New workspace button at the bottom of the sidebar when it is turned off because the user has the most Workspaces there can be (issue #349). The number is that most, always more than one.">
+  <message name="IDS_AERIE_WORKSPACE_NEW_FULL" desc="Tooltip of the New workspace button, in the Workspace row just above the sidebar bottom bar, when it is turned off because the user has the most Workspaces there can be (issue #349). The number is that most, always more than one.">
     You have <ph name="COUNT">$1<ex>9</ex></ph> workspaces, the most there can be
   </message>
   <message name="IDS_AERIE_WORKSPACE_DEFAULT_NAME" desc="Name given to a Workspace that the New workspace button makes, before the user renames it (issue #349). The number counts the Workspaces, so the second one is Workspace 2; it moves on past a number another Workspace's name already holds.">
