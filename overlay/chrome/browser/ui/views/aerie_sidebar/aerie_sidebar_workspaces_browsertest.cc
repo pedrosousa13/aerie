@@ -72,6 +72,7 @@
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animation_element.h"
 #include "ui/compositor/layer_animator.h"
+#include "ui/compositor/test/layer_animator_test_controller.h"
 #include "ui/events/event.h"
 #include "ui/events/event_utils.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -608,10 +609,27 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   EXPECT_EQ(outgoing->GetTargetTransform().To2dTranslation().x(),
             sidebar()->workspace_pane()->width());
   EXPECT_TRUE(incoming->GetTargetTransform().IsIdentity());
-  // When it ends, the copy is gone and the pane is back in place.
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return !sidebar()->pane_slide_running(); }));
+  // Step both animators past the slide's duration (a step to exactly the
+  // duration can fall short by a few microseconds): the pane is back in place
+  // and no layer animates a transform any more. The copy can already be gone
+  // if the slide's timer fired, so it is read again.
+  const base::TimeDelta past_the_end =
+      base::Milliseconds(aerie::tokens::GetDurationMs(
+          aerie::tokens::MotionDuration::kWorkspaceSwitch, false)) +
+      base::Milliseconds(50);
+  ui::LayerAnimatorTestController incoming_controller(incoming->GetAnimator());
+  incoming_controller.StartThreadedAnimationsIfNeeded();
+  incoming_controller.Step(past_the_end);
+  if (ui::Layer* copy = sidebar()->outgoing_pane_layer_for_testing()) {
+    ui::LayerAnimatorTestController outgoing_controller(copy->GetAnimator());
+    outgoing_controller.StartThreadedAnimationsIfNeeded();
+    outgoing_controller.Step(past_the_end);
+    EXPECT_EQ(copy->transform().To2dTranslation().x(),
+              sidebar()->workspace_pane()->width());
+  }
   EXPECT_TRUE(incoming->transform().IsIdentity());
+  EXPECT_TRUE(
+      LayersAnimating(root, ui::LayerAnimationElement::TRANSFORM).empty());
 }
 
 // A restored archived tab goes back to its own Workspace, and the window
