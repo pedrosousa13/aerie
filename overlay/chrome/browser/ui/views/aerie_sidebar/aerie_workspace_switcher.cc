@@ -270,7 +270,7 @@ void AerieWorkspaceSwitcher::Update(
           kAddIcon,
           SkColorSetA(palette.text_muted,
                       base::ClampRound<SkAlpha>(
-                          aerie::tokens::kMotionOpacityDisabled * 255)),
+                          aerie::tokens::kOpacityDisabled * 255)),
           aerie::tokens::kSizeIcon));
   AerieSidebarFocusRing::Get(new_button_)->SetColor(palette.accent);
   InvalidateLayout();

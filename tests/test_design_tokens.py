@@ -127,7 +127,8 @@ class FlatTokenNamesTest(unittest.TestCase):
 
     def test_every_numeric_flat_token_has_a_constant(self):
         for group in ("size", "radius", "space", "type", "motion-duration", "motion-distance", "motion-scale",
-                      "motion-opacity", "motion-timing", "motion-ratio", "motion-spring", "tint"):
+                      "motion-opacity", "motion-timing", "motion-ratio", "motion-spring", "tint",
+                      "opacity"):
             for name, tok in self.data[group].items():
                 if isinstance(tok.get("value"), str):
                     continue

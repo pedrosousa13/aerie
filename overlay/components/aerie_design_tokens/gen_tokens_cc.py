@@ -6,7 +6,7 @@ The build runs it as the GN action tokens_header. Everything in the header is co
 allocation and no animation object is built at startup (ADR 0007).
 
 What the header holds
-  * a constant for every size, radius, space, type, tint and motion-* token: kSizeSidebarWidth,
+  * a constant for every size, radius, space, type, tint, opacity and motion-* token: kSizeSidebarWidth,
     kMotionDurationFast, ... A token with a `reduced` value also gets kMotionDurationFastReduced.
   * colour and shadow tokens per mode (kColorTextLight, kColorTextDark; a token with one value has no suffix).
   * easing: cubic-bezier tokens as four floats, the spring tokens as stiffness, damping, mass plus the curve sampled

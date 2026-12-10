@@ -439,7 +439,7 @@ button.rule-glyph:hover{background:color-mix(in srgb,var(--ws-accent) 16%,transp
 .sw i{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.35);transition:transform var(--aerie-motion-duration-switch) var(--aerie-motion-easing-standard)}
 .sw[aria-checked=true]{background:var(--ws-accent)}
 .sw[aria-checked=true] i{transform:translateX(12px)}
-.sw:disabled{opacity:var(--aerie-motion-opacity-disabled)}
+.sw:disabled{opacity:var(--aerie-opacity-disabled)}
 .sh-banner{margin:0 0 8px;padding:7px 10px;border-radius:var(--aerie-radius-md);background:color-mix(in srgb,#F5A524 18%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,#F5A524 40%,transparent);color:var(--aerie-color-text);font-size:var(--aerie-type-size-label);line-height:var(--aerie-type-line-label)}
 .rule{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;align-items:center;gap:6px;margin-bottom:6px}
 .rule.off .chip,.rule.off .rv,.rules.alloff .rule .chip,.rules.alloff .rule .rv{opacity:.5}

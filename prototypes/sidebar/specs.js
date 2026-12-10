@@ -742,6 +742,7 @@ const GROUP_NOTE = {
   shadow: 'Elevation. Shadows are static: they switch with state, they are never animated.',
   radius: 'Corner radii.', space: 'Spacing scale in px. Padding and gaps use these steps only.', type: 'Type scale and weights. Family is system-ui so the UI matches the OS.',
   size: 'Fixed dimensions: sidebar, rows, tiles, hit areas, focus ring.',
+  opacity: 'Opacities of static states, such as a control that is turned off.',
   'motion-duration': 'Duration tokens. See the motion spec for where each is used.', 'motion-easing': 'Easing curves. Springs are CSS linear() samples of the native spring.',
   'motion-spring': 'Native spring parameters (Views LayerAnimator / gfx::SpringAnimation). The CSS linear() curves approximate them.',
   'motion-distance': 'Distances and thresholds.', 'motion-scale': 'Scales.', 'motion-opacity': 'Opacities.', 'motion-timing': 'Delays and hold times.', 'motion-ratio': 'Ratios and speeds.',
@@ -786,6 +787,9 @@ function typeSection() {
 function sizeSection() {
   const g = Specs.T.size, bars = ['sidebar-width', 'sidebar-min', 'sidebar-max', 'rail-width', 'row-height-comfortable', 'row-height-compact', 'tile-comfortable', 'tile-compact', 'rail-tile', 'hot-zone', 'indent'];
   return `<p class="muted">${GROUP_NOTE.size}</p>${bars.filter(k => g[k]).map(k => `<div class="scale-row" style="grid-template-columns:200px 70px minmax(0,1fr)"><span>${code('size-' + k)}</span><span class="mono">${g[k].value}${unit(g[k])}</span><div class="bar" style="width:${g[k].value}px;height:${k.includes('height') || k.includes('tile') ? Math.min(g[k].value, 44) : 10}px"></div></div>`).join('')}<div style="height:14px"></div>${groupTable('size')}`;
+}
+function opacitySection() {
+  return `<p class="muted">${GROUP_NOTE.opacity}</p>${groupTable('opacity')}`;
 }
 function motionSection() {
   const ms = Specs.groups().filter(g => g.startsWith('motion-'));
@@ -846,7 +850,7 @@ async function main() {
   Specs.chrome('tokens.html');
   const S = [
     ['pipeline', 'Token pipeline', pipelineSection()],
-    ['color', 'Colour', colorSection(), 'color'], ['shadow', 'Shadow', shadowSection(), 'shadow'], ['radius', 'Radius', radiusSection(), 'radius'], ['space', 'Spacing', spaceSection(), 'space'], ['type', 'Type', typeSection(), 'type'], ['size', 'Size', sizeSection(), 'size'], ['tint', 'Tint', `<p class="muted">${GROUP_NOTE.tint}</p>${groupTable('tint')}`, 'tint'],
+    ['color', 'Colour', colorSection(), 'color'], ['shadow', 'Shadow', shadowSection(), 'shadow'], ['radius', 'Radius', radiusSection(), 'radius'], ['space', 'Spacing', spaceSection(), 'space'], ['type', 'Type', typeSection(), 'type'], ['size', 'Size', sizeSection(), 'size'], ['opacity', 'Opacity', opacitySection(), 'opacity'], ['tint', 'Tint', `<p class="muted">${GROUP_NOTE.tint}</p>${groupTable('tint')}`, 'tint'],
     ['motion', 'Motion', motionSection(), 'motion-*'],
     ['presets', 'Workspace presets', presetSection(), 'workspace'],
     ['themes', 'Theme catalogue', themeSection(), 'theme'],
