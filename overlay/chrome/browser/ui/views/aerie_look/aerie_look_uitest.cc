@@ -5,8 +5,8 @@
 // Reduced motion and the theme change (issue #185): with the operating
 // system's flag or the app's own preference on, a change in Settings applies at
 // once and no animation is created. A Workspace switch between two looks (issue
-// #351) still crossfades under reduced motion, over 140 ms (the reduced value of
-// `motion-duration-xslow`) instead of 380 ms.
+// #351) still crossfades under reduced motion, over the reduced value of
+// `motion-duration-xslow` instead of its full value.
 
 #include <optional>
 #include <string>
@@ -124,9 +124,10 @@ IN_PROC_BROWSER_TEST_P(AerieLookReducedMotionUiTest,
 }
 
 // A switch to a Workspace with another look crossfades even under reduced
-// motion: one opacity fade of the snapshot, over 140 ms, and nothing moves.
+// motion: one opacity fade of the snapshot, over the reduced value of
+// `motion-duration-xslow`, and nothing moves.
 IN_PROC_BROWSER_TEST_P(AerieLookReducedMotionUiTest,
-                       AWorkspaceSwitchFadesOver140ms) {
+                       AWorkspaceSwitchFadesOverTheReducedXslow) {
   auto* service = aerie_tab_model::TabModelServiceFactory::GetForProfile(
       browser()->GetProfile());
   ASSERT_TRUE(service);
