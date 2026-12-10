@@ -6,13 +6,13 @@
 
 #include <utility>
 
-#include "base/i18n/case_conversion.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "cc/paint/paint_flags.h"
 #include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_focus_ring.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_badge.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/aerie_design_tokens/aerie_tokens.h"
 #include "components/aerie_sidebar/aerie_workspace_switcher_model.h"
@@ -38,13 +38,6 @@ constexpr int kRingWidth = aerie::tokens::kSizeWorkspaceIconRingWidth;
 constexpr int kRingGap = aerie::tokens::kSizeWorkspaceIconRingGap;
 // The button holds the disc and, around it, the gap and the ring.
 constexpr int kIconButtonSize = kIconSize + 2 * (kRingGap + kRingWidth);
-
-std::u16string Initial(const std::u16string& name) {
-  if (name.empty()) {
-    return std::u16string();
-  }
-  return base::i18n::ToUpper(name.substr(0, 1));
-}
 
 constexpr int kShortcutModifiers = ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN;
 
@@ -110,7 +103,7 @@ class AerieWorkspaceSwitcher::IconButton : public views::Button {
              const aerie_sidebar::SidebarPalette& palette)
       : views::Button(std::move(callback)),
         id_(entry.id),
-        initial_(Initial(entry.name)),
+        initial_(AerieWorkspaceBadge::InitialOf(entry.name)),
         accent_(entry.accent),
         on_accent_(entry.on_accent),
         selected_(selected) {

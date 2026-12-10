@@ -9,6 +9,9 @@
 #include <string>
 #include <vector>
 
+#include <optional>
+
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_badge.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -58,6 +61,10 @@ class AerieSidebarArchivePanel : public views::BubbleDialogDelegate,
     // Every archived tab, newest first.
     virtual std::vector<aerie_tab_model::ArchivedRow> ArchivedRows() const = 0;
     virtual std::u16string WorkspaceName(
+        const std::string& workspace_id) const = 0;
+    // The badge of Workspace `workspace_id` (issue #351); empty with one
+    // Workspace or for one that is gone.
+    virtual std::optional<AerieWorkspaceBadge::Data> WorkspaceBadge(
         const std::string& workspace_id) const = 0;
     // The pref value of the timeout: "12h", "24h", "7d" or "never".
     virtual std::string ArchiveAfter() const = 0;
@@ -174,6 +181,7 @@ class AerieSidebarArchiveRow : public views::Button {
  public:
   AerieSidebarArchiveRow(const aerie_tab_model::ArchivedRow& row,
                          const std::u16string& workspace_name,
+                         const std::optional<AerieWorkspaceBadge::Data>& badge,
                          const aerie_sidebar::SidebarPalette& palette,
                          PressedCallback callback,
                          AerieSidebarArchivePanel* panel);
@@ -182,6 +190,8 @@ class AerieSidebarArchiveRow : public views::Button {
   const aerie_tab_model::ArchivedRow& archived() const { return row_; }
   const std::u16string& title() const { return title_text_; }
   const std::u16string& workspace() const { return workspace_text_; }
+  // The Workspace badge before the Workspace's name, or null.
+  AerieWorkspaceBadge* workspace_badge() const { return badge_; }
 
   // views::Button:
   bool OnKeyPressed(const ui::KeyEvent& event) override;
@@ -194,6 +204,7 @@ class AerieSidebarArchiveRow : public views::Button {
   const aerie_tab_model::ArchivedRow row_;
   std::u16string title_text_;
   std::u16string workspace_text_;
+  raw_ptr<AerieWorkspaceBadge> badge_ = nullptr;
   aerie_sidebar::SidebarPalette palette_;
   const raw_ptr<AerieSidebarArchivePanel> panel_;
 };

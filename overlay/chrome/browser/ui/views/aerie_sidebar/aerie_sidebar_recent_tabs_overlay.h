@@ -8,6 +8,9 @@
 #include <string>
 #include <vector>
 
+#include <optional>
+
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_badge.h"
 #include "base/memory/raw_ptr.h"
 #include "components/aerie_sidebar/aerie_sidebar_palette.h"
 #include "ui/base/metadata/metadata_header_macros.h"
@@ -35,6 +38,8 @@ class AerieRecentTabCard : public views::View {
     // Empty when there is no snapshot. In memory only, never from disk, and
     // never of a private tab (AerieSidebarRecentTabs enforces both).
     gfx::ImageSkia snapshot;
+    // The tab's Workspace badge (issue #351); empty with one Workspace.
+    std::optional<AerieWorkspaceBadge::Data> workspace;
   };
 
   explicit AerieRecentTabCard(const aerie_sidebar::SidebarPalette& palette);
@@ -55,6 +60,8 @@ class AerieRecentTabCard : public views::View {
   bool snapshot_shown() const { return !snapshot_.isNull(); }
   // True while the favicon is drawn in the footer.
   bool favicon_shown() const { return favicon_->GetVisible(); }
+  // The Workspace badge at the end of the title, or null when it has none.
+  AerieWorkspaceBadge* workspace_badge() const { return badge_; }
 
   // views::View:
   gfx::Size CalculatePreferredSize(
@@ -73,6 +80,7 @@ class AerieRecentTabCard : public views::View {
   raw_ptr<views::ImageView> placeholder_ = nullptr;
   raw_ptr<views::Label> title_ = nullptr;
   raw_ptr<views::Label> site_ = nullptr;
+  raw_ptr<AerieWorkspaceBadge> badge_ = nullptr;
 };
 
 // The row of cards, on a floating card of its own with the sidebar's peek

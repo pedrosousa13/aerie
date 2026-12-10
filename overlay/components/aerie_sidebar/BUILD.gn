@@ -152,17 +152,18 @@ source_set("pane_strip") {
 }
 
 # The Workspace switcher's next, previous and numbered picks, the
-# single-Workspace rule and the cap (issue #349). No views.
+# single-Workspace rule and the cap (issue #349), and the "Move to workspace"
+# list of a tab's menu (issue #351). No views.
 source_set("workspace_switcher") {
   sources = [
     "aerie_workspace_switcher_model.cc",
     "aerie_workspace_switcher_model.h",
   ]
-  public_deps = [ "//base" ]
-  deps = [
-    "//components/aerie_design_tokens:tokens",
+  public_deps = [
+    "//base",
     "//components/aerie_tab_model",
   ]
+  deps = [ "//components/aerie_design_tokens:tokens" ]
 }
 
 # The keys and the stagger of the Pinned and Today trees with folders (issue #181).

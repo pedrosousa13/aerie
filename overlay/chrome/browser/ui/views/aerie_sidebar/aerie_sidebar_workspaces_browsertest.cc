@@ -10,7 +10,10 @@
 // two tab-list panes animate a transform; a restored archived tab goes back to
 // its Workspace, or stays in the window's when its own is gone; the tabs of a
 // Workspace the window does not show load nothing at startup; and removing a
-// Workspace leaves nothing behind.
+// Workspace leaves nothing behind. "Move to workspace" in a tab's menu and in
+// the menu of a selection (issue #351): hidden with one Workspace, and a move
+// lands the tabs at the end of the target's Today as new tabs in its partition.
+// The Workspace badge on the Recent tabs cards and the Archive rows only.
 
 #include <optional>
 #include <set>
@@ -38,9 +41,15 @@
 #include "chrome/browser/ui/color/aerie/aerie_color_mixer.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/aerie_frame/frame_tint_view.h"
+#include "chrome/browser/ui/views/aerie_look/sidebar_look_controller.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_archive_button.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_archive_controller.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_archive_panel.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_context_menu.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_recent_tabs.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_recent_tabs_overlay.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_view.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_badge.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_switcher.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
@@ -50,10 +59,12 @@
 #include "components/aerie_sidebar/aerie_sidebar_prefs.h"
 #include "components/aerie_tab_model/archive.h"
 #include "components/aerie_tab_model/folder_tree.h"
+#include "components/aerie_tab_model/pinned_tabs.h"
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/aerie_tab_model/tab_model_types.h"
 #include "components/aerie_workspaces/workspace_id.h"
 #include "components/aerie_workspaces/workspace_list.h"
+#include "components/aerie_workspaces/workspace_partition.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
@@ -81,6 +92,8 @@
 #include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/image_button.h"
+#include "ui/views/controls/menu/menu_item_view.h"
+#include "ui/views/controls/menu/submenu_view.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/test/button_test_api.h"
 #include "ui/views/test/views_test_utils.h"
@@ -602,10 +615,18 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   ui::Layer* root = browser_view()->GetWidget()->GetLayer();
   EXPECT_EQ(LayersAnimating(root, ui::LayerAnimationElement::TRANSFORM),
             (std::set<ui::Layer*>{incoming, outgoing}));
-  // A transform only: no opacity moves. Home comes before Work, so the strip
-  // moves right by one pane width.
-  EXPECT_TRUE(
-      LayersAnimating(root, ui::LayerAnimationElement::OPACITY).empty());
+  // A transform only: no pane's opacity moves. The one layer that fades is the
+  // copy of the whole window that the look crossfade keeps (issue #351), as
+  // the two Workspaces have different colours. Home comes before Work, so the
+  // strip moves right by one pane width.
+  ui::Layer* look_copy = browser_view()
+                             ->frame_tint_view_for_testing()
+                             ->look_controller()
+                             ->crossfade_for_testing()
+                             .snapshot_layer_for_testing();
+  ASSERT_TRUE(look_copy);
+  EXPECT_EQ(LayersAnimating(root, ui::LayerAnimationElement::OPACITY),
+            (std::set<ui::Layer*>{look_copy}));
   EXPECT_EQ(outgoing->GetTargetTransform().To2dTranslation().x(),
             sidebar()->workspace_pane()->width());
   EXPECT_TRUE(incoming->GetTargetTransform().IsIdentity());
@@ -872,4 +893,225 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   // Tab from an icon that is not the selected one leaves the switcher too.
   press(ui::VKEY_TAB, ui::EF_NONE);
   EXPECT_EQ(focus->GetFocusedView(), switcher->new_button());
+}
+
+// "Move to workspace" (issue #351).
+using MenuCommand = AerieSidebarContextMenu::Command;
+
+// The Workspace whose storage partition `contents` runs in; nullopt for the
+// default partition.
+std::optional<std::string> PartitionWorkspaceOf(content::WebContents* contents) {
+  return aerie_workspaces::AerieWorkspacePartition::WorkspaceIdOf(
+      contents->GetSiteInstance()
+          ->GetSecurityPrincipal()
+          .GetStoragePartitionConfig());
+}
+
+// The single-Workspace rule: a tab's menu has no "Move to workspace" with one
+// Workspace. With two, the list has the other one, by name.
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       MoveToWorkspaceIsHiddenWithOneWorkspace) {
+  const std::string tab = OpenIn(home_, "/title1.html");
+  sidebar()->ShowRowContextMenuForTesting(tab);
+  ASSERT_TRUE(sidebar()->context_menu());
+  EXPECT_FALSE(sidebar()->context_menu()->item(MenuCommand::kMoveToWorkspaceList));
+  EXPECT_TRUE(sidebar()->context_menu()->item(MenuCommand::kClose));
+  sidebar()->CloseContextMenuForTesting();
+
+  const std::string work = AddWorkspace("Work");
+  sidebar()->ShowRowContextMenuForTesting(tab);
+  AerieSidebarContextMenu* menu = sidebar()->context_menu();
+  ASSERT_TRUE(menu);
+  views::MenuItemView* list = menu->item(MenuCommand::kMoveToWorkspaceList);
+  ASSERT_TRUE(list);
+  EXPECT_TRUE(menu->IsCommandEnabled(MenuCommand::kMoveToWorkspaceList));
+  ASSERT_TRUE(list->HasSubmenu());
+  ASSERT_EQ(list->GetSubmenu()->GetMenuItems().size(), 1u);
+  EXPECT_EQ(list->GetSubmenu()->GetMenuItems()[0]->title(), u"Work");
+  EXPECT_EQ(menu->WorkspaceIdForCommand(
+                AerieSidebarContextMenu::MoveToWorkspaceCommand(0)),
+            work);
+  sidebar()->CloseContextMenuForTesting();
+}
+
+// A move through the menu: the tab lands at the end of the target Workspace's
+// Today as a new tab made in that Workspace's partition, and the old tab, with
+// its WebContents, is closed: nothing is re-parented (ADR 0006, constraint 2).
+// The window stays on the Workspace it shows.
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       MoveThroughTheMenuLandsAtTheEndOfTheTargetsToday) {
+  const std::string work = AddWorkspace("Work");
+  const std::string work_tab = OpenIn(work, "/title3.html");
+  const std::string moving = OpenIn(home_, "/title1.html");
+  const std::string staying = OpenIn(home_, "/title2.html");
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+  // The rows of home without the tab that moves: the window's first tab and
+  // `staying`.
+  std::vector<std::string> rows_after = TodayRows();
+  std::erase(rows_after, moving);
+  ASSERT_EQ(rows_after.size(), 2u);
+  tabs::TabInterface* old_tab = service_->adapter()->TabForRecord(moving);
+  ASSERT_TRUE(old_tab);
+  content::WebContents* old_contents = old_tab->GetContents();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return old_contents->GetLastCommittedURL().path() == "/title1.html";
+  }));
+  ASSERT_EQ(PartitionWorkspaceOf(old_contents), home_);
+  content::WebContentsDestroyedWatcher destroyed(old_contents);
+
+  sidebar()->ShowRowContextMenuForTesting(moving);
+  AerieSidebarContextMenu* menu = sidebar()->context_menu();
+  ASSERT_TRUE(menu);
+  ASSERT_EQ(menu->WorkspaceIdForCommand(
+                AerieSidebarContextMenu::MoveToWorkspaceCommand(0)),
+            work);
+  menu->ExecuteCommand(AerieSidebarContextMenu::MoveToWorkspaceCommand(0));
+  sidebar()->CloseContextMenuForTesting();
+  destroyed.Wait();
+
+  // The old record is gone; the window still shows home, without the tab.
+  EXPECT_EQ(model()->GetTab(moving), nullptr);
+  EXPECT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+  ASSERT_TRUE(base::test::RunUntil([&] { return TodayRows() == rows_after; }));
+
+  // The target's Today ends with the new tab.
+  const std::vector<std::string> work_today = aerie_tab_model::SectionTabIds(
+      *model(), Section::kToday, work);
+  ASSERT_EQ(work_today.size(), 2u);
+  EXPECT_EQ(work_today[0], work_tab);
+  const std::string landed = work_today[1];
+  EXPECT_NE(landed, moving);
+  tabs::TabInterface* new_tab = service_->adapter()->TabForRecord(landed);
+  ASSERT_TRUE(new_tab);
+  content::WebContents* new_contents = new_tab->GetContents();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return new_contents->GetLastCommittedURL().path() == "/title1.html";
+  }));
+  EXPECT_EQ(PartitionWorkspaceOf(new_contents), work);
+  EXPECT_EQ(model()->GetTab(landed)->workspace_id, work);
+  // The window never selects a tab of another Workspace.
+  EXPECT_EQ(ActiveTabWorkspace(), home_);
+}
+
+// The menu of a selection (issue #265) moves every selected tab, in order, to
+// the end of the target's Today. The selected tab is one of them: the window
+// selects a tab of the Workspace it shows instead.
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       MoveToWorkspaceWorksOnASelection) {
+  const std::string work = AddWorkspace("Work");
+  const std::string first = OpenIn(home_, "/title1.html");
+  const std::string second = OpenIn(home_, "/title2.html");
+  const std::string third = OpenIn(home_, "/title3.html");
+  ASSERT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+  // A move reopens the address a tab shows: let the pages commit.
+  for (const std::string& id : {first, second, third}) {
+    tabs::TabInterface* tab = service_->adapter()->TabForRecord(id);
+    ASSERT_TRUE(tab);
+    ASSERT_TRUE(content::WaitForLoadStop(tab->GetContents()));
+  }
+  // The selected tab is `third`; a Shift+click on `second` selects both. The
+  // rows are there first (the window's first tab and the three).
+  ASSERT_EQ(service_->adapter()->RecordIdForTab(strip()->GetActiveTab()),
+            third);
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return sidebar()->row_count() == 4u; }));
+  sidebar()->SelectRangeTo(second);
+  ASSERT_EQ(sidebar()->selected_ids(),
+            (std::vector<std::string>{second, third}));
+
+  sidebar()->ShowRowContextMenuForTesting(second);
+  AerieSidebarContextMenu* menu = sidebar()->context_menu();
+  ASSERT_TRUE(menu);
+  ASSERT_TRUE(menu->item(MenuCommand::kMoveToWorkspaceList));
+  ASSERT_EQ(menu->WorkspaceIdForCommand(
+                AerieSidebarContextMenu::MoveToWorkspaceCommand(0)),
+            work);
+  menu->ExecuteCommand(AerieSidebarContextMenu::MoveToWorkspaceCommand(0));
+  sidebar()->CloseContextMenuForTesting();
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !model()->GetTab(second) && !model()->GetTab(third);
+  }));
+  EXPECT_TRUE(sidebar()->selected_ids().empty());
+  const std::vector<std::string> work_today = aerie_tab_model::SectionTabIds(
+      *model(), Section::kToday, work);
+  ASSERT_EQ(work_today.size(), 2u);
+  std::vector<std::string> paths;
+  for (const std::string& id : work_today) {
+    tabs::TabInterface* tab = service_->adapter()->TabForRecord(id);
+    ASSERT_TRUE(tab);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return !tab->GetContents()->GetLastCommittedURL().is_empty();
+    }));
+    EXPECT_EQ(PartitionWorkspaceOf(tab->GetContents()), work);
+    paths.emplace_back(tab->GetContents()->GetLastCommittedURL().path());
+  }
+  EXPECT_EQ(paths, (std::vector<std::string>{"/title2.html", "/title3.html"}));
+  // The window selected the tab of home it used last of those that stay.
+  EXPECT_EQ(sidebar()->ActiveWorkspaceId(), home_);
+  EXPECT_EQ(service_->adapter()->RecordIdForTab(strip()->GetActiveTab()),
+            first);
+}
+
+// The Workspace badge (issue #351): the Workspace's icon and colour on the rows
+// of the lists that mix Workspaces, the Recent tabs cards (#269) and the
+// Archive panel (#183), and nowhere in the sidebar itself. With one Workspace
+// nothing mixes, and no list has a badge.
+IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
+                       TheBadgeShowsInRecentTabsAndTheArchiveOnly) {
+  OpenIn(home_, "/title1.html");
+  OpenIn(home_, "/title2.html");
+  // One Workspace: no badge on a card.
+  ASSERT_TRUE(PressKey(ui::VKEY_TAB, ui::EF_CONTROL_DOWN));
+  ASSERT_TRUE(sidebar()->recent_tabs()->overlay());
+  ASSERT_GE(sidebar()->recent_tabs()->overlay()->card_count(), 2u);
+  EXPECT_FALSE(sidebar()->recent_tabs()->overlay()->card_at(0)->workspace_badge());
+  sidebar()->recent_tabs()->CancelForTesting();
+
+  const std::string work = AddWorkspace("Work");
+  ASSERT_TRUE(PressKey(ui::VKEY_TAB, ui::EF_CONTROL_DOWN));
+  AerieSidebarRecentTabsOverlay* overlay = sidebar()->recent_tabs()->overlay();
+  ASSERT_TRUE(overlay);
+  for (size_t i = 0; i < overlay->card_count(); ++i) {
+    AerieWorkspaceBadge* badge = overlay->card_at(i)->workspace_badge();
+    ASSERT_TRUE(badge) << "card " << i;
+    EXPECT_EQ(badge->data().workspace_id, home_);
+    EXPECT_EQ(badge->data().name, u"Personal");
+    EXPECT_TRUE(badge->GetVisible());
+  }
+  sidebar()->recent_tabs()->CancelForTesting();
+
+  // The Archive holds tabs of both Workspaces; each row has its own badge.
+  const std::string work_tab = OpenIn(work, "/title3.html");
+  const std::string home_tab = OpenIn(home_, "/simple_page.html");
+  aerie_tab_model::TabArchiver* archiver =
+      aerie_tab_model::TabArchiverFactory::GetForProfile(
+          browser()->GetProfile());
+  ASSERT_TRUE(archiver);
+  for (const std::string& id : {work_tab, home_tab}) {
+    tabs::TabInterface* live = service_->adapter()->TabForRecord(id);
+    ASSERT_TRUE(live);
+    ASSERT_TRUE(content::WaitForLoadStop(live->GetContents()));
+    ASSERT_TRUE(archiver->Archive(live));
+  }
+  sidebar()->archive()->Attach();
+  views::test::ButtonTestApi(sidebar()->archive_button())
+      .NotifyClick(ui::MouseEvent(ui::EventType::kMousePressed, gfx::Point(),
+                                  gfx::Point(), base::TimeTicks::Now(),
+                                  ui::EF_LEFT_MOUSE_BUTTON,
+                                  ui::EF_LEFT_MOUSE_BUTTON));
+  AerieSidebarArchivePanel* panel = sidebar()->archive()->panel();
+  ASSERT_TRUE(panel);
+  std::set<std::string> badged;
+  for (AerieSidebarArchiveRow* row : panel->rows()) {
+    AerieWorkspaceBadge* badge = row->workspace_badge();
+    ASSERT_TRUE(badge);
+    EXPECT_EQ(badge->data().workspace_id, row->archived().workspace_id);
+    badged.insert(badge->data().workspace_id);
+  }
+  EXPECT_EQ(badged, (std::set<std::string>{home_, work}));
+  panel->ClosePanel(false);
+
+  // The sidebar's own lists show one Workspace: no badge anywhere in them.
+  EXPECT_FALSE(FindDescendant<AerieWorkspaceBadge>(sidebar()));
 }

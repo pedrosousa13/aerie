@@ -146,6 +146,14 @@ int FirstPosition(const TabModel& model,
                   const std::string& parent_folder_id,
                   std::string_view workspace_id = {});
 
+// The position that puts an item after every child of `parent_folder_id`
+// (empty: of the section itself) of Workspace `workspace_id`: the end of the
+// list. Where a tab moved to another Workspace lands (issue #351).
+int LastPosition(const TabModel& model,
+                 Section section,
+                 const std::string& parent_folder_id,
+                 std::string_view workspace_id = {});
+
 // --- Edits ---
 
 // Makes an empty manual folder named `name`, expanded, at the top of

@@ -16,6 +16,7 @@
 #include "base/task/thread_pool.h"
 #include "base/time/default_clock.h"
 #include "base/time/default_tick_clock.h"
+#include "chrome/browser/aerie_tab_model/browser_workspace_tabs.h"
 #include "chrome/browser/aerie_tab_model/pinned_tabs_controller.h"
 #include "chrome/browser/aerie_tab_model/restore_pass.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
@@ -264,13 +265,21 @@ bool TabModelService::SwitchWorkspace(BrowserWindowInterface* browser,
       !model_.SetActiveWorkspace(browser->GetSessionID().id(), id)) {
     return false;
   }
+  SelectInWorkspace(browser, id, /*leaving=*/{});
+  return true;
+}
+
+void TabModelService::SelectInWorkspace(BrowserWindowInterface* browser,
+                                        const std::string& id,
+                                        const std::set<std::string>& leaving) {
   // The tab of the Workspace that the window used last.
   TabStripModel* strip = browser->GetTabStripModel();
   int best = TabStripModel::kNoTab;
   base::TimeTicks best_time;
   for (int i = 0; i < strip->count(); ++i) {
     tabs::TabInterface* tab = strip->GetTabAtIndex(i);
-    if (WorkspaceOfTab(tab) != id) {
+    if (WorkspaceOfTab(tab) != id ||
+        leaving.contains(adapter_->RecordIdForTab(tab))) {
       continue;
     }
     const base::TimeTicks used =
@@ -283,7 +292,7 @@ bool TabModelService::SwitchWorkspace(BrowserWindowInterface* browser,
   }
   if (best != TabStripModel::kNoTab) {
     strip->ActivateTabAt(best);
-    return true;
+    return;
   }
   // No tab of the Workspace in this window: a New Tab page in its partition,
   // as chrome::NewTab makes one (no opener, no referrer).
@@ -293,7 +302,37 @@ bool TabModelService::SwitchWorkspace(BrowserWindowInterface* browser,
   params.storage_partition_config =
       aerie_workspaces::AerieWorkspacePartition::ConfigFor(profile_, id);
   Navigate(&params);
-  return true;
+}
+
+std::vector<std::string> TabModelService::MoveTabsToWorkspace(
+    BrowserWindowInterface* browser,
+    const std::vector<std::string>& record_ids,
+    const std::string& workspace_id) {
+  std::vector<std::string> moved;
+  if (!browser || ForWorkspaceWindow(browser) != this ||
+      !WorkspaceExists(workspace_id)) {
+    return moved;
+  }
+  // The window stays on the Workspace it shows. When the selected tab is one
+  // that leaves, another tab of that Workspace is selected first (or a New
+  // Tab page made there), so the new tab is made in the background and the
+  // window never selects a tab of another Workspace.
+  const std::set<std::string> leaving(record_ids.begin(), record_ids.end());
+  tabs::TabInterface* active = browser->GetTabStripModel()->GetActiveTab();
+  if (active && leaving.contains(adapter_->RecordIdForTab(active))) {
+    SelectInWorkspace(browser, active_workspace_id(browser), leaving);
+  }
+  // Each tab in turn, so they land at the end of the target's Today in the
+  // order they had: a new tab in the target partition, then the old one
+  // closes (WorkspaceTabs::MoveToWorkspace).
+  BrowserWorkspaceTabs tabs(this, browser);
+  for (const std::string& id : record_ids) {
+    const std::string new_id = tabs.tabs().MoveToWorkspace(id, workspace_id);
+    if (!new_id.empty()) {
+      moved.push_back(new_id);
+    }
+  }
+  return moved;
 }
 
 std::string TabModelService::AddWorkspace(const std::string& name,

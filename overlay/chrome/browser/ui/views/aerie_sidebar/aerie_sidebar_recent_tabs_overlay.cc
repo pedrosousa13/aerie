@@ -73,6 +73,15 @@ void AerieRecentTabCard::SetContent(const Content& content) {
   placeholder_->SetImage(content.favicon);
   placeholder_->SetImageSize(gfx::Size(kPlaceholderIcon, kPlaceholderIcon));
   placeholder_->SetVisible(snapshot_.isNull());
+  if (badge_) {
+    RemoveChildViewT(badge_.ExtractAsDangling());
+  }
+  if (content.workspace) {
+    badge_ = AddChildView(
+        std::make_unique<AerieWorkspaceBadge>(*content.workspace));
+    // The card's name says the title and the site; the badge's own name says
+    // the Workspace.
+  }
   GetViewAccessibility().SetName(l10n_util::GetStringFUTF16(
       IDS_AERIE_RECENT_TABS_CARD_NAME, content.title, content.site));
   InvalidateLayout();
@@ -119,8 +128,16 @@ void AerieRecentTabCard::Layout(PassKey) {
   const int title_h = title_->GetPreferredSize().height();
   favicon_->SetBoundsRect(gfx::Rect(
       kCardPadding, footer_y + (title_h - icon) / 2, icon, icon));
+  // The Workspace badge ends the title line.
+  int title_right = width() - kCardPadding;
+  if (badge_) {
+    title_right -= icon;
+    badge_->SetBoundsRect(
+        gfx::Rect(title_right, footer_y + (title_h - icon) / 2, icon, icon));
+    title_right -= kFooterGap;
+  }
   title_->SetBoundsRect(
-      gfx::Rect(text_x, footer_y, width() - text_x - kCardPadding, title_h));
+      gfx::Rect(text_x, footer_y, title_right - text_x, title_h));
   site_->SetBoundsRect(gfx::Rect(text_x, footer_y + title_h,
                                  width() - text_x - kCardPadding,
                                  site_->GetPreferredSize().height()));

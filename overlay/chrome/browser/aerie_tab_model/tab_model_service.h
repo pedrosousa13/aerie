@@ -96,6 +96,19 @@ class TabModelService : public KeyedService, public TabModelObserver {
   // partition. False, and nothing happens, for an unknown id or the Workspace
   // that is active already.
   bool SwitchWorkspace(BrowserWindowInterface* browser, const std::string& id);
+  // "Move to workspace" from the sidebar's menus (issue #351, ADR 0006
+  // constraint 2): each Today tab of `record_ids`, in that order, becomes a new
+  // tab at the end of Today of Workspace `workspace_id`, made in its partition,
+  // and the old tab closes; nothing of the page is carried over. The window
+  // does not switch: when its selected tab leaves, another tab of the
+  // Workspace it shows is selected first (or a New Tab page opens there).
+  // Returns the new record ids; a tab that cannot move (unknown, not in
+  // Today, already there) is skipped. Nothing moves in a window with no
+  // Workspaces or to a Workspace that does not exist.
+  std::vector<std::string> MoveTabsToWorkspace(
+      BrowserWindowInterface* browser,
+      const std::vector<std::string>& record_ids,
+      const std::string& workspace_id);
   // The Workspace of `tab`: its record's, else its partition's. Empty for a
   // tab in no Workspace.
   std::string WorkspaceOfTab(tabs::TabInterface* tab) const;
@@ -191,6 +204,12 @@ class TabModelService : public KeyedService, public TabModelObserver {
   // watched new tab's page to the auto-filing controller.
   void OnTabChanged(const std::string& record_id, tabs::TabInterface* tab);
 
+  // Selects the tab of Workspace `id` that `browser` used last, leaving out
+  // the records of `leaving`, or opens a New Tab page in its partition when
+  // the window has none.
+  void SelectInWorkspace(BrowserWindowInterface* browser,
+                         const std::string& id,
+                         const std::set<std::string>& leaving);
   // The one place a Workspace is added through: lists it, and the next start
   // must not remove the directory of a Workspace that is back.
   void ListWorkspace(const aerie_workspaces::WorkspaceId& workspace_id);

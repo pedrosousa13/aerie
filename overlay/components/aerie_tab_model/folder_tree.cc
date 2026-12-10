@@ -188,6 +188,18 @@ int FirstPosition(const TabModel& model,
   return TopPosition(model, section, parent_folder_id, workspace_id);
 }
 
+int LastPosition(const TabModel& model,
+                 Section section,
+                 const std::string& parent_folder_id,
+                 std::string_view workspace_id) {
+  ChildMap all =
+      BuildChildMap(model, section,
+                    WorkspaceOf(model, workspace_id, parent_folder_id), false,
+                    [](const std::string&) { return true; });
+  const std::vector<Child>& children = all[parent_folder_id];
+  return children.empty() ? 0 : children.back().position + 1;
+}
+
 int Depth(const TabModel& model, const std::string& folder_id) {
   int depth = 0;
   const FolderRecord* folder = model.GetFolder(folder_id);

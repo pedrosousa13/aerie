@@ -271,6 +271,9 @@
   <message name="IDS_AERIE_SIDEBAR_MOVE_TO_FOLDER" desc="Item of the context menu of a tab in the sidebar. It opens a list of the folders; choosing one puts the tab in that folder.">
     Move to folder
   </message>
+  <message name="IDS_AERIE_SIDEBAR_MOVE_TO_WORKSPACE" desc="Item of the context menu of a tab in the Today section of the sidebar, and of several selected tabs there (issue #351). It opens a list of the user's other Workspaces; choosing one moves the tabs to the end of that Workspace's Today list. A Workspace is a named group of tabs with its own logins and site data, for example Personal or Work, so the page opens again there, logged in as that Workspace. The item is not there when the user has one Workspace.">
+    Move to workspace
+  </message>
   <message name="IDS_AERIE_SIDEBAR_MOVE_OUT_OF_FOLDER" desc="Item of the context menu of a tab in a folder in the sidebar. It moves the tab out of the folder, to the place next to the folder.">
     Move out of folder
   </message>
@@ -911,5 +914,11 @@
   </message>
   <message name="IDS_AERIE_WORKSPACE_SWITCHED" desc="Said by a screen reader after the window switched to another Workspace (issue #349).">
     <ph name="WORKSPACE">$1<ex>Work</ex></ph> workspace
+  </message>
+  <message name="IDS_AERIE_SIDEBAR_MOVED_TO_WORKSPACE" desc="Said by a screen reader after the user moved tabs to another Workspace from the context menu of the sidebar (issue #351). The tabs leave the list on screen, so this says where they went. A Workspace is a named group of tabs with its own logins and site data.">
+    Moved to <ph name="WORKSPACE">$1<ex>Work</ex></ph>
+  </message>
+  <message name="IDS_AERIE_WORKSPACE_BADGE_NAME" desc="Accessible name and tooltip of the small Workspace badge (a disc in the Workspace colour with its first letter) on a row of a list that holds tabs of several Workspaces: the Archive panel and the Ctrl+Tab recent tabs cards (issue #351). It names the Workspace the tab belongs to.">
+    In <ph name="WORKSPACE">$1<ex>Work</ex></ph>
   </message>
 </grit-part>

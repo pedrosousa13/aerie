@@ -21,6 +21,7 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_archive_controller.h"
+#include "chrome/browser/ui/views/aerie_sidebar/aerie_workspace_badge.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_context_menu.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_folder_controller.h"
 #include "chrome/browser/ui/views/aerie_sidebar/aerie_sidebar_regions.h"
@@ -362,6 +363,20 @@ class AerieSidebarView : public views::View,
   bool OnTabCycleKey(const ui::Accelerator& accelerator);
   // Switches the window to Workspace `id`, as a click on its icon does.
   void SwitchToWorkspace(const std::string& id);
+  // The Workspace badge (issue #351) of Workspace `workspace_id`, drawn in that
+  // Workspace's own look as its switcher icon is; of the Workspace of `tab`.
+  // Empty in a window with no Workspaces, with one Workspace (nothing mixes
+  // then) and for an unknown Workspace.
+  std::optional<AerieWorkspaceBadge::Data> WorkspaceBadgeFor(
+      const std::string& workspace_id) const override;
+  std::optional<AerieWorkspaceBadge::Data> WorkspaceBadgeOfTab(
+      tabs::TabInterface* tab) const;
+  // "Move to workspace" (issue #351): each tab of `tab_ids` (Today records of
+  // the shown Workspace) becomes a new tab at the end of Today of Workspace
+  // `workspace_id`, made in its partition, and the old tab closes
+  // (TabModelService::MoveTabsToWorkspace). The window stays where it is.
+  void MoveTabsToWorkspace(const std::vector<std::string>& tab_ids,
+                           const std::string& workspace_id);
   // "New workspace": a Workspace with the defaults ("Workspace N", the next
   // preset), and the window switches to it. Refused at the cap.
   void CreateWorkspace();
@@ -994,6 +1009,12 @@ class AerieSidebarView : public views::View,
   // Workspaces (issue #349).
   class WorkspaceKeys;
   void UpdateWorkspaceSwitcher();
+  // The "Move to workspace" list of the menu of the tabs `tab_ids` in
+  // `section` (aerie_sidebar::MoveToWorkspaceTargets): empty in a window with
+  // no Workspaces, with one Workspace and outside Today.
+  std::vector<AerieSidebarContextMenu::WorkspaceTarget> MoveToWorkspaceItems(
+      aerie_tab_model::Section section,
+      const std::vector<std::string>& tab_ids) const;
   // The switcher's picks over the Workspaces in order, from `active_id`.
   aerie_sidebar::WorkspaceSwitcherModel SwitcherModel(
       const std::string& active_id) const;

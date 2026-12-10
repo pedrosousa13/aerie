@@ -34,6 +34,13 @@ AerieSidebarContextMenu::Command AerieSidebarContextMenu::MoveToFolderCommand(
                               static_cast<int>(index));
 }
 
+// static
+AerieSidebarContextMenu::Command AerieSidebarContextMenu::MoveToWorkspaceCommand(
+    size_t index) {
+  return static_cast<Command>(Id(Command::kMoveToWorkspaceBase) +
+                              static_cast<int>(index));
+}
+
 AerieSidebarContextMenu::AerieSidebarContextMenu(Options options,
                                                  CommandCallback on_command)
     : options_(std::move(options)), on_command_(std::move(on_command)) {
@@ -145,6 +152,7 @@ void AerieSidebarContextMenu::BuildTabItems() {
           l10n_util::GetStringUTF16(IDS_AERIE_SIDEBAR_MOVE_OUT_OF_FOLDER));
     }
   }
+  AppendMoveToWorkspace();
   if (options_.stop_rule.shown) {
     root_->AppendMenuItem(
         Id(Command::kStopRuleMatching),
@@ -218,6 +226,7 @@ void AerieSidebarContextMenu::BuildSelectionItems() {
       }
     }
   }
+  AppendMoveToWorkspace();
   root_->AppendSeparator();
   // Only a Today tab archives; a Pinned or Favorite tab follows the pinned-close
   // setting instead.
@@ -237,6 +246,35 @@ void AerieSidebarContextMenu::BuildSelectionItems() {
   root_->AppendMenuItem(
       Id(Command::kClearSelection),
       l10n_util::GetStringUTF16(IDS_AERIE_SIDEBAR_CLEAR_SELECTION));
+}
+
+void AerieSidebarContextMenu::AppendMoveToWorkspace() {
+  if (options_.move_workspaces.empty()) {
+    return;
+  }
+  views::MenuItemView* list = root_->AppendSubMenu(
+      Id(Command::kMoveToWorkspaceList),
+      l10n_util::GetStringUTF16(IDS_AERIE_SIDEBAR_MOVE_TO_WORKSPACE));
+  for (size_t i = 0; i < options_.move_workspaces.size(); ++i) {
+    list->AppendMenuItem(Id(MoveToWorkspaceCommand(i)),
+                         options_.move_workspaces[i].label);
+  }
+}
+
+int AerieSidebarContextMenu::WorkspaceIndexOf(Command command) const {
+  const int index = Id(command) - Id(Command::kMoveToWorkspaceBase);
+  if (index < 0 || Id(command) >= Id(Command::kMoveToFolderBase) ||
+      index >= static_cast<int>(options_.move_workspaces.size())) {
+    return -1;
+  }
+  return index;
+}
+
+std::string AerieSidebarContextMenu::WorkspaceIdForCommand(
+    Command command) const {
+  const int index = WorkspaceIndexOf(command);
+  return index < 0 ? std::string()
+                   : options_.move_workspaces[index].workspace_id;
 }
 
 bool AerieSidebarContextMenu::IsOpen() const {
@@ -314,6 +352,9 @@ bool AerieSidebarContextMenu::HasCommand(Command command) const {
     return IsTabLike() && Id(command) - Id(Command::kMoveToFolderBase) <
                               static_cast<int>(options_.move_targets.size());
   }
+  if (Id(command) >= Id(Command::kMoveToWorkspaceBase)) {
+    return IsTabLike() && WorkspaceIndexOf(command) >= 0;
+  }
   switch (command) {
     case Command::kNewFolder:
       return options_.target == Target::kTab
@@ -333,6 +374,8 @@ bool AerieSidebarContextMenu::HasCommand(Command command) const {
     case Command::kMoveToFolderList:
       // The parent of the list: it has to be enabled for the list to open.
       return IsTabLike() && !options_.move_targets.empty();
+    case Command::kMoveToWorkspaceList:
+      return IsTabLike() && !options_.move_workspaces.empty();
     case Command::kSleepTab:
     case Command::kClose:
       return IsTabLike();
@@ -365,6 +408,7 @@ bool AerieSidebarContextMenu::HasCommand(Command command) const {
       return options_.target == Target::kClear;
     case Command::kBackToPinned:
       return options_.away_from_pinned && options_.section == Section::kPinned;
+    case Command::kMoveToWorkspaceBase:
     case Command::kMoveToFolderBase:
       break;
   }

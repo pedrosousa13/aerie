@@ -35,8 +35,8 @@ class Widget;
 // Sleep tab is disabled, with the reason in its tooltip, when the tab cannot
 // sleep. Close tab follows the pinned-close setting for a Pinned or Favorites
 // tab. Rename and, only when the tab has a name of its own, Reset name follow
-// the section items (issue #145); later slices add the folder items to this
-// menu. The menu is the views menu, so the keyboard works as in every menu:
+// the section items (issue #145), then the folder items (issue #181) and, for a
+// Today tab with more than one Workspace, "Move to workspace" (issue #351). The menu is the views menu, so the keyboard works as in every menu:
 // arrows, Enter and Esc.
 class AerieSidebarContextMenu : public views::MenuDelegate {
  public:
@@ -81,11 +81,20 @@ class AerieSidebarContextMenu : public views::MenuDelegate {
     // "Keep loaded" (issue #267): a check item in a tab's menu. A kept tab never
     // sleeps on the idle timer and never auto-archives.
     kKeepLoaded = 24,
+    // "Move to workspace" (issue #351): the parent of the list of Workspaces.
+    // Its entries are `kMoveToWorkspaceBase` plus their index in
+    // Options::move_workspaces (see MoveToWorkspaceCommand); there are at most
+    // aerie_tab_model::kMaxWorkspaces of them, so they end below the folders.
+    kMoveToWorkspaceList = 25,
+    kMoveToWorkspaceBase = 90,
     kMoveToFolderBase = 100,
   };
 
   // The command of the "Move to folder" entry for `Options::move_targets[index]`.
   static Command MoveToFolderCommand(size_t index);
+  // The command of the "Move to workspace" entry for
+  // `Options::move_workspaces[index]`.
+  static Command MoveToWorkspaceCommand(size_t index);
 
   // True while the menu is on screen (the auto-hide peek keeps the sidebar open
   // for it, issue #184), and a callback for when it closes.
@@ -108,6 +117,12 @@ class AerieSidebarContextMenu : public views::MenuDelegate {
     kSelection,
     // The Clear button of the Today header (issue #266).
     kClear,
+  };
+
+  // An entry of the "Move to workspace" list: a Workspace and its name.
+  struct WorkspaceTarget {
+    std::string workspace_id;
+    std::u16string label;
   };
 
   struct MoveTarget {
@@ -160,6 +175,11 @@ class AerieSidebarContextMenu : public views::MenuDelegate {
     std::vector<MoveTarget> move_targets;
     // A tab that is in a folder: "Move out of folder".
     ItemState move_out;
+    // A Today tab, or a selection of them, with more than one Workspace
+    // (issue #351): the "Move to workspace" list
+    // (aerie_sidebar::MoveToWorkspaceTargets). Empty: the menu has no such
+    // item.
+    std::vector<WorkspaceTarget> move_workspaces;
     // A tab that a folder rule filed (issue #139): "Stop this rule matching this
     // tab".
     ItemState stop_rule;
@@ -197,6 +217,9 @@ class AerieSidebarContextMenu : public views::MenuDelegate {
   // The folder that the "Move to folder" entry `command` stands for, or an
   // empty string.
   std::string FolderIdForCommand(Command command) const;
+  // The Workspace that the "Move to workspace" entry `command` stands for, or
+  // an empty string.
+  std::string WorkspaceIdForCommand(Command command) const;
 
   // The menu items, for tests. Null when the menu does not have the item.
   views::MenuItemView* sleep_item() const;
@@ -225,6 +248,10 @@ class AerieSidebarContextMenu : public views::MenuDelegate {
   bool HasCommand(Command command) const;
   void BuildTabItems();
   void BuildSelectionItems();
+  // "Move to workspace" and its list, when the options have a list.
+  void AppendMoveToWorkspace();
+  // -1 when `command` is not a "Move to workspace" entry.
+  int WorkspaceIndexOf(Command command) const;
   bool IsTabLike() const {
     return options_.target == Target::kTab ||
            options_.target == Target::kSelection;

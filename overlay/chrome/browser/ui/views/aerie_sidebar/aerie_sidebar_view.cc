@@ -3519,6 +3519,12 @@ void AerieSidebarView::ShowRowContextMenu(
       options.move_targets.push_back(std::move(target));
     }
   }
+  // A row of a smart folder has no "Move to workspace" either: the real row
+  // has it.
+  if (!aerie_tab_model::ParseSmartRowId(tab_id)) {
+    options.move_workspaces =
+        MoveToWorkspaceItems(record->section, {record->id});
+  }
   // While rows are selected, the menu of another row can extend the selection
   // to it or end it, which is also the way for a screen reader (issue #265).
   if (!selection_.empty()) {
@@ -3643,6 +3649,13 @@ void AerieSidebarView::OnContextCommand(
       }
       break;
     default: {
+      const std::string workspace =
+          context_menu_ ? context_menu_->WorkspaceIdForCommand(command)
+                        : std::string();
+      if (!workspace.empty()) {
+        MoveTabsToWorkspace({RealTabId(tab_id)}, workspace);
+        break;
+      }
       const std::string folder =
           context_menu_ ? context_menu_->FolderIdForCommand(command)
                         : std::string();
@@ -4461,6 +4474,7 @@ void AerieSidebarView::ShowSelectionContextMenu(
       options.move_targets.push_back(std::move(target));
     }
   }
+  options.move_workspaces = MoveToWorkspaceItems(*section, ids);
   context_menu_ = std::make_unique<AerieSidebarContextMenu>(
       std::move(options),
       base::BindRepeating(&AerieSidebarView::OnSelectionCommand,
@@ -4563,6 +4577,15 @@ void AerieSidebarView::OnSelectionCommand(
       return;
     }
     default: {
+      const std::string workspace =
+          context_menu_ ? context_menu_->WorkspaceIdForCommand(command)
+                        : std::string();
+      if (!workspace.empty()) {
+        // The rows leave the list: the selection goes with them.
+        ResetSelection();
+        MoveTabsToWorkspace(ids, workspace);
+        return;
+      }
       const std::string folder =
           context_menu_ ? context_menu_->FolderIdForCommand(command)
                         : std::string();
@@ -4730,6 +4753,83 @@ void AerieSidebarView::SwitchToWorkspace(const std::string& id) {
   if (aerie_tab_model::TabModelService* service = WorkspaceService()) {
     service->SwitchWorkspace(browser_, id);
   }
+}
+
+std::optional<AerieWorkspaceBadge::Data> AerieSidebarView::WorkspaceBadgeFor(
+    const std::string& workspace_id) const {
+  if (!model_ || !WorkspaceService() || model_->workspaces().size() < 2) {
+    return std::nullopt;
+  }
+  const aerie_tab_model::Workspace* workspace =
+      model_->GetWorkspace(workspace_id);
+  if (!workspace) {
+    return std::nullopt;
+  }
+  const ui::NativeTheme& native_theme =
+      GetWidget() ? *GetNativeTheme()
+                  : *ui::NativeTheme::GetInstanceForNativeUi();
+  const aerie::tokens::EffectiveLook look = aerie_look::ComputeEffectiveLook(
+      *browser_->GetProfile()->GetPrefs(), workspace, native_theme,
+      GetWidget());
+  const aerie_sidebar::SidebarPalette palette =
+      aerie_sidebar::ResolveSidebarPalette(
+          look.theme, look.mode, aerie_look::WorkspaceColour(workspace));
+  AerieWorkspaceBadge::Data data;
+  data.workspace_id = workspace->id;
+  data.name = base::UTF8ToUTF16(workspace->name);
+  data.accent = palette.accent;
+  data.on_accent = palette.on_accent;
+  return data;
+}
+
+std::optional<AerieWorkspaceBadge::Data> AerieSidebarView::WorkspaceBadgeOfTab(
+    tabs::TabInterface* tab) const {
+  aerie_tab_model::TabModelService* service = WorkspaceService();
+  return service && tab ? WorkspaceBadgeFor(service->WorkspaceOfTab(tab))
+                        : std::nullopt;
+}
+
+void AerieSidebarView::MoveTabsToWorkspace(
+    const std::vector<std::string>& tab_ids,
+    const std::string& workspace_id) {
+  aerie_tab_model::TabModelService* service = WorkspaceService();
+  const aerie_tab_model::Workspace* target =
+      model_ ? model_->GetWorkspace(workspace_id) : nullptr;
+  if (!service || !target) {
+    return;
+  }
+  const std::u16string name = base::UTF8ToUTF16(target->name);
+  if (service->MoveTabsToWorkspace(browser_, tab_ids, workspace_id).empty()) {
+    return;
+  }
+  GetViewAccessibility().AnnounceText(
+      l10n_util::GetStringFUTF16(IDS_AERIE_SIDEBAR_MOVED_TO_WORKSPACE, name));
+}
+
+std::vector<AerieSidebarContextMenu::WorkspaceTarget>
+AerieSidebarView::MoveToWorkspaceItems(
+    aerie_tab_model::Section section,
+    const std::vector<std::string>& tab_ids) const {
+  std::vector<AerieSidebarContextMenu::WorkspaceTarget> items;
+  if (!model_ || !WorkspaceService()) {
+    return items;
+  }
+  std::vector<aerie_sidebar::WorkspaceEntry> workspaces;
+  for (const aerie_tab_model::Workspace& workspace : model_->workspaces()) {
+    workspaces.push_back({workspace.id, workspace.name});
+  }
+  std::vector<std::string> tab_workspaces;
+  for (const std::string& id : tab_ids) {
+    if (const aerie_tab_model::TabRecord* record = model_->GetTab(id)) {
+      tab_workspaces.push_back(record->workspace_id);
+    }
+  }
+  for (aerie_sidebar::WorkspaceEntry& target :
+       aerie_sidebar::MoveToWorkspaceTargets(workspaces, section,
+                                             tab_workspaces)) {
+    items.push_back({std::move(target.id), base::UTF8ToUTF16(target.name)});
+  }
+  return items;
 }
 
 void AerieSidebarView::CreateWorkspace() {

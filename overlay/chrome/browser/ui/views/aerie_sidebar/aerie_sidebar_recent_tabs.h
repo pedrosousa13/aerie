@@ -87,6 +87,8 @@ class AerieSidebarRecentTabs : public TabStripModelObserver,
   void SetSnapshotSourceForTesting(SnapshotSource source) {
     snapshot_source_ = std::move(source);
   }
+  // Closes the cards without switching, as Esc does.
+  void CancelForTesting() { Cancel(); }
 
   // ui::AcceleratorTarget:
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override;

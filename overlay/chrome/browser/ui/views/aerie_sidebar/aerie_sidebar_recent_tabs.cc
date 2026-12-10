@@ -379,6 +379,7 @@ void AerieSidebarRecentTabs::FillCards() {
       content.site = SiteOf(tab->GetContents());
       content.favicon = aerie_sidebar::TabCardFavicon(tab->GetContents(), palette.popover_text);
       content.snapshot = SnapshotOf(tab);
+      content.workspace = host_->WorkspaceBadgeOfTab(tab);
     }
     if (content.title.empty()) {
       content.title = l10n_util::GetStringUTF16(IDS_AERIE_RECENT_TABS_UNTITLED);

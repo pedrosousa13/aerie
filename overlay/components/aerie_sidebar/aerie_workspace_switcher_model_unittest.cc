@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "components/aerie_tab_model/tab_model_types.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace aerie_sidebar {
@@ -123,6 +124,72 @@ TEST(WorkspaceSwitcherModelTest, IndexOfFindsAWorkspace) {
   WorkspaceSwitcherModel model(Ids(3), "ws0");
   EXPECT_EQ(model.IndexOf("ws2"), 2);
   EXPECT_EQ(model.IndexOf("nope"), -1);
+}
+
+
+// "Move to workspace" in a tab's menu (issue #351).
+using aerie_tab_model::Section;
+
+std::vector<WorkspaceEntry> Entries(int count) {
+  std::vector<WorkspaceEntry> entries;
+  for (int i = 0; i < count; ++i) {
+    entries.push_back({"ws" + std::to_string(i), "W" + std::to_string(i)});
+  }
+  return entries;
+}
+
+std::vector<std::string> TargetIds(const std::vector<WorkspaceEntry>& targets) {
+  std::vector<std::string> ids;
+  for (const WorkspaceEntry& target : targets) {
+    ids.push_back(target.id);
+  }
+  return ids;
+}
+
+// The single-Workspace rule: with one Workspace the menu has no "Move to
+// workspace".
+TEST(MoveToWorkspaceTest, HiddenWithOneWorkspace) {
+  EXPECT_TRUE(
+      MoveToWorkspaceTargets(Entries(1), Section::kToday, {"ws0"}).empty());
+}
+
+// With two or more, the list is every other Workspace, in the user's order,
+// with its name.
+TEST(MoveToWorkspaceTest, ListsEveryOtherWorkspaceInOrder) {
+  const std::vector<WorkspaceEntry> targets =
+      MoveToWorkspaceTargets(Entries(4), Section::kToday, {"ws2"});
+  EXPECT_EQ(TargetIds(targets),
+            (std::vector<std::string>{"ws0", "ws1", "ws3"}));
+  EXPECT_EQ(targets[0].name, "W0");
+  EXPECT_EQ(TargetIds(MoveToWorkspaceTargets(Entries(2), Section::kToday,
+                                             {"ws0"})),
+            (std::vector<std::string>{"ws1"}));
+}
+
+// The menu of a selection (issue #265) offers the move for all its tabs: every
+// Workspace that not all of them are in already.
+TEST(MoveToWorkspaceTest, WorksOnAMultiSelection) {
+  EXPECT_EQ(TargetIds(MoveToWorkspaceTargets(Entries(3), Section::kToday,
+                                             {"ws1", "ws1", "ws1"})),
+            (std::vector<std::string>{"ws0", "ws2"}));
+  EXPECT_EQ(TargetIds(MoveToWorkspaceTargets(Entries(3), Section::kToday,
+                                             {"ws0", "ws1"})),
+            (std::vector<std::string>{"ws0", "ws1", "ws2"}));
+  EXPECT_TRUE(
+      MoveToWorkspaceTargets(Entries(1), Section::kToday, {"ws0", "ws0"})
+          .empty());
+}
+
+// A move lands the tab in the target's Today (ADR 0006, constraint 2: a new
+// tab in the target and the old one closed), which a Pinned tab and a Favorite
+// are not: their menus have no "Move to workspace", and nor does an empty
+// selection.
+TEST(MoveToWorkspaceTest, OnlyTodayTabsMove) {
+  EXPECT_TRUE(
+      MoveToWorkspaceTargets(Entries(3), Section::kPinned, {"ws0"}).empty());
+  EXPECT_TRUE(
+      MoveToWorkspaceTargets(Entries(3), Section::kFavorite, {"ws0"}).empty());
+  EXPECT_TRUE(MoveToWorkspaceTargets(Entries(3), Section::kToday, {}).empty());
 }
 
 }  // namespace

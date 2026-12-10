@@ -79,8 +79,9 @@ class WorkspaceTabs {
                        const std::string& active_workspace);
 
   // Moves the tab of `tab_id` to `workspace_id`: a new tab loads the address in
-  // the target Workspace, takes the old tab's place as the active tab when the
-  // old one was, and the old tab is closed. Returns the new tab's record id.
+  // the target Workspace, at the end of its Today (issue #351), takes the old
+  // tab's place as the active tab when the old one was, and the old tab is
+  // closed. Returns the new tab's record id.
   // Returns an empty string, and changes nothing, for an unknown tab, a tab of
   // the Pinned or Favorites section, an invalid or missing Workspace, or the
   // Workspace the tab is in already.

@@ -7,6 +7,7 @@
 #include <optional>
 #include <utility>
 
+#include "components/aerie_tab_model/folder_tree.h"
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/aerie_tab_model/tab_model_types.h"
 #include "components/aerie_workspaces/workspace_partition.h"
@@ -95,6 +96,12 @@ std::string WorkspaceTabs::MoveToWorkspace(const std::string& tab_id,
     host_->CloseTab(new_id);
     return std::string();
   }
+  // The tab lands at the end of the target's Today (issue #351), after its
+  // folders too, whatever place the strip gave it.
+  model_->MoveTab(new_id, aerie_tab_model::Section::kToday, std::string(),
+                  aerie_tab_model::LastPosition(
+                      *model_, aerie_tab_model::Section::kToday, std::string(),
+                      workspace->value()));
   host_->CloseTab(tab_id);
   return new_id;
 }

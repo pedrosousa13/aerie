@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/functional/function_ref.h"
+#include "components/aerie_tab_model/tab_model_types.h"
 
 // What the Workspace switcher decides without a view (issue #349,
 // docs/sidebar-design.md, "Switcher" and "Switching"): which Workspace the
@@ -36,6 +37,24 @@ NewWorkspaceDefaults PickNewWorkspaceDefaults(
     const std::vector<std::string>& names,
     const std::vector<std::string>& colours,
     base::FunctionRef<std::string(int)> default_name);
+
+// A Workspace as a list shows it: its id and its name.
+struct WorkspaceEntry {
+  std::string id;
+  std::string name;
+};
+
+// The "Move to workspace" list of a tab's menu, or of the menu of a selection
+// (issues #351 and #265): the Workspaces of `workspaces` (in the user's order)
+// that not every tab is in already; `tab_workspaces` holds the Workspace of
+// each tab. Empty, so the menu has no such item, with one Workspace (the
+// single-Workspace rule), for no tab, and outside Today: a move makes a new tab
+// at the end of the target's Today and closes the old one (ADR 0006,
+// constraint 2), which a Pinned tab or a Favorite is not.
+std::vector<WorkspaceEntry> MoveToWorkspaceTargets(
+    const std::vector<WorkspaceEntry>& workspaces,
+    aerie_tab_model::Section section,
+    const std::vector<std::string>& tab_workspaces);
 
 class WorkspaceSwitcherModel {
  public:

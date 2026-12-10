@@ -12,6 +12,26 @@
 
 namespace aerie_sidebar {
 
+std::vector<WorkspaceEntry> MoveToWorkspaceTargets(
+    const std::vector<WorkspaceEntry>& workspaces,
+    aerie_tab_model::Section section,
+    const std::vector<std::string>& tab_workspaces) {
+  std::vector<WorkspaceEntry> targets;
+  if (workspaces.size() < 2 || tab_workspaces.empty() ||
+      section != aerie_tab_model::Section::kToday) {
+    return targets;
+  }
+  for (const WorkspaceEntry& workspace : workspaces) {
+    const bool all_there = std::ranges::all_of(
+        tab_workspaces,
+        [&](const std::string& id) { return id == workspace.id; });
+    if (!all_there) {
+      targets.push_back(workspace);
+    }
+  }
+  return targets;
+}
+
 WorkspaceSwitcherModel::WorkspaceSwitcherModel(std::vector<std::string> ids,
                                                std::string active_id)
     : ids_(std::move(ids)) {

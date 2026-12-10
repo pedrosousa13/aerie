@@ -93,6 +93,7 @@ std::u16string TitleOf(const aerie_tab_model::ArchivedRow& row) {
 AerieSidebarArchiveRow::AerieSidebarArchiveRow(
     const aerie_tab_model::ArchivedRow& row,
     const std::u16string& workspace_name,
+    const std::optional<AerieWorkspaceBadge::Data>& badge,
     const aerie_sidebar::SidebarPalette& palette,
     PressedCallback callback,
     AerieSidebarArchivePanel* panel)
@@ -128,6 +129,12 @@ AerieSidebarArchiveRow::AerieSidebarArchiveRow(
         aerie::tokens::kTypeSizeCaption -
         cleared_label->font_list().GetFontSize()));
     cleared_label->GetViewAccessibility().SetIsIgnored(true);
+  }
+  // The Workspace's badge (issue #351): the list holds tabs of every
+  // Workspace. The row's name already says the Workspace.
+  if (badge) {
+    badge_ = AddChildView(std::make_unique<AerieWorkspaceBadge>(*badge));
+    badge_->GetViewAccessibility().SetIsIgnored(true);
   }
   auto* workspace =
       AddChildView(std::make_unique<views::Label>(workspace_text_));
@@ -369,7 +376,8 @@ void AerieSidebarArchivePanel::BuildList() {
     headings_.push_back(heading);
     for (const auto& archived : section.rows) {
       auto* row = group->AddChildView(std::make_unique<AerieSidebarArchiveRow>(
-          archived, host_->WorkspaceName(archived.workspace_id), palette_,
+          archived, host_->WorkspaceName(archived.workspace_id),
+          host_->WorkspaceBadge(archived.workspace_id), palette_,
           views::Button::PressedCallback(), this));
       row->SetCallback(base::BindRepeating(
           &AerieSidebarArchivePanel::OnRowPressed, GetWeakPtr(),
