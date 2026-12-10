@@ -133,6 +133,7 @@ class AerieFrameBrowserTest : public InProcessBrowserTest {
 
   void SetColour(const std::string& colour) {
     model()->UpdateWorkspace(
+        model()->home_workspace_id(),
         [&](aerie_tab_model::Workspace& workspace) { workspace.colour = colour; });
   }
 

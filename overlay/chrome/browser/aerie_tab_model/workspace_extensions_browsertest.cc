@@ -290,7 +290,7 @@ class AerieWorkspaceExtensionsBrowserTest
   }
 
   // The id of the home Workspace: the Tab Model's own.
-  std::string HomeId() { return service_->model()->workspace().id; }
+  std::string HomeId() { return service_->model()->home_workspace().id; }
 
   // The tab updates that the extension reported for tab `tab_id`: how many, and
   // whether any of them showed the URL, the title or the icon of the page.

@@ -447,7 +447,7 @@ TEST_F(ArchiveTest, RowsAreNewestFirstAndSearchMatchesTitleAndAddress) {
   ASSERT_EQ(rows.size(), 2u);
   EXPECT_EQ(rows[0].id, b);
   EXPECT_EQ(rows[1].id, a);
-  EXPECT_EQ(rows[0].workspace_id, model_.workspace().id);
+  EXPECT_EQ(rows[0].workspace_id, model_.home_workspace().id);
 
   EXPECT_EQ(SearchArchive(rows, "").size(), 2u);
   EXPECT_EQ(SearchArchive(rows, "ALPHA").at(0).id, a);   // title and address

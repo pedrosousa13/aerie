@@ -73,7 +73,8 @@ std::optional<content::StoragePartitionConfig> PartitionForNewTab(
     }
   }
   const std::string workspace = aerie_workspaces::WorkspaceForNewTab(
-      SourceWorkspace(*service, params), service->active_workspace_id(),
+      SourceWorkspace(*service, params),
+      service->active_workspace_id(params.browser),
       service->workspace_exists_fn());
   return aerie_workspaces::AerieWorkspacePartition::ConfigFor(profile,
                                                               workspace);

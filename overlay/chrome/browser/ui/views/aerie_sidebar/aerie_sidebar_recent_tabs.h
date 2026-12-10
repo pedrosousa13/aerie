@@ -107,6 +107,8 @@ class AerieSidebarRecentTabs : public TabStripModelObserver,
   // overlay (aura only; elsewhere Esc is observed, and the page sees it too).
   class EscapeFilter;
 
+  // The Settings switch "Ctrl+Tab cycles recent tabs".
+  bool SwitcherOn() const;
   bool Start(bool backwards);
   void Commit();
   void Cancel();

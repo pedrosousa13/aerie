@@ -71,7 +71,8 @@ bool RestoreArchivedTab(TabModel& model,
     folder = nullptr;
   }
   // The archived record is no row, so it can be placed before it is restored.
-  const int position = FirstPosition(model, Section::kToday, folder_id);
+  const int position =
+      FirstPosition(model, Section::kToday, folder_id, tab->workspace_id);
   if (!model.MoveTab(id, Section::kToday, folder_id, position)) {
     return false;
   }

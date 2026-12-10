@@ -707,6 +707,7 @@ class AerieSidebarPaletteBrowserTest : public AerieSidebarBrowserTest {
         browser()->GetProfile())
         ->model()
         ->UpdateWorkspace(
+            aerie_tab_model::kDefaultWorkspaceId,
             [&](aerie_tab_model::Workspace& w) { w.colour = colour; });
   }
   SkColor BackgroundOf(AerieSidebarRowView* row) {

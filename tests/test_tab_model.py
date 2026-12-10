@@ -176,10 +176,15 @@ class ModelShapeTest(unittest.TestCase):
             self.assertRegex(self.TYPES, rf"\b{field}\b")
 
     def test_the_default_workspace_is_personal_dusk_default_default(self):
-        text = code(COMPONENT / "tab_model.cc")
-        for line in ('workspace_.name = "Personal";', 'workspace_.colour = "dusk";',
-                     'workspace_.theme = "default";', 'workspace_.mode = "default";'):
-            self.assertIn(line, text)
+        # The home Workspace is made by NewWorkspace, which gives every new
+        # Workspace its icon, theme and mode (#349).
+        self.assertIn('Workspace home = NewWorkspace("Personal", "dusk");',
+                      code(COMPONENT / "tab_model.cc"))
+        factory = code(COMPONENT / "tab_model_types.cc").split(
+            "Workspace NewWorkspace(")[1].split("\n}\n")[0]
+        for line in ('workspace.icon = "ring";', 'workspace.theme = "default";',
+                     'workspace.mode = "default";'):
+            self.assertIn(line, factory)
 
     def test_the_theme_mode_and_section_names_are_persisted_values(self):
         self.assertEqual(re.findall(r'return "(\w+)";', code(COMPONENT / "tab_model_types.cc")

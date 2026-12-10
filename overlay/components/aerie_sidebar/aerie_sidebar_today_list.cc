@@ -105,7 +105,19 @@ TodayList::~TodayList() {
 }
 
 std::vector<std::string> TodayList::Compute() const {
-  return aerie_tab_model::SectionTabIds(*model_, section_);
+  return aerie_tab_model::SectionTabIds(*model_, section_, workspace_id_);
+}
+
+void TodayList::SetWorkspace(const std::string& workspace_id) {
+  if (workspace_id_ == workspace_id) {
+    return;
+  }
+  workspace_id_ = workspace_id;
+  std::vector<std::string> next = Compute();
+  if (next != rows_) {
+    rows_ = std::move(next);
+    delegate_->OnRowsReset();
+  }
 }
 
 void TodayList::Refresh() {

@@ -34,16 +34,30 @@ bool ChildLess(const Child& a, const Child& b) {
   return a.id < b.id;
 }
 
+// The Workspace a walk is in: `asked` when given, else the Workspace of the
+// folder `parent`, else the home Workspace.
+std::string WorkspaceOf(const TabModel& model,
+                        std::string_view asked,
+                        const std::string& parent) {
+  if (!asked.empty()) {
+    return std::string(asked);
+  }
+  if (const FolderRecord* folder = model.GetFolder(parent)) {
+    return folder->workspace_id;
+  }
+  return model.home_workspace_id();
+}
+
 // The children of every parent of one section, each list in order. Archived
 // tabs and tabs `tab_is_listed` turns away are left out when `listed_only`.
 using ChildMap = std::map<std::string, std::vector<Child>>;
 
 ChildMap BuildChildMap(const TabModel& model,
                        Section section,
+                       const std::string& workspace,
                        bool listed_only,
                        base::FunctionRef<bool(const std::string&)> listed) {
   ChildMap children;
-  const std::string& workspace = model.workspace().id;
   for (const auto& [id, folder] : model.folders()) {
     if (folder.workspace_id == workspace && folder.section == section) {
       children[folder.parent].push_back({true, id, folder.position});
@@ -98,9 +112,11 @@ void Walk(const TabModel& model,
 std::vector<TreeRow> BuildRows(
     const TabModel& model,
     Section section,
+    const std::string& workspace,
     bool only_expanded,
     base::FunctionRef<bool(const std::string&)> listed) {
-  const ChildMap children = BuildChildMap(model, section, true, listed);
+  const ChildMap children =
+      BuildChildMap(model, section, workspace, true, listed);
   std::vector<TreeRow> rows;
   Walk(model, children, std::string(), 0, only_expanded, rows);
   return rows;
@@ -110,7 +126,22 @@ std::vector<TreeRow> BuildRows(
 std::vector<Child> AllChildren(const TabModel& model,
                                Section section,
                                const std::string& parent) {
-  ChildMap children = BuildChildMap(model, section, false,
+  // The children of a folder are of the folder's Workspace; the section
+  // itself is asked for with ChildrenOfSection.
+  ChildMap children = BuildChildMap(model, section,
+                                    WorkspaceOf(model, {}, parent), false,
+                                    [](const std::string&) { return true; });
+  auto it = children.find(parent);
+  return it == children.end() ? std::vector<Child>() : std::move(it->second);
+}
+
+// Every child of `parent` in the Workspace `workspace`: the section itself
+// when `parent` is empty.
+std::vector<Child> SiblingsOf(const TabModel& model,
+                              Section section,
+                              const std::string& parent,
+                              const std::string& workspace) {
+  ChildMap children = BuildChildMap(model, section, workspace, false,
                                     [](const std::string&) { return true; });
   auto it = children.find(parent);
   return it == children.end() ? std::vector<Child>() : std::move(it->second);
@@ -131,9 +162,14 @@ void Reposition(TabModel& model, const Child& child, int position) {
   }
 }
 
-int TopPosition(const TabModel& model, Section section,
-                const std::string& parent) {
-  const std::vector<Child> children = AllChildren(model, section, parent);
+int TopPosition(const TabModel& model,
+                Section section,
+                const std::string& parent,
+                std::string_view workspace = {}) {
+  ChildMap all = BuildChildMap(model, section,
+                               WorkspaceOf(model, workspace, parent), false,
+                               [](const std::string&) { return true; });
+  const std::vector<Child>& children = all[parent];
   return children.empty() ? 0 : children.front().position - 1;
 }
 
@@ -147,8 +183,9 @@ int EndPosition(const TabModel& model, Section section,
 
 int FirstPosition(const TabModel& model,
                   Section section,
-                  const std::string& parent_folder_id) {
-  return TopPosition(model, section, parent_folder_id);
+                  const std::string& parent_folder_id,
+                  std::string_view workspace_id) {
+  return TopPosition(model, section, parent_folder_id, workspace_id);
 }
 
 int Depth(const TabModel& model, const std::string& folder_id) {
@@ -230,8 +267,10 @@ bool CanCreateFolderIn(const TabModel& model,
 std::vector<TreeRow> BuildVisibleRows(
     const TabModel& model,
     Section section,
-    base::FunctionRef<bool(const std::string&)> tab_is_listed) {
-  return BuildRows(model, section, /*only_expanded=*/true, tab_is_listed);
+    base::FunctionRef<bool(const std::string&)> tab_is_listed,
+    std::string_view workspace_id) {
+  return BuildRows(model, section, WorkspaceOf(model, workspace_id, {}),
+                   /*only_expanded=*/true, tab_is_listed);
 }
 
 std::vector<ChildRef> OrderedChildren(
@@ -239,9 +278,11 @@ std::vector<ChildRef> OrderedChildren(
     Section section,
     const std::string& parent_folder_id,
     bool listed_only,
-    base::FunctionRef<bool(const std::string&)> tab_is_listed) {
-  ChildMap children =
-      BuildChildMap(model, section, listed_only, tab_is_listed);
+    base::FunctionRef<bool(const std::string&)> tab_is_listed,
+    std::string_view workspace_id) {
+  ChildMap children = BuildChildMap(
+      model, section, WorkspaceOf(model, workspace_id, parent_folder_id),
+      listed_only, tab_is_listed);
   std::vector<ChildRef> result;
   auto it = children.find(parent_folder_id);
   if (it != children.end()) {
@@ -255,8 +296,10 @@ std::vector<ChildRef> OrderedChildren(
 std::vector<TreeRow> BuildAllRows(
     const TabModel& model,
     Section section,
-    base::FunctionRef<bool(const std::string&)> tab_is_listed) {
-  return BuildRows(model, section, /*only_expanded=*/false, tab_is_listed);
+    base::FunctionRef<bool(const std::string&)> tab_is_listed,
+    std::string_view workspace_id) {
+  return BuildRows(model, section, WorkspaceOf(model, workspace_id, {}),
+                   /*only_expanded=*/false, tab_is_listed);
 }
 
 bool FolderContainsTab(const TabModel& model,
@@ -280,10 +323,12 @@ bool FolderContainsTab(const TabModel& model,
 }
 
 std::vector<FolderChoice> FolderChoices(const TabModel& model,
-                                        Section section) {
+                                        Section section,
+                                        std::string_view workspace_id) {
   std::vector<FolderChoice> choices;
   for (const TreeRow& row : BuildAllRows(
-           model, section, [](const std::string&) { return false; })) {
+           model, section, [](const std::string&) { return false; },
+           workspace_id)) {
     // A smart folder takes nothing in, so it is no choice (issue #140).
     if (row.is_folder &&
         model.GetFolder(row.id)->kind != FolderKind::kSmart) {
@@ -296,14 +341,17 @@ std::vector<FolderChoice> FolderChoices(const TabModel& model,
 std::string CreateFolder(TabModel& model,
                          Section section,
                          const std::string& parent_folder_id,
-                         const std::string& name) {
+                         const std::string& name,
+                         std::string_view workspace_id) {
   if (section == Section::kFavorite || !CanCreateFolderIn(model, parent_folder_id)) {
     return std::string();
   }
   FolderRecord folder;
+  folder.workspace_id = WorkspaceOf(model, workspace_id, parent_folder_id);
   folder.section = section;
   folder.parent = parent_folder_id;
-  folder.position = TopPosition(model, section, parent_folder_id);
+  folder.position =
+      TopPosition(model, section, parent_folder_id, folder.workspace_id);
   folder.name = name;
   folder.kind = FolderKind::kManual;
   folder.expanded = true;
@@ -376,7 +424,8 @@ bool DeleteFolder(TabModel& model, const std::string& id) {
   const int count = static_cast<int>(inside.size());
   if (count > 0) {
     // The siblings after the folder make room, from the last one up.
-    const std::vector<Child> siblings = AllChildren(model, section, parent);
+    const std::vector<Child> siblings =
+        SiblingsOf(model, section, parent, folder->workspace_id);
     Child self{true, id, slot};
     for (auto it = siblings.rbegin(); it != siblings.rend(); ++it) {
       if (it->id != id && ChildLess(self, *it)) {
@@ -437,7 +486,8 @@ int MoveContentsOut(TabModel& model, const std::string& id) {
   const int count = static_cast<int>(inside.size());
   // The siblings after the folder make room, from the last one up. One more
   // than the contents, so that none lands on a position the contents take.
-  const std::vector<Child> siblings = AllChildren(model, section, parent);
+  const std::vector<Child> siblings =
+      SiblingsOf(model, section, parent, folder->workspace_id);
   Child self{true, id, slot};
   for (auto it = siblings.rbegin(); it != siblings.rend(); ++it) {
     if (it->id != id && ChildLess(self, *it)) {
@@ -498,7 +548,7 @@ bool MoveTabAfter(TabModel& model,
   std::vector<ChildRef> order;
   for (const ChildRef& child : OrderedChildren(
            model, section, parent, /*listed_only=*/false,
-           [](const std::string&) { return true; })) {
+           [](const std::string&) { return true; }, sibling->workspace_id)) {
     if (child.id == tab_id && !child.is_folder) {
       continue;
     }

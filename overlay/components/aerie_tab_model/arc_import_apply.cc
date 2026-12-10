@@ -27,10 +27,10 @@ namespace {
 
 // The position that puts an item after every child of `parent` in `section`.
 int NextPosition(const TabModel& model,
+                 const std::string& workspace,
                  Section section,
                  const std::string& parent) {
   int next = 0;
-  const std::string& workspace = model.workspace().id;
   for (const auto& [id, tab] : model.tabs()) {
     if (tab.workspace_id == workspace && tab.section == section &&
         tab.parent == parent) {
@@ -56,11 +56,16 @@ int CountPlanTabs(const std::vector<ArcPlanNode>& nodes) {
 
 class Applier {
  public:
+  const std::string& workspace() const { return workspace_; }
+
   Applier(TabModel& model, const ArcApplyOptions& options)
-      : model_(model), options_(options) {
+      : model_(model),
+        options_(options),
+        workspace_(options.workspace_id.empty() ? model.home_workspace_id()
+                                                : options.workspace_id) {
     int pinned = 0;
     for (const auto& [id, tab] : model.tabs()) {
-      if (tab.workspace_id == model.workspace().id &&
+      if (tab.workspace_id == workspace_ &&
           tab.section == Section::kPinned) {
         ++pinned;
       }
@@ -68,14 +73,14 @@ class Applier {
     pinned_room_ = std::max(0, kArcMaxPinnedTabsPerWorkspace - pinned);
     // What is there already, to tell a second import of the same Space.
     for (const auto& [id, tab] : model.tabs()) {
-      if (tab.workspace_id == model.workspace().id && tab.pinned_url &&
+      if (tab.workspace_id == workspace_ && tab.pinned_url &&
           (tab.section == Section::kPinned ||
            tab.section == Section::kFavorite)) {
         existing_tabs_.emplace(tab.section, tab.parent, *tab.pinned_url);
       }
     }
     for (const auto& [id, folder] : model.folders()) {
-      if (folder.workspace_id == model.workspace().id &&
+      if (folder.workspace_id == workspace_ &&
           folder.section == Section::kPinned) {
         existing_folders_.emplace(std::make_pair(folder.parent, folder.name),
                                   id);
@@ -119,7 +124,7 @@ class Applier {
         if (same != existing_folders_.end()) {
           const std::string existing_id = same->second;
           if (!AddNodes(node.children, existing_id,
-                        NextPosition(model_, Section::kPinned, existing_id),
+                        NextPosition(model_, workspace_, Section::kPinned, existing_id),
                         counts)) {
             return false;
           }
@@ -127,6 +132,7 @@ class Applier {
           continue;
         }
         FolderRecord folder;
+        folder.workspace_id = workspace_;
         folder.section = Section::kPinned;
         folder.parent = parent;
         folder.position = position++;
@@ -234,6 +240,7 @@ class Applier {
               int position,
               ArcImportCounts& counts) {
     TabRecord record;
+    record.workspace_id = workspace_;
     record.section = section;
     record.parent = parent;
     record.position = position;
@@ -277,6 +284,7 @@ class Applier {
 
   TabModel& model_;
   const ArcApplyOptions& options_;
+  const std::string workspace_;
   int attempts_ = 0;
   int pinned_room_ = 0;
   int imported_tabs_ = 0;
@@ -301,7 +309,8 @@ std::optional<ArcImportCounts> ApplyArcSpacePlan(TabModel& model,
   Applier applier(model, options);
 
   if (!applier.AddNodes(plan.pinned, std::string(),
-                        NextPosition(model, Section::kPinned, std::string()),
+                        NextPosition(model, applier.workspace(), Section::kPinned,
+                                     std::string()),
                         counts)) {
     applier.Rollback();
     return std::nullopt;
@@ -310,13 +319,14 @@ std::optional<ArcImportCounts> ApplyArcSpacePlan(TabModel& model,
   // The Favorites cap is for the Workspace: what is there counts.
   size_t have = 0;
   for (const auto& [id, tab] : model.tabs()) {
-    if (tab.workspace_id == model.workspace().id &&
+    if (tab.workspace_id == applier.workspace() &&
         tab.section == Section::kFavorite) {
       ++have;
     }
   }
   const size_t room = have >= kFavoritesCap ? 0 : kFavoritesCap - have;
-  int position = NextPosition(model, Section::kFavorite, std::string());
+  int position = NextPosition(model, applier.workspace(), Section::kFavorite,
+                              std::string());
   size_t taken = 0;
   for (const ArcPlanTab& tab : plan.favorites) {
     if (applier.SkipIfAlreadyThere(tab, Section::kFavorite, std::string(),

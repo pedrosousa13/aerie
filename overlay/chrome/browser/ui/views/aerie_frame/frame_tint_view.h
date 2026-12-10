@@ -94,6 +94,8 @@ class FrameTintView : public views::View,
 
   // aerie_tab_model::TabModelObserver:
   void OnWorkspaceChanged(const aerie_tab_model::Workspace& workspace) override;
+  void OnActiveWorkspaceChanged(aerie_tab_model::WindowId window,
+                                const std::string& workspace_id) override;
   void OnModelLoaded() override;
 
   // SidebarLookController::Client:
@@ -113,6 +115,8 @@ class FrameTintView : public views::View,
 
   const raw_ptr<Profile> profile_;
   raw_ptr<aerie_tab_model::TabModel> model_ = nullptr;
+  // The window this frame belongs to, once it is in a widget (issue #349).
+  std::optional<aerie_tab_model::WindowId> window_;
   raw_ptr<views::View> card_ = nullptr;
   base::RepeatingCallback<gfx::RoundedCornersF()> window_corners_for_testing_;
   aerie_frame::FrameTintState state_;

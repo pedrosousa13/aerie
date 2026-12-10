@@ -55,10 +55,11 @@ The window is a frame with the page in a rounded card on top of it.
 | Pinned | A tree of pinned tabs and folders. Persists across restarts (story 53). |
 | Divider and "New Tab" row | A row that opens the command bar (Ctrl+T). |
 | Today | A tree of unpinned tabs and folders. Auto-archive applies here. The header shows the sleeping count and an estimate of memory freed on hover. A "Clear" button at the end of the header archives every unpinned tab of Today (see "Clear, as built (#266)"); Alt+click or "Close all" in its menu closes them instead. |
-| Media card | Above the bottom bar, only while a tab of the Workspace plays audio or video (see "Media card, as built (#263)"). |
-| Bottom bar | The Archive button, the Workspace switcher (one icon per Workspace), and "New workspace". |
+| Media card | Above the Workspace switcher, only while a tab of the Workspace plays audio or video (see "Media card, as built (#263)"). |
+| Workspace switcher | A row of its own just above the bottom bar: one icon per Workspace, then "New workspace" (maintainer, 2026-12-07; see "Many Workspaces, as built (#349)"). |
+| Bottom bar | The Archive button and the toolbar's buttons. |
 
-The tab area scrolls. The top row, address pill and bottom bar stay fixed.
+The tab area scrolls. The top row, address pill, Workspace switcher and bottom bar stay fixed.
 
 ### Rows and tiles
 
@@ -372,7 +373,7 @@ A Workspace has its own name, icon, colour, theme and mode override, Favorites, 
 
 ### Switcher
 
-One icon per Workspace in the bottom bar, as a radio group. The selected icon has a ring in the Workspace accent. "New workspace" follows the icons. The mockup has a Workspace menu on the icon (see `horizontal.html?open=wsmenu`). Its items are not specified here beyond Edit.
+One icon per Workspace in a row of its own just above the bottom bar, as a radio group. The row is not in the bottom bar because nine icons, the Archive button and the toolbar's buttons do not fit in the 260 px sidebar (maintainer, 2026-12-07). The selected icon has a ring in the Workspace accent. "New workspace" follows the icons. In the collapsed rail the switcher is a column instead: one icon per row, then "New workspace", inside the 56 px sidebar; Up and Down move between the icons there, as Left and Right do in the row. The mockup has a Workspace menu on the icon (see `horizontal.html?open=wsmenu`). Its items are not specified here beyond Edit.
 
 **Single-Workspace rule.** With one Workspace, the switcher icons are hidden. Only "New workspace" shows, and "Move to workspace" is hidden from tab menus.
 
@@ -524,7 +525,7 @@ The Guard button's name reads "Guard: N blocked on this page".
 
 ### Focus order
 
-Top row buttons, address pill, Favorites, Pinned, New Tab, Today, bottom bar (Archive, Workspace switcher, New workspace), then the page card. Each tree and the switcher is one tab stop with a roving tabindex. Arrow keys move inside. The mockup shows the order with `?focus=1`.
+Top row buttons, address pill, Favorites, Pinned, New Tab, Today, Workspace switcher (the icons, then New workspace), bottom bar (Archive and the toolbar's buttons), then the page card. Each tree and the switcher is one tab stop with a roving tabindex. Arrow keys move inside. In the switcher the stop is the selected icon, and the arrows go round the icons. The mockup shows the order with `?focus=1`.
 
 F6 moves focus between the sidebar and the page. With the sidebar auto-hidden, F6 peeks it open, and it stays open while focus is inside.
 
@@ -539,7 +540,7 @@ F6 moves focus between the sidebar and the page. With the sidebar auto-hidden, F
 | Ctrl+T, Ctrl+L, Ctrl+K | Command bar. |
 | Ctrl+Shift+1 to 9 | Switch Workspace. |
 | Ctrl+Shift+[ and ] | Previous and next Workspace. |
-| Ctrl+Tab, Ctrl+Shift+Tab | Go to the tab used before, with a card overlay of the recent tabs (#269). While Ctrl is held, Tab steps along and Ctrl+Shift+Tab steps back; releasing Ctrl switches; Esc cancels. The setting "Ctrl+Tab cycles recent tabs" turns it off and Ctrl+Tab goes along the tab order. Ctrl+PageDown and Ctrl+PageUp always go along the tab order. |
+| Ctrl+Tab, Ctrl+Shift+Tab | Go to the tab used before, with a card overlay of the recent tabs (#269). While Ctrl is held, Tab steps along and Ctrl+Shift+Tab steps back; releasing Ctrl switches; Esc cancels. The setting "Ctrl+Tab cycles recent tabs" turns it off and Ctrl+Tab goes along the tab order. Ctrl+PageDown and Ctrl+PageUp always go along the tab order. All of them stay among the tabs of the Workspace the window shows (#349). |
 | Ctrl+W | Close the selected tab. Pinned tabs follow the pinned close setting. |
 | F6 | Move focus between sidebar and page. |
 | Arrows, Home, End | Move in Pinned, Today, Favorites and the switcher. Right and Left expand and collapse a folder. |
@@ -553,7 +554,7 @@ F6 moves focus between the sidebar and the page. With the sidebar auto-hidden, F
 | Right-click, Menu key | Tab context menu. |
 | Esc | Close the command bar, menu or popover. On a row while rows are selected: clear the selection. |
 
-On macOS, Cmd replaces Ctrl where the platform expects it. The exact macOS map is an open point.
+On macOS, Cmd replaces Ctrl where the platform expects it. The macOS map is not set: the Linux and Windows map above is built first, and the macOS map waits for #132.
 
 Mouse: drag rows to reorder or move between Today, Pinned, folders and Favorites. Middle-click closes a tab. Drag the sidebar's inner edge to resize. With the sidebar hidden, move to the outer screen edge to peek.
 
@@ -658,7 +659,7 @@ The sidebar reads and writes one headless service, the Tab Model (issue #176, sp
 | Record | Fields |
 | --- | --- |
 | All | A stable `id`, `created`, `modified`, and `change` (the model's change counter at the record's last write). |
-| Workspace | `name`, `icon`, `colour`, `theme`, `mode`. A fresh profile gets "Personal", colour `dusk`, theme `default`, mode `default`. M2 has this one record and nothing that edits it. |
+| Workspace | `name`, `icon`, `colour`, `theme`, `mode`. A fresh profile gets one, the home Workspace: "Personal", colour `dusk`, theme `default`, mode `default`. Since #349 there are 1 to 9, in the user's order; see "Many Workspaces, as built (#349)". |
 | Tab | `workspace_id`, `section` (`today`, `pinned` or `favorite`), `parent` (a folder id, or none), `position`, `pinned_url`, `manual_name`, `last_active`, `sleeping`, `archived_at`. |
 | Folder | `workspace_id`, `section`, `parent`, `position`, `name`, `icon`, `kind` (`manual`, `auto` or `smart`), `rules`, `behaviour`. The slices that define rules and behaviours add their fields. |
 | Change | `counter`, `id`, `type` (`added`, `changed`, `moved` or `removed`), `kind`, `record_id`, `time`. Every write appends one. The log keeps the newest 1000. Nothing reads it yet; it is there for sync (story 96), which this slice does not build. |
@@ -785,7 +786,7 @@ Rows marked "Decided" were settled in the M2 planning session (maintainer, 2026-
 | Workspace wrap-around | Decided: no wrap. Ctrl+Shift+] on the last Workspace does nothing. |
 | Whole-chrome crossfade in Views | The mockup uses View Transitions. Views needs an equivalent that fades two complete layers, such as a snapshot layer. How is not decided. |
 | Folder editor surface | Decided: native Views. |
-| macOS shortcuts | The mockup lists Ctrl shortcuts only. The macOS map (Cmd and Option) is not set. |
+| macOS shortcuts | Decided for #349: the Linux and Windows map is built (Ctrl+Shift+1 to 9, Ctrl+Shift+[ and ]). The macOS map (Cmd and Option) waits for #132. |
 | Custom colour and contrast | The mockup adjusts a custom colour that fails contrast and shows a chip. The adjustment rule (which channel moves, and by how much) is not specified. |
 | Smart folder rows in two places | A tab matching a smart folder shows both there and in its real place. The mockup draws both. Selection and drag rules across the two are not fully specified. |
 | Zen light and dark from colour | Zen picks light or dark from the Space colour. The maintainer decided against it for Aerie. Only the readable-text idea (accent tinted toward black or white) remains a candidate. |
@@ -979,3 +980,20 @@ Resting the pointer on a tab in the sidebar shows a card beside the row, as Arc 
 - **Motion.** The popover's: the card drops `space-4` while it fades in on `fast` and `decelerate`; under reduced motion (the OS flag or the in-app setting) it only fades, in 90 ms. It closes with no motion.
 - **Screen reader.** The card is not a stop. While it is up, the row's accessible description is "host, full URL", for example "example.com, https://example.com/a/b". The row's name is already the title. The description goes when the card does. Keyboard users get the card, and with it the description, by moving focus to a row.
 - **Tests.** `aerie_sidebar_hover_card_unittest.cc` (the placement rectangle and the text) and `aerie_sidebar_hover_card_uitest.cc` (the delay, leaving before it, the placement for the top and bottom rows and a sidebar on the right, programmatic focus showing nothing, real arrow and Esc keys with the description, a press on the row and on its close button, a new title while open, snapshots, the Settings switch and incognito). Two of the keys are real key events. A closing card is destroyed by a task of its own, not inside the key or mouse event that closed it: with the window closed inside the event, the X11 key sender of the tests waited for an event that never came.
+
+## Many Workspaces, as built (#349)
+
+**Tab Model.** The model holds the Workspaces in the user's order: `workspaces()`, `AddWorkspace`, `UpdateWorkspace(id, mutate)`, `MoveWorkspace`, `RemoveWorkspace(id)`. The home Workspace (`home_workspace()`, `home_workspace_id()`) is the first one a profile had; it never moves out of being home and it is never removed. The model refuses a tenth Workspace (`kMaxWorkspaces`, 9) and cuts a name to 24 characters (`kMaxWorkspaceNameLength`, Unicode code points), whatever the UI does. Each window has an active Workspace, `active_workspace_id(window)` (the home Workspace until the window switches); `SetActiveWorkspace` tells observers through `OnActiveWorkspaceChanged`. The active Workspace is kept in memory only, so a new window, and every window after a restart, starts on the home Workspace. Each Workspace has its own Favorites (12), Pinned and Today; every walk of a section (`BuildVisibleRows`, `SectionTabIds`, `OrderedChildren` and the rest) takes the Workspace id, and an item-based edit stays in the item's Workspace.
+
+**Saved state.** `state.json` is version 2: the one `workspace` record of version 1 became the `workspaces` list plus `home_workspace`. The migration step keeps the record as the first and home Workspace and cuts a longer name to the cap. A list that is empty, has more than 9 records, a name over 24 characters, an id used twice, or a home that is not in it is corrupt: the file goes to `state.json.bad` and the model starts fresh. Every Workspace of the model is in the `aerie.workspaces.list` pref (ADR 0006, constraint 7): adding one lists it, and the service lists them all again after each read.
+
+**Switcher.** `AerieWorkspaceSwitcher`, a row just above the bottom bar (the bottom bar itself holds the Archive button and the toolbar's buttons, and nine icons do not fit beside them at the narrowest width). One disc per Workspace in its accent with its initial (`size-workspace-icon`), a ring on the selected one (`size-workspace-icon-ring-width`, `size-workspace-icon-ring-gap`), `radiogroup` "Workspaces" with `radio` icons. The icons are one views focus group, as `views::RadioButton`s are: Tab and Shift+Tab stop only on the selected icon, and the focus manager moves the focus between the icons with the arrow keys (Left and Up go back, Right and Down go on, and they wrap) without a switch. In the rail `UpdateRail` turns it into a column (`AerieWorkspaceSwitcher::SetVertical`) and gives it the rail's focus-ring margin like the other children. The shortcuts are one map, `aerie_workspace_keys` (in `aerie_workspace_switcher.h`): the window registers `All()`, the sidebar answers with `Target()`, and each icon's tooltip names `ForNumber()`. "New workspace" follows; until the editor lands it makes "Workspace N" in the next preset (`PickNewWorkspaceDefaults`, next to `WorkspaceSwitcherModel`) and switches there. N is the count after the add, or the next number after it that no Workspace's name holds, and the preset is the one at the count or the next one no Workspace has, so after a Workspace in the middle is removed neither a name nor a preset in use repeats. Every new Workspace, the home one of a fresh profile included, gets its icon, theme and mode from `NewWorkspace`. At 9 Workspaces the button is turned off (its icon at `opacity-disabled`) and its tooltip says why. With one Workspace the icons are hidden. "Move to workspace" does not exist in the tab menus yet, so there is nothing to hide; when it comes, it follows `WorkspaceSwitcherModel::ShowsIcons`, the same one-Workspace rule.
+
+**Switching.** A click, Ctrl+Shift+1 to 9 and Ctrl+Shift+[ and ] (registered with the window's focus manager, like Ctrl+Tab, so they work wherever the focus is and while the sidebar is hidden) call `TabModelService::SwitchWorkspace`: the window's lists show the Workspace and the tab of it that the window used last is selected, or a New Tab page opens in its partition when it has none. The ends do not wrap. Mouse back and forward and Alt+Left and Alt+Right are not bound to anything new. Only these, and an archive restore, change the window's Workspace: selecting a tab never does (maintainer, 2026-12-09). Tab cycling stays inside the Workspace the window shows: Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp go round its tabs in the strip order and step over the tabs of other Workspaces (`AerieSidebarView::OnTabCycleKey`: Ctrl+PageDown and Ctrl+PageUp are registered at the high priority with the Workspace keys, and Ctrl+Tab and Ctrl+Shift+Tab come through the recent tabs switcher, which holds their high priority and hands them on when it is turned off or has fewer than two tabs to show; with every tab of the window in the shown Workspace, Chromium's command runs as before), and the recent tabs switcher's cards are the shown Workspace's tabs only. The tab list shows only that Workspace's rows, so a click cannot leave it either. A restored archived tab is made in its own Workspace: the archiver switches the window there first. An archived tab whose Workspace is gone opens with its address in the window's current Workspace, and its record moves there (ADR 0006 rule 4, amended 2026-12-09: the blank rule is for session restore only). An Incognito window has no Workspaces (ADR 0006, constraint 9): its sidebar shows no switcher and registers none of these keys, so Ctrl+Shift+[ and ] and the rest reach the page or Chromium as in any window; every such check goes through `TabModelService::ForWorkspaceWindow`. Removing a Workspace (`TabModelService::RemoveWorkspace`) moves every window that shows it to its neighbour, then calls `EraseWorkspaceData`, which closes its tabs and erases its records, partition, history and grants and unlists it.
+
+**Slide.** The pane (Favorites, Pinned, the New Tab row and Today) and the host that clips it have layers of their own. At a switch the pane's layer is handed over with its pixels (`ui::LayerOwner::RecreateLayer`), the lists change under a fresh layer, and the two layers move one pane width on `workspace-switch` and `spring-settle` (`aerie_sidebar::WorkspaceSwitchMotion`). Nothing else animates: rows do not play their open motion during the switch. Under reduced motion the two layers crossfade over 140 ms and nothing moves. A child of the pane that has a layer of its own (a row in the middle of its own motion) is not in the outgoing copy. The frame tint follows the window's active Workspace at once; its crossfade is the look issue's.
+
+**Startup.** Only visible tabs are loaded by session restore (`SessionRestoreDelegate::RestoreTabs` hands only the visible ones to the loader) and Pinned and Favorites tabs of every Workspace are made with `kDeferUntilActivation`, so the tabs of a Workspace the window does not show load nothing at startup.
+
+**Shortcuts on macOS.** Not built: the map waits for #132.
+

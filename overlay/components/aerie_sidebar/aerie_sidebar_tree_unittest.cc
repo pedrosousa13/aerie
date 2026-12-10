@@ -4,8 +4,17 @@
 
 #include "components/aerie_sidebar/aerie_sidebar_tree.h"
 
+#include <optional>
 #include <vector>
 
+#include "base/functional/bind.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/test/simple_test_clock.h"
+#include "components/aerie_sidebar/aerie_sidebar_move.h"
+#include "components/aerie_sidebar/aerie_sidebar_today_list.h"
+#include "components/aerie_tab_model/folder_tree.h"
+#include "components/aerie_tab_model/pinned_tabs.h"
+#include "components/aerie_tab_model/tab_model.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace aerie_sidebar {
@@ -173,5 +182,134 @@ TEST(HandleTreeKeyTest, UpAndDownWalkThroughMembersAndTheRealRow) {
   EXPECT_EQ(HandleTreeKey(SmartRows(), 2, ListKey::kDown).focus_index, 3);
   EXPECT_EQ(HandleTreeKey(SmartRows(), 1, ListKey::kUp).focus_index, 0);
 }
+
+// Each Workspace has its own Favorites, Pinned and Today (issue #349): the
+// sidebar's lists and trees are of one Workspace, the one the window shows.
+
+namespace {
+
+class NoRows : public TodayList::Delegate {
+ public:
+  void OnRowInserted(int, const std::string&) override {}
+  void OnRowRemoved(int, const std::string&) override {}
+  void OnRowsReset() override { ++resets; }
+  int resets = 0;
+};
+
+class PerWorkspaceTreeTest : public testing::Test {
+ protected:
+  PerWorkspaceTreeTest()
+      : model_(&clock_,
+               base::BindRepeating(
+                   [](int* next) { return "r" + base::NumberToString((*next)++); },
+                   &next_)) {
+    clock_.SetNow(base::Time::FromSecondsSinceUnixEpoch(1700000000));
+    aerie_tab_model::Workspace work;
+    work.name = "Work";
+    work_ = model_.AddWorkspace(std::move(work));
+    home_ = model_.home_workspace_id();
+  }
+
+  std::string Tab(const std::string& workspace,
+                  aerie_tab_model::Section section,
+                  int position = 0) {
+    aerie_tab_model::TabRecord tab;
+    tab.workspace_id = workspace;
+    tab.section = section;
+    tab.position = position;
+    return model_.AddTab(std::move(tab));
+  }
+
+  std::vector<std::string> RowIds(aerie_tab_model::Section section,
+                                  const std::string& workspace) {
+    std::vector<std::string> ids;
+    for (const aerie_tab_model::TreeRow& row :
+         aerie_tab_model::BuildVisibleRows(
+             model_, section, [](const std::string&) { return true; },
+             workspace)) {
+      ids.push_back(row.id);
+    }
+    return ids;
+  }
+
+  base::SimpleTestClock clock_;
+  int next_ = 1;
+  aerie_tab_model::TabModel model_;
+  std::string home_;
+  std::string work_;
+};
+
+TEST_F(PerWorkspaceTreeTest, PinnedAndTodayTreesShowOnlyTheirWorkspace) {
+  using aerie_tab_model::Section;
+  const std::string home_pinned = Tab(home_, Section::kPinned);
+  const std::string work_pinned = Tab(work_, Section::kPinned);
+  const std::string home_today = Tab(home_, Section::kToday);
+  const std::string work_today = Tab(work_, Section::kToday, 0);
+  const std::string work_folder = aerie_tab_model::CreateFolder(
+      model_, Section::kToday, std::string(), "Trips", work_);
+  ASSERT_FALSE(work_folder.empty());
+  EXPECT_EQ(model_.GetFolder(work_folder)->workspace_id, work_);
+
+  EXPECT_EQ(RowIds(Section::kPinned, home_),
+            std::vector<std::string>{home_pinned});
+  EXPECT_EQ(RowIds(Section::kPinned, work_),
+            std::vector<std::string>{work_pinned});
+  EXPECT_EQ(RowIds(Section::kToday, home_),
+            std::vector<std::string>{home_today});
+  EXPECT_EQ(RowIds(Section::kToday, work_),
+            (std::vector<std::string>{work_folder, work_today}));
+  // No Workspace named: the home one.
+  EXPECT_EQ(RowIds(Section::kToday, std::string()),
+            std::vector<std::string>{home_today});
+}
+
+TEST_F(PerWorkspaceTreeTest, TheListsFollowTheWorkspaceTheyAreSetTo) {
+  using aerie_tab_model::Section;
+  const std::string home_fav = Tab(home_, Section::kFavorite);
+  const std::string work_fav = Tab(work_, Section::kFavorite);
+  const std::string work_today = Tab(work_, Section::kToday);
+  NoRows delegate;
+  TodayList favorites(&model_, &delegate, Section::kFavorite);
+  TodayList today(&model_, &delegate);
+  model_.MergeLoaded(std::nullopt);
+  EXPECT_EQ(favorites.rows(), std::vector<std::string>{home_fav});
+  EXPECT_TRUE(today.rows().empty());
+
+  favorites.SetWorkspace(work_);
+  today.SetWorkspace(work_);
+  EXPECT_EQ(favorites.rows(), std::vector<std::string>{work_fav});
+  EXPECT_EQ(today.rows(), std::vector<std::string>{work_today});
+  EXPECT_EQ(delegate.resets, 2);
+  // A tab added to the other Workspace does not reach this list.
+  Tab(home_, Section::kToday);
+  EXPECT_EQ(today.rows(), std::vector<std::string>{work_today});
+}
+
+TEST_F(PerWorkspaceTreeTest, EachWorkspaceHasItsOwnTwelveFavorites) {
+  using aerie_tab_model::Section;
+  for (int i = 0; i < 12; ++i) {
+    ASSERT_FALSE(Tab(home_, Section::kFavorite, i).empty());
+  }
+  auto listed = [](const std::string&) { return true; };
+  auto url = [](const std::string&) { return std::string("https://a.test/"); };
+  // A drag into the full home Favorites is refused...
+  MoveRequest into_home;
+  into_home.id = Tab(home_, Section::kToday);
+  into_home.section = Section::kFavorite;
+  EXPECT_EQ(ApplyMove(model_, into_home, listed, url),
+            MoveResult::kRefusedFavoritesFull);
+  // ...and one into the other Workspace's Favorites is not.
+  MoveRequest into_work;
+  into_work.id = Tab(work_, Section::kToday);
+  into_work.section = Section::kFavorite;
+  EXPECT_EQ(ApplyMove(model_, into_work, listed, url), MoveResult::kMoved);
+  EXPECT_EQ(aerie_tab_model::SectionTabIds(model_, Section::kFavorite, work_),
+            std::vector<std::string>{into_work.id});
+  EXPECT_EQ(
+      aerie_tab_model::SectionTabIds(model_, Section::kFavorite, home_).size(),
+      12u);
+}
+
+}  // namespace
 
 }  // namespace aerie_sidebar

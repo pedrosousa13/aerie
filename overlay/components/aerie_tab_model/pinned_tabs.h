@@ -22,18 +22,23 @@ class TabModel;
 // and Today" and "Pinned tab close"). Everything here is plain logic over the
 // Tab Model, so it has unit tests.
 
-// The tabs of one section of the Workspace, as the sidebar lists them: not in a
-// folder, not archived, ordered by position and then by id.
-std::vector<std::string> SectionTabIds(const TabModel& model, Section section);
+// The tabs of one section of the Workspace `workspace_id` (the home Workspace
+// when empty; issue #349), as the sidebar lists them: not in a folder, not
+// archived, ordered by position and then by id.
+std::vector<std::string> SectionTabIds(const TabModel& model,
+                                       Section section,
+                                       std::string_view workspace_id = {});
 
 // Every tab of one section, inside folders too (expanded or not), in the order
 // of the tree (issue #181). What restoring Pinned tabs after a restart walks.
 std::vector<std::string> AllSectionTabIds(const TabModel& model,
-                                          Section section);
+                                          Section section,
+                                          std::string_view workspace_id = {});
 
 // The order of the whole sidebar, top to bottom: Favorites, Pinned, Today. The
 // tabs inside a collapsed folder are not rows, so they are not in it.
-std::vector<std::string> SidebarTabOrder(const TabModel& model);
+std::vector<std::string> SidebarTabOrder(const TabModel& model,
+                                         std::string_view workspace_id = {});
 
 // The tab to select when `id` goes away or sleeps: the row below it in `order`,
 // else the row above. Empty when `id` is not in `order` or is the only row.

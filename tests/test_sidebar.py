@@ -306,6 +306,9 @@ class NoColourLiteralTest(unittest.TestCase):
         "a Chromium system colour role": r"\bkColorSys\w*|\bui::kColor\w+|\bkColor(?:Icon|Label|Button|Alert|Focus)\w*",
         "a gfx colour constant": r"\bgfx::kGoogle\w*|\bgfx::kChromeIcon\w*",
         "a colour id lookup": r"GetColorProvider\(\)\s*->\s*GetColor\(",
+        # An opacity is a token too (motion-opacity-*): no alpha typed as a number. Only 0, fully transparent,
+        # is not a value of the design.
+        "an alpha literal": r"SkColorSetA\([^;]*?,\s*(?:0x0*[1-9a-fA-F][0-9a-fA-F]*|0*[1-9]\d*)\s*\)",
     }
 
     def test_there_are_files_to_scan(self):
@@ -323,6 +326,20 @@ class NoColourLiteralTest(unittest.TestCase):
     def test_the_palette_is_the_only_place_that_reads_the_theme_tables(self):
         users = [p.name for p in self.FILES if "GetThemeTokens" in p.read_text()]
         self.assertEqual(users, ["aerie_sidebar_palette.cc"])
+
+
+class WorkspaceSwitcherStringsTest(unittest.TestCase):
+    """Issue #349: every user-facing string of the Workspace switcher comes from a grd. The shortcut in an icon's
+    tooltip is the accelerator's own text (Chromium's grd names the keys), not a literal such as "Ctrl+Shift+"."""
+
+    SWITCHER = VIEWS / "aerie_workspace_switcher.cc"
+
+    def test_no_text_literal_in_the_switcher(self):
+        code = "\n".join(l for l in self.SWITCHER.read_text().splitlines() if not l.lstrip().startswith("//"))
+        self.assertEqual(re.findall(r'u"[^"]*[A-Za-z][^"]*"', code), [])
+
+    def test_the_tooltip_shortcut_is_the_accelerator_text(self):
+        self.assertIn("GetShortcutText()", self.SWITCHER.read_text())
 
 
 if __name__ == "__main__":

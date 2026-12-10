@@ -69,8 +69,8 @@ class TabModelPersistenceTest : public testing::Test {
 
 TEST_F(TabModelPersistenceTest, AFreshProfileGetsItsWorkspaceAndKeepsItAcrossARestart) {
   EXPECT_EQ(Session([](TabModel& model) {
-              EXPECT_EQ(model.workspace().name, "Personal");
-              model.UpdateWorkspace([](Workspace& w) {
+              EXPECT_EQ(model.home_workspace().name, "Personal");
+              model.UpdateWorkspace(kDefaultWorkspaceId, [](Workspace& w) {
                 w.colour = "#336699";
                 w.theme = "oled";
                 w.mode = "dark";
@@ -80,11 +80,11 @@ TEST_F(TabModelPersistenceTest, AFreshProfileGetsItsWorkspaceAndKeepsItAcrossARe
   EXPECT_TRUE(base::PathExists(path_));
 
   EXPECT_EQ(Session([](TabModel& model) {
-              EXPECT_EQ(model.workspace().id, kDefaultWorkspaceId);
-              EXPECT_EQ(model.workspace().name, "Personal");
-              EXPECT_EQ(model.workspace().colour, "#336699");
-              EXPECT_EQ(model.workspace().theme, "oled");
-              EXPECT_EQ(model.workspace().mode, "dark");
+              EXPECT_EQ(model.home_workspace().id, kDefaultWorkspaceId);
+              EXPECT_EQ(model.home_workspace().name, "Personal");
+              EXPECT_EQ(model.home_workspace().colour, "#336699");
+              EXPECT_EQ(model.home_workspace().theme, "oled");
+              EXPECT_EQ(model.home_workspace().mode, "dark");
             }),
             LoadStatus::kOk);
 }
@@ -257,7 +257,7 @@ TEST_F(TabModelPersistenceTest, ACorruptFileStartsEmptyAndIsKept) {
   WriteRaw("{ this is not json");
   EXPECT_EQ(Session([](TabModel& model) {
               EXPECT_TRUE(model.tabs().empty());
-              EXPECT_EQ(model.workspace().name, "Personal");
+              EXPECT_EQ(model.home_workspace().name, "Personal");
             }),
             LoadStatus::kCorrupt);
   std::string bad;
@@ -452,6 +452,73 @@ TEST_F(TabModelPersistenceTest, DestroyingTheServiceFlushesTheLastChange) {
   std::optional<base::Value> json = base::JSONReader::Read(text, base::JSON_PARSE_RFC);
   ASSERT_TRUE(json && json->is_dict());
   EXPECT_EQ(json->GetDict().FindList("tabs")->size(), 1u);
+}
+
+// Many Workspaces (issue #349).
+
+TEST_F(TabModelPersistenceTest, AVersionOneFileMigratesItsPersonalWorkspaceAndIsWrittenAsVersionTwo) {
+  WriteRaw(R"({"version": 1, "next_change": "3", "changes": [], "folders": [],
+    "workspace": {"id": "personal", "created": "13300000000000000",
+      "modified": "13300000000000000", "change": "1", "name": "Personal",
+      "icon": "ring", "colour": "moss", "theme": "default", "mode": "default"},
+    "tabs": [{"id": "t1", "created": "13300000000000000",
+      "modified": "13300000000000000", "change": "2", "workspace_id": "personal",
+      "section": "pinned", "parent": "", "position": 0,
+      "pinned_url": "https://example.com/", "last_active": "13300000000000000",
+      "sleeping": false}]})");
+  EXPECT_EQ(Session([](TabModel& model) {
+              ASSERT_EQ(model.workspaces().size(), 1u);
+              EXPECT_EQ(model.home_workspace_id(), "personal");
+              EXPECT_EQ(model.home_workspace().name, "Personal");
+              EXPECT_EQ(model.home_workspace().colour, "moss");
+              ASSERT_TRUE(model.GetTab("t1"));
+              EXPECT_EQ(model.GetTab("t1")->workspace_id, "personal");
+              Workspace work;
+              work.name = "Work";
+              EXPECT_FALSE(model.AddWorkspace(std::move(work)).empty());
+            }),
+            LoadStatus::kOk);
+  EXPECT_FALSE(base::PathExists(BadPath()));
+  std::string text;
+  ASSERT_TRUE(base::ReadFileToString(path_, &text));
+  std::optional<base::Value> written = base::JSONReader::Read(text, base::JSON_PARSE_RFC);
+  ASSERT_TRUE(written && written->is_dict());
+  EXPECT_EQ(written->GetDict().FindInt("version"), 2);
+  EXPECT_EQ(Session([](TabModel& model) {
+              ASSERT_EQ(model.workspaces().size(), 2u);
+              EXPECT_EQ(model.workspaces()[1].name, "Work");
+            }),
+            LoadStatus::kOk);
+}
+
+TEST_F(TabModelPersistenceTest, AnOversizeWorkspaceListGoesToTheBadFile) {
+  std::string list;
+  for (int i = 0; i < 10; ++i) {
+    list += std::string(i ? "," : "") + R"({"id": "w)" + base::NumberToString(i) +
+            R"(", "created": "1", "modified": "1", "change": "1", "name": "W",
+              "icon": "ring", "colour": "dusk", "theme": "default", "mode": "default"})";
+  }
+  const std::string text = R"({"version": 2, "next_change": "3", "changes": [],
+    "folders": [], "tabs": [], "home_workspace": "w0", "workspaces": [)" + list + "]}";
+  WriteRaw(text);
+  EXPECT_EQ(Session([](TabModel& model) {
+              EXPECT_EQ(model.workspaces().size(), 1u);
+              EXPECT_EQ(model.home_workspace().name, "Personal");
+            }),
+            LoadStatus::kCorrupt);
+  std::string bad;
+  ASSERT_TRUE(base::ReadFileToString(BadPath(), &bad));
+  EXPECT_EQ(bad, text);
+}
+
+TEST_F(TabModelPersistenceTest, ACorruptWorkspaceListGoesToTheBadFile) {
+  const std::string text = R"({"version": 2, "next_change": "3", "changes": [],
+    "folders": [], "tabs": [], "home_workspace": "w0", "workspaces": {"w0": 1}})";
+  WriteRaw(text);
+  EXPECT_EQ(Session([](TabModel&) {}), LoadStatus::kCorrupt);
+  std::string bad;
+  ASSERT_TRUE(base::ReadFileToString(BadPath(), &bad));
+  EXPECT_EQ(bad, text);
 }
 
 }  // namespace

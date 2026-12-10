@@ -6,11 +6,13 @@
 #define CHROME_BROWSER_UI_VIEWS_AERIE_LOOK_SIDEBAR_LOOK_CONTROLLER_H_
 
 #include <memory>
+#include <optional>
 
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_multi_source_observation.h"
 #include "chrome/browser/ui/views/aerie_look/look_crossfade.h"
 #include "components/aerie_design_tokens/aerie_effective_look.h"
+#include "components/aerie_tab_model/tab_model_types.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/native_theme/native_theme_observer.h"
@@ -67,7 +69,14 @@ class SidebarLookController : public ui::NativeThemeObserver {
   // The look the views are drawn in now.
   aerie::tokens::EffectiveLook look() const;
 
-  // The Workspace record changed (its colour, theme or mode).
+  // The window this controller draws (issue #349): its active Workspace gives
+  // the colour and the override. Until it is set, the home Workspace does.
+  void SetWindow(aerie_tab_model::WindowId window);
+  // The Workspace the window shows, or null without a model.
+  const aerie_tab_model::Workspace* ActiveWorkspace() const;
+
+  // The Workspace record changed (its colour, theme or mode), or the window
+  // switched to another Workspace.
   void OnWorkspaceChanged();
   // The window got a widget and a native theme: read the look once more.
   void OnAddedToWidget();
@@ -93,6 +102,7 @@ class SidebarLookController : public ui::NativeThemeObserver {
 
   const raw_ptr<Profile> profile_;
   const raw_ptr<aerie_tab_model::TabModel> model_;
+  std::optional<aerie_tab_model::WindowId> window_;
   const raw_ptr<Client> client_;
   LookCrossfade crossfade_;
   PrefChangeRegistrar pref_registrar_;

@@ -10,8 +10,10 @@
 #include "chrome/browser/aerie_tab_model/tab_model_service.h"
 #include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/aerie_look/aerie_look.h"
 #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/pref_names.h"
 #include "components/aerie_frame/aerie_frame_palette.h"
 #include "components/prefs/pref_service.h"
@@ -21,6 +23,7 @@
 #include "ui/compositor/layer.h"
 #include "ui/gfx/canvas.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/window/non_client_view.h"
 
@@ -72,8 +75,10 @@ aerie_frame::FrameTintInputs FrameTintView::CurrentInputs() const {
     inputs.system_colours =
         aerie_look::ReadSystemColours(*GetWidget()->GetColorProvider());
   }
-  inputs.colour = model_ ? model_->workspace().colour
-                         : std::string(aerie_frame::kFallbackColour);
+  const aerie_tab_model::Workspace* workspace =
+      look_controller_->ActiveWorkspace();
+  inputs.colour = workspace ? workspace->colour
+                            : std::string(aerie_frame::kFallbackColour);
   inputs.size = size();
   if (card_ && card_->GetVisible() && card_->parent()) {
     inputs.card =
@@ -163,6 +168,21 @@ void FrameTintView::OnThemeChanged() {
 void FrameTintView::AddedToWidget() {
   views::View::AddedToWidget();
   widget_observation_.Observe(GetWidget());
+  // The frame draws the Workspace its window shows (issue #349). The tint is a
+  // child of the BrowserView, and views get AddedToWidget() before their
+  // parent, so the widget does not name its BrowserView yet
+  // (BrowserView::GetBrowserViewForNativeWindow() is null here): the view
+  // tree does.
+  for (views::View* ancestor = parent(); ancestor;
+       ancestor = ancestor->parent()) {
+    if (auto* browser_view = views::AsViewClass<BrowserView>(ancestor)) {
+      if (browser_view->browser()) {
+        window_ = browser_view->browser()->GetSessionID().id();
+        look_controller_->SetWindow(*window_);
+      }
+      break;
+    }
+  }
   Refresh();
   look_controller_->OnAddedToWidget();
 }
@@ -216,6 +236,16 @@ void FrameTintView::OnViewIsDeleting(views::View* observed_view) {
 }
 
 void FrameTintView::OnWorkspaceChanged(const aerie_tab_model::Workspace&) {
+  look_controller_->OnWorkspaceChanged();
+  Refresh();
+}
+
+void FrameTintView::OnActiveWorkspaceChanged(
+    aerie_tab_model::WindowId window,
+    const std::string& workspace_id) {
+  if (window_ != window) {
+    return;
+  }
   look_controller_->OnWorkspaceChanged();
   Refresh();
 }

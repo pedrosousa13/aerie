@@ -4,6 +4,8 @@
 
 #include "components/aerie_tab_model/tab_model.h"
 
+#include <algorithm>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -26,14 +28,12 @@ TabModel::TabModel(const base::Clock* clock,
   // The Workspace of a fresh profile. Its creation is logged when the read of
   // state.json finds nothing (MergeLoaded), so a stored one is not logged twice.
   base::Time now = clock_->Now();
-  workspace_.id = kDefaultWorkspaceId;
-  workspace_.created = now;
-  workspace_.modified = now;
-  workspace_.name = "Personal";
-  workspace_.icon = "ring";
-  workspace_.colour = "dusk";
-  workspace_.theme = "default";
-  workspace_.mode = "default";
+  Workspace home = NewWorkspace("Personal", "dusk");
+  home.id = kDefaultWorkspaceId;
+  home.created = now;
+  home.modified = now;
+  home_workspace_id_ = home.id;
+  workspaces_.push_back(std::move(home));
 }
 
 TabModel::~TabModel() = default;
@@ -126,22 +126,123 @@ bool TabModel::PlacementIsValid(const std::string& workspace_id,
   return true;
 }
 
-void TabModel::UpdateWorkspace(base::FunctionRef<void(Workspace&)> mutate) {
+const Workspace& TabModel::home_workspace() const {
+  const Workspace* home = GetWorkspace(home_workspace_id_);
+  CHECK(home);
+  return *home;
+}
+
+const Workspace* TabModel::GetWorkspace(const std::string& id) const {
+  for (const Workspace& workspace : workspaces_) {
+    if (workspace.id == id) {
+      return &workspace;
+    }
+  }
+  return nullptr;
+}
+
+Workspace* TabModel::MutableWorkspace(const std::string& id) {
+  return const_cast<Workspace*>(std::as_const(*this).GetWorkspace(id));
+}
+
+std::string TabModel::AddWorkspace(Workspace workspace) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  const std::string id = workspace_.id;
-  const base::Time created = workspace_.created;
-  mutate(workspace_);
-  workspace_.id = id;
-  workspace_.created = created;
-  Stamp(workspace_, ChangeType::kChanged, RecordKind::kWorkspace);
-  observers_.Notify(&TabModelObserver::OnWorkspaceChanged, workspace_);
+  // The cap is the model's, not only the switcher's (issue #349).
+  if (workspaces_.size() >= kMaxWorkspaces) {
+    return std::string();
+  }
+  workspace.id = NewId();
+  workspace.created = clock_->Now();
+  workspace.name = ClampWorkspaceName(workspace.name);
+  Stamp(workspace, ChangeType::kAdded, RecordKind::kWorkspace);
+  workspaces_.push_back(std::move(workspace));
+  const Workspace& added = workspaces_.back();
+  observers_.Notify(&TabModelObserver::OnWorkspaceAdded, added);
   NotifyChanged();
+  return added.id;
+}
+
+bool TabModel::UpdateWorkspace(const std::string& id,
+                               base::FunctionRef<void(Workspace&)> mutate) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  Workspace* workspace = MutableWorkspace(id);
+  if (!workspace) {
+    return false;
+  }
+  const base::Time created = workspace->created;
+  mutate(*workspace);
+  workspace->id = id;
+  workspace->created = created;
+  workspace->name = ClampWorkspaceName(workspace->name);
+  Stamp(*workspace, ChangeType::kChanged, RecordKind::kWorkspace);
+  observers_.Notify(&TabModelObserver::OnWorkspaceChanged, *workspace);
+  NotifyChanged();
+  return true;
+}
+
+bool TabModel::MoveWorkspace(const std::string& id, size_t index) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto it = std::ranges::find(workspaces_, id, &Workspace::id);
+  if (it == workspaces_.end()) {
+    return false;
+  }
+  Workspace moved = std::move(*it);
+  workspaces_.erase(it);
+  index = std::min(index, workspaces_.size());
+  Stamp(moved, ChangeType::kMoved, RecordKind::kWorkspace);
+  workspaces_.insert(workspaces_.begin() + index, std::move(moved));
+  observers_.Notify(&TabModelObserver::OnWorkspacesReordered);
+  NotifyChanged();
+  return true;
+}
+
+const std::string& TabModel::active_workspace_id(WindowId window) const {
+  auto it = active_workspaces_.find(window);
+  return it == active_workspaces_.end() ? home_workspace_id_ : it->second;
+}
+
+bool TabModel::SetActiveWorkspace(WindowId window, const std::string& id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!GetWorkspace(id) || active_workspace_id(window) == id) {
+    return false;
+  }
+  active_workspaces_[window] = id;
+  observers_.Notify(&TabModelObserver::OnActiveWorkspaceChanged, window, id);
+  return true;
+}
+
+void TabModel::ForgetWindow(WindowId window) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  active_workspaces_.erase(window);
+}
+
+bool TabModel::IsActiveInAnyWindow(const std::string& id) const {
+  // Only windows that switched are known: a window that never switched shows
+  // the home Workspace, which is never removed anyway.
+  for (const auto& [window, active] : active_workspaces_) {
+    if (active == id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string TabModel::NeighbourOf(const std::string& id) const {
+  auto it = std::ranges::find(workspaces_, id, &Workspace::id);
+  if (it == workspaces_.end()) {
+    return home_workspace_id_;
+  }
+  if (it != workspaces_.begin()) {
+    return std::prev(it)->id;
+  }
+  return std::next(it) != workspaces_.end() ? std::next(it)->id
+                                            : home_workspace_id_;
 }
 
 std::string TabModel::AddTab(TabRecord tab) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (tab.workspace_id.empty()) {
-    tab.workspace_id = workspace_.id;
+    tab.workspace_id = home_workspace_id_;
   }
   if (!PlacementIsValid(tab.workspace_id, std::string(), tab.parent)) {
     return std::string();
@@ -164,7 +265,7 @@ std::string TabModel::AddTab(TabRecord tab) {
 std::string TabModel::AddFolder(FolderRecord folder) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (folder.workspace_id.empty()) {
-    folder.workspace_id = workspace_.id;
+    folder.workspace_id = home_workspace_id_;
   }
   if (!PlacementIsValid(folder.workspace_id, std::string(), folder.parent)) {
     return std::string();
@@ -272,6 +373,27 @@ bool TabModel::MoveTab(const std::string& id,
   return true;
 }
 
+bool TabModel::MoveTabToWorkspace(const std::string& id,
+                                  const std::string& workspace_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto it = tabs_.find(id);
+  if (it == tabs_.end() || !it->second.archived_at ||
+      !GetWorkspace(workspace_id)) {
+    return false;
+  }
+  TabRecord& tab = it->second;
+  Placement from{tab.section, tab.parent, tab.position};
+  if (!tab.parent.empty()) {
+    tab.filed_by.reset();
+  }
+  tab.workspace_id = workspace_id;
+  tab.parent.clear();
+  Stamp(tab, ChangeType::kMoved, RecordKind::kTab);
+  observers_.Notify(&TabModelObserver::OnTabMoved, tab, from);
+  NotifyChanged();
+  return true;
+}
+
 bool TabModel::MoveFolder(const std::string& id,
                           Section section,
                           const std::string& parent,
@@ -363,6 +485,31 @@ size_t TabModel::RemoveWorkspace(const std::string& workspace_id) {
   for (const std::string& id : folder_ids) {
     removed += RemoveFolder(id);
   }
+  // The Workspace record itself (issue #349). Its windows move first, so no
+  // window is left on a Workspace that does not exist.
+  if (workspace_id != home_workspace_id_) {
+    auto it = std::ranges::find(workspaces_, workspace_id, &Workspace::id);
+    if (it != workspaces_.end()) {
+      const std::string neighbour = NeighbourOf(workspace_id);
+      std::vector<WindowId> moved;
+      for (auto& [window, active] : active_workspaces_) {
+        if (active == workspace_id) {
+          active = neighbour;
+          moved.push_back(window);
+        }
+      }
+      for (WindowId window : moved) {
+        observers_.Notify(&TabModelObserver::OnActiveWorkspaceChanged, window,
+                          neighbour);
+      }
+      Workspace gone = std::move(*it);
+      workspaces_.erase(it);
+      AppendChange(ChangeType::kRemoved, RecordKind::kWorkspace, workspace_id,
+                   clock_->Now());
+      observers_.Notify(&TabModelObserver::OnWorkspaceRemoved, gone);
+      NotifyChanged();
+    }
+  }
   return removed;
 }
 
@@ -370,7 +517,12 @@ base::DictValue TabModel::ToValue() const {
   base::DictValue dict;
   dict.Set("version", kSchemaVersion);
   dict.Set("next_change", base::Int64ToValue(next_change_));
-  dict.Set("workspace", WorkspaceToValue(workspace_));
+  base::ListValue workspaces;
+  for (const Workspace& workspace : workspaces_) {
+    workspaces.Append(WorkspaceToValue(workspace));
+  }
+  dict.Set("workspaces", std::move(workspaces));
+  dict.Set("home_workspace", home_workspace_id_);
   base::ListValue tabs;
   for (const auto& [id, tab] : tabs_) {
     tabs.Append(TabToValue(tab));
@@ -393,8 +545,9 @@ void TabModel::MergeLoaded(std::optional<ModelState> stored) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   loaded_ = true;
   if (!stored) {
-    if (workspace_.change == 0) {
-      Stamp(workspace_, ChangeType::kAdded, RecordKind::kWorkspace);
+    Workspace* home = MutableWorkspace(home_workspace_id_);
+    if (home && home->change == 0) {
+      Stamp(*home, ChangeType::kAdded, RecordKind::kWorkspace);
       NotifyChanged();
     }
     observers_.Notify(&TabModelObserver::OnModelLoaded);
@@ -426,10 +579,15 @@ void TabModel::MergeLoaded(std::optional<ModelState> stored) {
     change_log_.pop_front();
   }
 
-  // A Workspace edited before the read finished loses to the stored one: M2
-  // has no editor, so nothing writes it that early.
-  const std::string old_workspace_id = workspace_.id;
-  workspace_ = std::move(stored->workspace);
+  // The Workspaces made or edited before the read finished lose to the stored
+  // ones: nothing writes them that early (the switcher waits for the read).
+  const std::string old_workspace_id = home_workspace_id_;
+  workspaces_ = std::move(stored->workspaces);
+  home_workspace_id_ = std::move(stored->home_workspace_id);
+  // A window that switched to a Workspace the file does not have goes home.
+  std::erase_if(active_workspaces_, [this](const auto& entry) {
+    return !GetWorkspace(entry.second);
+  });
 
   for (TabRecord& tab : stored->tabs) {
     stored_tab_ids_.insert(tab.id);
@@ -443,16 +601,16 @@ void TabModel::MergeLoaded(std::optional<ModelState> stored) {
     folders_.emplace(folder.id, std::move(folder));
   }
 
-  if (workspace_.id != old_workspace_id) {
+  if (home_workspace_id_ != old_workspace_id) {
     for (auto& [id, tab] : tabs_) {
       if (tab.workspace_id == old_workspace_id) {
-        tab.workspace_id = workspace_.id;
+        tab.workspace_id = home_workspace_id_;
         Stamp(tab, ChangeType::kChanged, RecordKind::kTab);
       }
     }
     for (auto& [id, folder] : folders_) {
       if (folder.workspace_id == old_workspace_id) {
-        folder.workspace_id = workspace_.id;
+        folder.workspace_id = home_workspace_id_;
         Stamp(folder, ChangeType::kChanged, RecordKind::kFolder);
       }
     }

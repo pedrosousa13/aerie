@@ -976,7 +976,7 @@ IN_PROC_BROWSER_TEST_F(AerieWorkspaceEraseBrowserTest,
   EXPECT_FALSE(service_->EraseWorkspaceData(
       Id("ws-a"), base::BindLambdaForTesting([&] { ran = true; })));
   EXPECT_FALSE(service_->EraseWorkspaceData(
-      Id(service_->model()->workspace().id),
+      Id(service_->model()->home_workspace().id),
       base::BindLambdaForTesting([&] { ran = true; })));
   base::RunLoop().RunUntilIdle();
   EXPECT_FALSE(ran);

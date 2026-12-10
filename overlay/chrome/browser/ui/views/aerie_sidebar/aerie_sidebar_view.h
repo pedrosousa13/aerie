@@ -51,6 +51,10 @@
 #include "ui/views/view_observer.h"
 #include "ui/views/view_tracker.h"
 
+namespace ui {
+class Accelerator;
+}
+
 class BrowserWindowInterface;
 class AerieSidebarRowView;
 class AerieSidebarTileView;
@@ -68,10 +72,16 @@ class AerieSidebarAudioWatcher;
 class AerieSidebarMediaController;
 class AerieSidebarHoverCard;
 class AerieSidebarRecentTabs;
+class AerieWorkspaceSwitcher;
+
+namespace aerie_sidebar {
+class WorkspaceSwitcherModel;
+}  // namespace aerie_sidebar
 
 namespace aerie_tab_model {
 class PinnedTabsController;
 class TabModel;
+class TabModelService;
 }  // namespace aerie_tab_model
 
 namespace ui {
@@ -325,7 +335,48 @@ class AerieSidebarView : public views::View,
 
   // aerie_tab_model::TabModelObserver:
   void OnWorkspaceChanged(const aerie_tab_model::Workspace& workspace) override;
+  void OnWorkspaceAdded(const aerie_tab_model::Workspace& workspace) override;
+  void OnWorkspaceRemoved(const aerie_tab_model::Workspace& workspace) override;
+  void OnWorkspacesReordered() override;
+  void OnActiveWorkspaceChanged(aerie_tab_model::WindowId window,
+                                const std::string& workspace_id) override;
   void OnModelLoaded() override;
+
+  // Workspaces (issue #349). The Workspace this window shows: its lists, its
+  // colour, the one a new tab opens in.
+  std::string ActiveWorkspaceId() const;
+  // The Tab Model service when this window has Workspaces, else null: an
+  // Incognito window has none (ADR 0006, constraint 9), though its profile has
+  // a Tab Model. TabModelService::ForWorkspaceWindow decides; every Workspace
+  // feature of the sidebar (the switcher, its keys, tab cycling) asks here.
+  aerie_tab_model::TabModelService* WorkspaceService() const;
+  // Whether `tab` belongs to the Workspace the window shows. Every tab does in
+  // a window with no Workspaces. Ctrl+Tab and the recent tabs cards stay
+  // among these tabs.
+  bool IsTabInActiveWorkspace(tabs::TabInterface* tab) const;
+  // Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp go along the tab
+  // order, as Chromium's commands do, but only among the tabs of the shown
+  // Workspace (maintainer, 2026-12-09): they never select a tab of another
+  // Workspace and never switch. False, so Chromium's command runs, when every
+  // tab of the window is in the shown Workspace.
+  bool OnTabCycleKey(const ui::Accelerator& accelerator);
+  // Switches the window to Workspace `id`, as a click on its icon does.
+  void SwitchToWorkspace(const std::string& id);
+  // "New workspace": a Workspace with the defaults ("Workspace N", the next
+  // preset), and the window switches to it. Refused at the cap.
+  void CreateWorkspace();
+  AerieWorkspaceSwitcher* workspace_switcher() const {
+    return workspace_switcher_;
+  }
+  // The tab-list pane that slides (Favorites to Today), and the copy of the
+  // outgoing one while a switch runs. For tests.
+  views::View* workspace_pane() const { return pane_; }
+  ui::Layer* outgoing_pane_layer_for_testing() const {
+    return outgoing_pane_.get();
+  }
+  bool pane_slide_running() const { return outgoing_pane_ != nullptr; }
+  // Ends a running slide at once.
+  void EndPaneSlideForTesting() { EndPaneSlide(); }
   // Selecting several rows (issue #265). The selected record ids in display
   // order; the model itself for the tests.
   const aerie_sidebar::SelectionModel& selection() const { return selection_; }
@@ -940,6 +991,37 @@ class AerieSidebarView : public views::View,
   std::vector<std::string> batch_menu_ids_;
   bool close_selection_armed_ = false;
   base::OneShotTimer close_selection_timer_;
+  // Workspaces (issue #349).
+  class WorkspaceKeys;
+  void UpdateWorkspaceSwitcher();
+  // The switcher's picks over the Workspaces in order, from `active_id`.
+  aerie_sidebar::WorkspaceSwitcherModel SwitcherModel(
+      const std::string& active_id) const;
+  // Points the Favorites, Pinned and Today lists at Workspace `workspace_id`
+  // and records it as the shown one.
+  void ShowWorkspaceInLists(const std::string& workspace_id);
+  // Ctrl+Shift+1 to 9, Ctrl+Shift+[ and ]. Returns true: the keys are the
+  // switcher's even when there is nowhere to go (no wrap-around).
+  bool OnWorkspaceKey(const ui::Accelerator& accelerator);
+  // The slide of the tab-list panes (aerie_sidebar::WorkspaceSwitchMotion):
+  // BeginPaneSlide keeps the pixels of the outgoing pane in a layer of their
+  // own before the lists change, RunPaneSlide moves (or fades) both panes, and
+  // EndPaneSlide drops the copy and puts the pane back.
+  bool BeginPaneSlide();
+  void RunPaneSlide(int direction);
+  void EndPaneSlide();
+  // The Workspace the lists show now: what a switch slides away from.
+  std::string shown_workspace_id_;
+  bool switching_workspace_ = false;
+  raw_ptr<views::View> pane_host_ = nullptr;
+  raw_ptr<views::View> pane_ = nullptr;
+  raw_ptr<AerieWorkspaceSwitcher> workspace_switcher_ = nullptr;
+  std::unique_ptr<ui::Layer> outgoing_pane_;
+  aerie::motion::MotionHandle pane_in_motion_;
+  aerie::motion::MotionHandle pane_out_motion_;
+  base::OneShotTimer pane_slide_timer_;
+  std::unique_ptr<WorkspaceKeys> workspace_keys_;
+
   base::WeakPtrFactory<AerieSidebarView> weak_factory_{this};
 };
 

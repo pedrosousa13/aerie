@@ -264,7 +264,8 @@ aerie_sidebar::MoveResult AerieSidebarDragHost::ApplyMoveMany(
     std::vector<aerie_tab_model::ChildRef> children =
         aerie_tab_model::OrderedChildren(*view_->model_, request.section,
                                          request.container,
-                                         /*listed_only=*/true, listed);
+                                         /*listed_only=*/true, listed,
+                                         view_->ActiveWorkspaceId());
     children.erase(std::remove_if(children.begin(), children.end(),
                                   [&](const aerie_tab_model::ChildRef& c) {
                                     return c.id == skip;
@@ -368,6 +369,9 @@ void AerieSidebarDragHost::SyncStripToToday(
   using aerie_tab_model::ChildRef;
   using aerie_tab_model::Section;
   aerie_tab_model::TabModel* model = view_->model_;
+  // Only the tabs of the Workspace the window shows take part (issue #349):
+  // the strip slots of another Workspace's tabs stay as they are.
+  const std::string workspace = view_->ActiveWorkspaceId();
   auto listed = [&](const std::string& id) {
     return lookup.find(id) != lookup.end();
   };
@@ -375,9 +379,10 @@ void AerieSidebarDragHost::SyncStripToToday(
   std::map<std::string, std::vector<ChildRef>> order;
   order[std::string()] =
       aerie_tab_model::OrderedChildren(*model, Section::kToday, std::string(),
-                                       /*listed_only=*/false, listed);
+                                       /*listed_only=*/false, listed,
+                                       workspace);
   for (const auto& [id, folder] : model->folders()) {
-    if (folder.section == Section::kToday) {
+    if (folder.section == Section::kToday && folder.workspace_id == workspace) {
       order[id] = aerie_tab_model::OrderedChildren(
           *model, Section::kToday, id, /*listed_only=*/false, listed);
     }
@@ -410,7 +415,8 @@ void AerieSidebarDragHost::SyncStripToToday(
       auto it = id_of.find(strip->GetTabAtIndex(i));
       const aerie_tab_model::TabRecord* record =
           it == id_of.end() ? nullptr : model->GetTab(it->second);
-      if (record && record->section == Section::kToday) {
+      if (record && record->section == Section::kToday &&
+          record->workspace_id == workspace) {
         slots.push_back(i);
       }
     }

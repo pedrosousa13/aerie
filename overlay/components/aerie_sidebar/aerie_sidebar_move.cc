@@ -93,11 +93,11 @@ void MoveDescendants(aerie_tab_model::TabModel& model,
   }
 }
 
-size_t CountFavorites(const aerie_tab_model::TabModel& model) {
+size_t CountFavorites(const aerie_tab_model::TabModel& model,
+                      const std::string& workspace) {
   size_t count = 0;
   for (const auto& [id, tab] : model.tabs()) {
-    if (tab.section == Section::kFavorite &&
-        tab.workspace_id == model.workspace().id) {
+    if (tab.section == Section::kFavorite && tab.workspace_id == workspace) {
       ++count;
     }
   }
@@ -114,6 +114,8 @@ MoveResult ApplyMove(aerie_tab_model::TabModel& model,
   const bool is_folder = request.kind == ItemKind::kFolder;
   Section old_section;
   std::string old_parent;
+  // A move stays in the item's Workspace (issue #349).
+  std::string workspace;
   if (is_folder) {
     const aerie_tab_model::FolderRecord* f = model.GetFolder(request.id);
     if (!f) {
@@ -121,6 +123,7 @@ MoveResult ApplyMove(aerie_tab_model::TabModel& model,
     }
     old_section = f->section;
     old_parent = f->parent;
+    workspace = f->workspace_id;
   } else {
     const aerie_tab_model::TabRecord* t = model.GetTab(request.id);
     if (!t) {
@@ -128,6 +131,7 @@ MoveResult ApplyMove(aerie_tab_model::TabModel& model,
     }
     old_section = t->section;
     old_parent = t->parent;
+    workspace = t->workspace_id;
   }
   if (request.section == Section::kFavorite &&
       (is_folder || !request.container.empty())) {
@@ -163,7 +167,7 @@ MoveResult ApplyMove(aerie_tab_model::TabModel& model,
   }
   if (!is_folder && request.section == Section::kFavorite &&
       old_section != Section::kFavorite &&
-      CountFavorites(model) >= aerie_tab_model::kFavoritesCap) {
+      CountFavorites(model, workspace) >= aerie_tab_model::kFavoritesCap) {
     return MoveResult::kRefusedFavoritesFull;
   }
 
@@ -171,7 +175,8 @@ MoveResult ApplyMove(aerie_tab_model::TabModel& model,
   // the listed place.
   auto all = [&](bool listed_only) {
     std::vector<ChildRef> list = aerie_tab_model::OrderedChildren(
-        model, request.section, request.container, listed_only, tab_is_listed);
+        model, request.section, request.container, listed_only, tab_is_listed,
+        workspace);
     list.erase(std::remove_if(list.begin(), list.end(),
                               [&](const ChildRef& c) {
                                 return c.id == request.id;
@@ -203,7 +208,7 @@ MoveResult ApplyMove(aerie_tab_model::TabModel& model,
   if (old_section == request.section && old_parent == request.container) {
     std::vector<ChildRef> current = aerie_tab_model::OrderedChildren(
         model, request.section, request.container, false,
-        [](const std::string&) { return true; });
+        [](const std::string&) { return true; }, workspace);
     bool same = current.size() == order.size();
     for (size_t i = 0; same && i < current.size(); ++i) {
       same = current[i].id == order[i].id;

@@ -11,6 +11,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/functional/callback.h"
 #include "base/functional/function_ref.h"
@@ -26,7 +27,7 @@ class Clock;
 
 namespace aerie_tab_model {
 
-// The tabs, folders and the one Workspace of a profile (issue #176). Headless:
+// The tabs, folders and Workspaces of a profile (issues #176 and #349). Headless:
 // no Views, no Chromium tab. It lives on one sequence. Time comes from the
 // injected clock, so tests control `modified`, the change log and, later, the
 // auto-archive and sleep timers.
@@ -49,10 +50,45 @@ class TabModel {
   void AddObserver(TabModelObserver* observer);
   void RemoveObserver(TabModelObserver* observer);
 
-  // The one Workspace. A new model has "Personal", colour `dusk`, theme
+  // The Workspaces, in the user's order (issue #349): 1 to kMaxWorkspaces.
+  // A new model has one, the home Workspace: "Personal", colour `dusk`, theme
   // `default`, mode `default`.
-  const Workspace& workspace() const { return workspace_; }
-  void UpdateWorkspace(base::FunctionRef<void(Workspace&)> mutate);
+  const std::vector<Workspace>& workspaces() const { return workspaces_; }
+  // The home Workspace. It is never removed. What runs extensions with no
+  // setting and what a call with no tab reads (ADR 0006, D3).
+  const Workspace& home_workspace() const;
+  const std::string& home_workspace_id() const { return home_workspace_id_; }
+  // Null for an unknown id.
+  const Workspace* GetWorkspace(const std::string& id) const;
+
+  // Adds `workspace` after the others and returns its new id. The model sets
+  // id, created, modified and change, and cuts the name to
+  // kMaxWorkspaceNameLength characters. Returns an empty string, and adds
+  // nothing, when kMaxWorkspaces Workspaces exist.
+  std::string AddWorkspace(Workspace workspace);
+  // Calls `mutate` on Workspace `id` and logs a change. The id and created
+  // time are put back after it, and the name is cut to the cap. Returns false
+  // for an unknown id.
+  bool UpdateWorkspace(const std::string& id,
+                       base::FunctionRef<void(Workspace&)> mutate);
+  // Moves Workspace `id` to `index` of the list (clamped to the end). False
+  // for an unknown id.
+  bool MoveWorkspace(const std::string& id, size_t index);
+
+  // The active Workspace of window `window` (issue #349): the home Workspace
+  // until the window switches. Kept in memory only.
+  const std::string& active_workspace_id(WindowId window) const;
+  // Switches `window` to Workspace `id` and tells the observers. False, and
+  // nothing changes, for an unknown id or the Workspace that is already active.
+  bool SetActiveWorkspace(WindowId window, const std::string& id);
+  // The window is gone: forget its active Workspace.
+  void ForgetWindow(WindowId window);
+  // True when some window shows Workspace `id`.
+  bool IsActiveInAnyWindow(const std::string& id) const;
+  // Where a window that shows Workspace `id` goes when it is removed: the
+  // Workspace before it in the list, else the one after it, else the home
+  // Workspace (also for an unknown id).
+  std::string NeighbourOf(const std::string& id) const;
 
   const TabRecord* GetTab(const std::string& id) const;
   const FolderRecord* GetFolder(const std::string& id) const;
@@ -81,6 +117,15 @@ class TabModel {
                Section section,
                const std::string& parent,
                int position);
+  // Moves the archived record `id` to Workspace `workspace_id`, at the top
+  // level of its section (issue #349): what restores an archived tab whose
+  // own Workspace is gone (only data from elsewhere has one) uses it, so the
+  // tab's row shows in the Workspace it opens in. Returns false, and changes
+  // nothing, for an unknown id or Workspace, or a record that is not archived:
+  // an open tab is made in its Workspace's storage partition and cannot change
+  // Workspace.
+  bool MoveTabToWorkspace(const std::string& id,
+                          const std::string& workspace_id);
   bool MoveFolder(const std::string& id,
                   Section section,
                   const std::string& parent,
@@ -92,8 +137,13 @@ class TabModel {
 
   // Removes every record of Workspace `workspace_id`: its tabs, the archived
   // records among them (an archived record is a tab record that no row shows),
-  // and its folders. Records of other Workspaces stay. Returns how many were
-  // removed. Used when a Workspace is erased (issue #344).
+  // and its folders, then the Workspace record itself (issue #349). Records of
+  // other Workspaces stay. A window that showed the Workspace switches to the
+  // one before it in the list (the one after it, for the first). The home
+  // Workspace keeps its record; only its tabs and folders go. Returns how many
+  // tab and folder records were removed. Only the erase calls it
+  // (TabModelService::EraseWorkspaceData, issue #344): the partition, history
+  // and grants go with it there.
   size_t RemoveWorkspace(const std::string& workspace_id);
 
   const std::deque<ChangeRecord>& change_log() const { return change_log_; }
@@ -168,12 +218,16 @@ class TabModel {
                         const std::string& self_folder_id,
                         const std::string& parent) const;
   void NotifyChanged();
+  Workspace* MutableWorkspace(const std::string& id);
 
   const raw_ptr<const base::Clock> clock_;
   IdGenerator id_generator_;
   const size_t max_change_log_entries_;
 
-  Workspace workspace_;
+  std::vector<Workspace> workspaces_;
+  std::string home_workspace_id_;
+  // Windows that switched away from the home Workspace.
+  std::map<WindowId, std::string> active_workspaces_;
   std::map<std::string, TabRecord> tabs_;
   std::map<std::string, FolderRecord> folders_;
   std::deque<ChangeRecord> change_log_;

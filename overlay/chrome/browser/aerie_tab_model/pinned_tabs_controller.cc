@@ -178,11 +178,16 @@ BrowserWindowInterface* PinnedTabsController::RestoreTarget() const {
 
 std::vector<std::string> PinnedTabsController::RecordsWithoutTab() const {
   std::vector<std::string> ids;
-  for (Section section : {Section::kFavorite, Section::kPinned}) {
-    for (const std::string& id : AllSectionTabIds(*model_, section)) {
-      const TabRecord* record = model_->GetTab(id);
-      if (record && record->pinned_url && !adapter_->TabForRecord(id)) {
-        ids.push_back(id);
+  // Every Workspace's Favorites and Pinned tabs (issue #349), made unloaded:
+  // an inactive Workspace loads nothing at startup.
+  for (const Workspace& workspace : model_->workspaces()) {
+    for (Section section : {Section::kFavorite, Section::kPinned}) {
+      for (const std::string& id :
+           AllSectionTabIds(*model_, section, workspace.id)) {
+        const TabRecord* record = model_->GetTab(id);
+        if (record && record->pinned_url && !adapter_->TabForRecord(id)) {
+          ids.push_back(id);
+        }
       }
     }
   }
@@ -407,7 +412,9 @@ void PinnedTabsController::SwitchAwayFrom(tabs::TabInterface* tab) {
   }
   // The sidebar order, limited to the tabs this window has.
   std::vector<std::string> order;
-  for (const std::string& candidate : SidebarTabOrder(*model_)) {
+  const TabRecord* record = model_->GetTab(id);
+  for (const std::string& candidate : SidebarTabOrder(
+           *model_, record ? record->workspace_id : std::string())) {
     if (in_window.contains(candidate)) {
       order.push_back(candidate);
     }

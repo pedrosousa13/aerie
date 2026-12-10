@@ -57,6 +57,10 @@
   --aerie-size-favicon-comfortable: 20px;
   --aerie-size-favicon-compact: 18px;
   --aerie-size-rail-tile: 34px;
+  --aerie-size-workspace-icon: 24px;
+  --aerie-size-workspace-icon-ring-width: 2px;
+  --aerie-size-workspace-icon-ring-gap: 2px;
+  --aerie-size-workspace-new-button: 28px;
   --aerie-size-hot-zone: 6px;
   --aerie-size-sleep-badge: 10px;
   --aerie-size-sleep-badge-offset: 9px;
@@ -99,6 +103,7 @@
   --aerie-size-hz-address-pill: 240px;
   --aerie-size-hz-address-pill-min: 160px;
   --aerie-size-hz-scroll-fade: 28px;
+  --aerie-opacity-disabled: 0.4;
   --aerie-motion-duration-instant: 0ms;
   --aerie-motion-duration-xfast: 90ms;
   --aerie-motion-duration-fast: 140ms;

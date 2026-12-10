@@ -388,9 +388,22 @@ content::WebContents* TabArchiver::Restore(const std::string& record_id,
     return nullptr;
   }
   const int selected = static_cast<int>(navigations.size()) - 1;
+  // The tab goes back to its own Workspace, and the window switches there
+  // first (issue #349): the restored tab is made in the window's active
+  // Workspace and selected in it. A record whose Workspace is gone (only data
+  // from elsewhere has one) moves to the window's active Workspace first, so
+  // the tab's row shows in the list of the Workspace it opens in.
+  const WindowId window = browser->GetSessionID().id();
+  if (!model->GetWorkspace(record->workspace_id) &&
+      !model->MoveTabToWorkspace(record_id,
+                                 model->active_workspace_id(window))) {
+    return nullptr;
+  }
+  const std::string workspace = record->workspace_id;
   if (!RestoreArchivedTab(*model, record_id, clock_->Now())) {
     return nullptr;
   }
+  model->SetActiveWorkspace(window, workspace);
   // The strip slot: before the first Today tab of this window, so that the
   // strip and the sidebar list agree on "top of Today".
   TabStripModel* strip = browser->GetTabStripModel();

@@ -118,9 +118,8 @@ scoped_refptr<content::SiteInstance> SiteInstanceForRestoredTab(
   //     a Workspace that exists, else the tab comes back blank.
   //  3. None saved, which is session data from before Workspaces existed (or a
   //     tab that never had a Workspace): the tab belongs to the active
-  //     Workspace. Today that is the only Workspace, and no tab may be made in
-  //     the default partition.
-  std::string workspace = service->active_workspace_id();
+  //     Workspace of the window. No tab may be made in the default partition.
+  std::string workspace = service->active_workspace_id(browser);
   std::string saved_workspace;
   bool has_saved = false;
   auto record_id = extra_data.find(kSessionRecordIdKey);

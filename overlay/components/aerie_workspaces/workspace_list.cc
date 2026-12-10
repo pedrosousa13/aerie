@@ -87,7 +87,9 @@ bool WorkspaceList::Seed(const aerie_tab_model::TabModel& model,
       Add(*valid);
     }
   };
-  add(model.workspace().id);
+  for (const aerie_tab_model::Workspace& workspace : model.workspaces()) {
+    add(workspace.id);
+  }
   for (const auto& [record_id, tab] : model.tabs()) {
     add(tab.workspace_id);
   }
