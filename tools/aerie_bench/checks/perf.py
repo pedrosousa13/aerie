@@ -47,6 +47,11 @@ def median_ms(values: list[float]) -> float:
     return round(statistics.median(values), 1)
 
 
+def _restored_too_few(restored: int) -> str:
+    """Why a restart that holds only `restored` of the Workspace tabs is not measured."""
+    return f"the restart restored {restored} of {WORKSPACE_TABS} Workspace tabs"
+
+
 @register
 class Perf:
     name = "perf"
@@ -55,7 +60,7 @@ class Perf:
     def __init__(self, baseline: str | None = None, settle_seconds: float = 3.0, startup_runs: int = 3,
                  benchmarks: bool = True, label: str | None = None, first_run: bool = False,
                  drivers: dict | None = None, workspace_startup: bool = True,
-                 workspace_driver=None, workspace_seed_timeout: float = 120.0) -> None:
+                 workspace_driver=None, workspace_timeout: float = 120.0) -> None:
         self.baseline = baseline
         self.settle = settle_seconds
         self.startup_runs = max(1, startup_runs)
@@ -66,7 +71,8 @@ class Perf:
         self.workspace_startup = workspace_startup
         # The chrome://workspace-test driver of a browser; a fake in the unit tests.
         self.workspace_driver = workspace_driver or _chrome_workspace_driver
-        self.workspace_seed_timeout = workspace_seed_timeout
+        # How long the seeding, and each restart, may take to hold every Workspace tab.
+        self.workspace_timeout = workspace_timeout
 
     # -- measurements ------------------------------------------------------------------------------
 
@@ -140,26 +146,29 @@ class Perf:
             driver.open_background(url, workspaces[n % len(workspaces)])
             urls.append(url)
         # The session must hold every page before the browser closes.
-        deadline = time.monotonic() + self.workspace_seed_timeout
-        while True:
+        def not_loaded() -> str:
             committed = {t.get("url") for t in driver.list()}
             missing = [u for u in urls if u not in committed]
-            if not missing:
-                return ""
-            if time.monotonic() >= deadline:
-                return f"{len(missing)} of {WORKSPACE_TABS} Workspace tabs did not load in time"
-            time.sleep(0.25)
+            return f"{len(missing)} of {WORKSPACE_TABS} Workspace tabs did not load in time" if missing else ""
+        return self._poll(not_loaded, interval=0.25)
 
     def _wait_restored(self, browser: Session) -> str:
         driver = self.workspace_driver(browser)
-        deadline = time.monotonic() + self.workspace_seed_timeout
-        while True:
+
+        def not_restored() -> str:
             restored = sum(1 for url in driver.page_urls() if WORKSPACE_TAB_PAGE in url)
-            if restored >= WORKSPACE_TABS:
-                return ""
-            if time.monotonic() >= deadline:
-                return f"the restart restored {restored} of {WORKSPACE_TABS} Workspace tabs"
-            time.sleep(0.05)
+            return "" if restored >= WORKSPACE_TABS else _restored_too_few(restored)
+        return self._poll(not_restored, interval=0.05)
+
+    def _poll(self, missing, interval: float) -> str:
+        """Calls `missing` until it returns "" or the Workspace timeout has passed, and returns its last
+        answer: "" when nothing is missing, else what is."""
+        deadline = time.monotonic() + self.workspace_timeout
+        while True:
+            why = missing()
+            if not why or time.monotonic() >= deadline:
+                return why
+            time.sleep(interval)
 
     def _check_restored(self, browser: Session) -> str:
         driver = self.workspace_driver(browser)
@@ -168,7 +177,7 @@ class Perf:
             return f"cannot read the restored tabs: {why}"
         tabs = [t for t in driver.list() if WORKSPACE_TAB_PAGE in (t.get("url") or "")]
         if len(tabs) < WORKSPACE_TABS:
-            return f"the restart restored {len(tabs)} of {WORKSPACE_TABS} Workspace tabs"
+            return _restored_too_few(len(tabs))
         loaded: dict[str, int] = {}
         for tab in tabs:
             if tab.get("workspace") in WORKSPACE_IDS and tab.get("pid"):

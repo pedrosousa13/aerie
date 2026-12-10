@@ -192,7 +192,7 @@ class CheckTest(unittest.TestCase):
         # browser serves no chrome://workspace-test either: FakeWorkspaces stands in for it.
         self.workspaces = workspaces or FakeWorkspaces()
         options = {"perf": {"settle_seconds": 0, "startup_runs": 1, "benchmarks": False,
-                            "workspace_driver": self.workspaces.factory, "workspace_seed_timeout": 2,
+                            "workspace_driver": self.workspaces.factory, "workspace_timeout": 2,
                             **opts, "baseline": baseline}}
         patch = (mock.patch("aerie_bench.procmem.tree_rss_kb", return_value={"total_kb": rss_kb, "processes": []})
                  if rss_kb is not None else contextlib.nullcontext())
