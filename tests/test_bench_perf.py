@@ -10,7 +10,8 @@ from unittest import mock
 
 from aerie_bench import cli, perf, runner, scenario
 from aerie_bench.session import Session
-from aerie_bench.checks.perf import AD_PAGES, Perf
+from aerie_bench.checks.perf import (AD_PAGES, RESTORE_FLAG, TEST_WORKSPACES_FLAG, WORKSPACE_IDS,
+                                     WORKSPACE_TABS, Perf)
 
 FAKE = Path(__file__).parent / "bench_fake_browser.py"
 
@@ -138,19 +139,71 @@ class HistoryTest(unittest.TestCase):
         self.assertIn("REGRESSED", out.getvalue())
 
 
+class FakeWorkspaces:
+    """chrome://workspace-test as the perf check uses it, over one profile that outlives the browsers: the tabs
+    opened in the first browser come back in the next one, as session restore brings them back. ``loads`` says
+    which restored tabs a restart loads (by default the home Workspace's first tab only)."""
+
+    HOME = "home-ws"
+
+    def __init__(self, loads=None, available=None):
+        self.tabs: list[dict] = []
+        self.opened: list[tuple[str, str]] = []
+        self.launches: list[tuple[str, ...]] = []
+        self.loads = loads or (lambda tab, index: tab["workspace"] == self.HOME and index == 0)
+        self.why = available
+
+    def factory(self, session):
+        # The flags of the launch when the test recorded them; else every launch after the first is a restart.
+        flags = getattr(session, "extra_flags_for_test", (RESTORE_FLAG,) if self.tabs else ())
+        self.launches.append(tuple(flags))
+        if RESTORE_FLAG in flags:
+            # A restart: every tab is back, loaded only where the build loads it.
+            for index, tab in enumerate(self.tabs):
+                tab["pid"] = 4242 if self.loads(tab, index) else None
+        return self
+
+    def available(self):
+        return self.why
+
+    def list(self):
+        return [{"index": 0, "url": "chrome://workspace-test/", "workspace": self.HOME, "pid": 1}] + [
+            {k: v for k, v in t.items() if v is not None} for t in self.tabs]
+
+    def open_background(self, url, workspace):
+        self.opened.append((url, workspace))
+        self.tabs.append({"index": len(self.tabs) + 1, "url": url, "workspace": workspace, "pid": 7})
+
+
 class CheckTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: __import__("shutil").rmtree(self.root, ignore_errors=True))
 
-    def run_perf(self, baseline=None, rss_kb=None, **opts):
+    def run_perf(self, baseline=None, rss_kb=None, workspaces=None, **opts):
         sc = scenario.Scenario(checks=("perf",))
-        # benchmarks=False unless a test says otherwise: the fake browser cannot run Speedometer.
-        options = {"perf": {"settle_seconds": 0, "startup_runs": 1, "benchmarks": False, **opts,
-                            "baseline": baseline}}
+        # benchmarks=False unless a test says otherwise: the fake browser cannot run Speedometer. The fake
+        # browser serves no chrome://workspace-test either: FakeWorkspaces stands in for it.
+        self.workspaces = workspaces or FakeWorkspaces()
+        options = {"perf": {"settle_seconds": 0, "startup_runs": 1, "benchmarks": False,
+                            "workspace_driver": self.workspaces.factory, "workspace_seed_timeout": 2,
+                            **opts, "baseline": baseline}}
         patch = (mock.patch("aerie_bench.procmem.tree_rss_kb", return_value={"total_kb": rss_kb, "processes": []})
                  if rss_kb is not None else contextlib.nullcontext())
-        with patch:
+        real_variant = Session.variant
+
+        def variant(session, extra_flags=(), *a, **k):
+            # The flags a launch had, so the fake driver can tell a restart from the first launch.
+            cm = real_variant(session, extra_flags, *a, **k)
+
+            @contextlib.contextmanager
+            def tagged():
+                with cm as browser:
+                    browser.extra_flags_for_test = tuple(extra_flags)
+                    yield browser
+            return tagged()
+
+        with patch, mock.patch.object(Session, "variant", variant):
             return runner.run_bench(FAKE, sc, self.root, timeout=10, check_options=options)
 
     def test_measures_memory_and_both_startups_and_writes_json(self):
@@ -161,6 +214,7 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(metrics["memory_after_ad_pages_mb"], 512.0)
         self.assertGreater(metrics["startup_cold_ms"], 0)
         self.assertGreater(metrics["startup_warm_ms"], 0)
+        self.assertGreater(metrics["startup_workspaces_ms"], 0)
         out = perf.load(res.out_dir / "perf.json")
         self.assertEqual(out["metrics"], metrics)
         self.assertIn("perf.json", res.data["files"])
@@ -183,8 +237,70 @@ class CheckTest(unittest.TestCase):
 
         with mock.patch.object(Session, "variant", variant):
             self.run_perf(rss_kb=1024)
-        # the memory browser and the two startup launches; the shared browser is never measured
-        self.assertEqual(len(seen), 3)
+        # the memory browser, the two startup launches, and the Workspaces profile: the launch that opens its
+        # tabs and one restart per startup run; the shared browser is never measured
+        self.assertEqual(len(seen), 5)
+
+    # -- three Workspaces and 100 tabs (issue #351) --------------------------------------------------------
+
+    def test_the_workspace_profile_has_100_tabs_over_three_workspaces(self):
+        res = self.run_perf(rss_kb=1024)
+        self.assertEqual(res.data["checks"][0]["status"], "pass", res.data["checks"][0]["detail"])
+        self.assertEqual(WORKSPACE_TABS, 100)
+        self.assertEqual(len(WORKSPACE_IDS), 2)  # and the home Workspace: three
+        opened = self.workspaces.opened
+        self.assertEqual(len(opened), 100)
+        per = {}
+        for url, workspace in opened:
+            per[workspace] = per.get(workspace, 0) + 1
+            self.assertTrue(url.startswith("http://"), url)
+        self.assertEqual(set(per), {FakeWorkspaces.HOME, *WORKSPACE_IDS})
+        self.assertLessEqual(max(per.values()) - min(per.values()), 1)
+        self.assertEqual(len({url for url, _ in opened}), 100)
+
+    def test_the_restart_restores_the_session_on_the_same_profile(self):
+        self.run_perf(rss_kb=1024, startup_runs=2)
+        first, *restarts = self.workspaces.launches
+        self.assertNotIn(RESTORE_FLAG, first)
+        self.assertEqual(len(restarts), 2)
+        for flags in [first, *restarts]:
+            self.assertTrue(any(f.startswith(TEST_WORKSPACES_FLAG + "=") and f.endswith(",".join(WORKSPACE_IDS))
+                                for f in flags), flags)
+        for flags in restarts:
+            self.assertIn(RESTORE_FLAG, flags)
+
+    def test_a_restart_that_loads_a_tab_of_an_inactive_workspace_fails(self):
+        loads_one = FakeWorkspaces(loads=lambda tab, index: tab["workspace"] == WORKSPACE_IDS[1] and index > 90)
+        res = self.run_perf(rss_kb=1024, workspaces=loads_one)
+        check = res.data["checks"][0]
+        self.assertEqual(check["status"], "fail")
+        self.assertNotIn("startup_workspaces_ms", check["data"]["metrics"])
+        reason = check["data"]["failed"]["startup_workspaces_ms"]
+        self.assertIn("not shown", reason)
+        self.assertIn(WORKSPACE_IDS[1], reason)
+
+    def test_a_restart_that_lost_the_tabs_fails(self):
+        class Lost(FakeWorkspaces):
+            def list(self):
+                restarted = any(RESTORE_FLAG in flags for flags in self.launches)
+                return super().list()[:5] if restarted else super().list()
+        res = self.run_perf(rss_kb=1024, workspaces=Lost())
+        check = res.data["checks"][0]
+        self.assertEqual(check["status"], "fail")
+        self.assertIn("restored", check["data"]["failed"]["startup_workspaces_ms"])
+
+    def test_a_build_without_the_workspace_test_page_fails(self):
+        res = self.run_perf(rss_kb=1024, workspaces=FakeWorkspaces(available="not served"))
+        check = res.data["checks"][0]
+        self.assertEqual(check["status"], "fail")
+        self.assertIn("not served", check["data"]["failed"]["startup_workspaces_ms"])
+
+    def test_a_browser_without_workspaces_skips_the_metric_on_request(self):
+        res = self.run_perf(rss_kb=1024, workspaces=FakeWorkspaces(available="not served"),
+                            workspace_startup=False)
+        check = res.data["checks"][0]
+        self.assertEqual(check["status"], "pass", check["detail"])
+        self.assertIn("startup_workspaces_ms", check["data"]["skipped"])
 
     def test_missing_benchmark_copies_fail_the_check_and_say_how_to_fetch_them(self):
         res = self.run_perf(rss_kb=1024, benchmarks=True)
@@ -215,7 +331,8 @@ class CheckTest(unittest.TestCase):
             (self.root / "bench-vendor" / name).mkdir()
             (self.root / "bench-vendor" / name / "index.html").write_text("<title>b</title>")
         sc = scenario.Scenario(checks=("perf",))
-        options = {"perf": {"settle_seconds": 0, "startup_runs": 1, "baseline": None, "drivers": stub}}
+        options = {"perf": {"settle_seconds": 0, "startup_runs": 1, "baseline": None, "drivers": stub,
+                            "workspace_driver": FakeWorkspaces().factory}}
         real_evaluate = Session.evaluate
 
         def evaluate(session, expression, *args, **kwargs):
@@ -228,7 +345,7 @@ class CheckTest(unittest.TestCase):
         check = res.data["checks"][0]
         self.assertEqual(check["status"], "pass", check["detail"])
         self.assertEqual(check["data"]["metrics"]["speedometer_score"], 321.0)
-        names = {"memory_after_ad_pages_mb", "startup_cold_ms", "startup_warm_ms",
+        names = {"memory_after_ad_pages_mb", "startup_cold_ms", "startup_warm_ms", "startup_workspaces_ms",
                  "speedometer_score", "jetstream_score"}
         self.assertEqual(set(check["data"]["metrics"]), names)
         self.assertEqual(set(perf.load(res.out_dir / "perf.json")["metrics"]), names)
@@ -281,7 +398,8 @@ class CheckTest(unittest.TestCase):
         with mock.patch("aerie_bench.procmem.tree_rss_kb", return_value=None):
             res = runner.run_bench(FAKE, scenario.Scenario(checks=("perf",)), self.root, timeout=10,
                                    check_options={"perf": {"settle_seconds": 0, "startup_runs": 1,
-                                                                    "benchmarks": False}})
+                                                                    "benchmarks": False,
+                                                                    "workspace_startup": False}})
         self.assertEqual(res.data["checks"][0]["status"], "error")
 
 
@@ -374,8 +492,10 @@ class CliTest(unittest.TestCase):
 
     def invoke(self, *argv):
         out, err = io.StringIO(), io.StringIO()
+        # The fake browser serves no chrome://workspace-test: FakeWorkspaces stands in for it.
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
-                mock.patch("aerie_bench.procmem.tree_rss_kb", return_value={"total_kb": 100 * 1024, "processes": []}):
+                mock.patch("aerie_bench.procmem.tree_rss_kb", return_value={"total_kb": 100 * 1024, "processes": []}), \
+                mock.patch("aerie_bench.checks.perf._chrome_workspace_driver", FakeWorkspaces().factory):
             code = cli.main(["--binary", str(FAKE), "--build-root", str(self.root), "--check", "perf",
                              "--perf-settle", "0", "--timeout", "10", "--perf-skip-benchmarks", *argv])
         return code, out.getvalue(), err.getvalue()

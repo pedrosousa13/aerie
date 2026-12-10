@@ -338,9 +338,11 @@ def _perf_followup(args, result, build_root, common) -> int:
             print("perf: run did not pass; not recorded")
     if args.perf_compare_binary:
         out = Path(str(args.out).rstrip("/") + "-compare") if args.out else None
+        # The other browser has no Workspaces: its run skips the Workspace startup.
         other = run_bench(Path(args.perf_compare_binary), scenario.Scenario("perf-comparison", ("perf",)),
                           build_root, out_dir=out, **{**common, "check_options": {"perf": {
-                              **common["check_options"]["perf"], "baseline": None}}})
+                              **common["check_options"]["perf"], "baseline": None,
+                              "workspace_startup": False}}})
         other_path = other.out_dir / "perf.json"
         if not other_path.is_file():
             print(f"perf: the comparison browser gave no metrics ({other.out_dir}); no comparison written")

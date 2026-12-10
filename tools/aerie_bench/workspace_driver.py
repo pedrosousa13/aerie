@@ -236,6 +236,10 @@ class ChromeDriver:
                 raise DriverError("no new tab appeared")
             time.sleep(0.1)
 
+    def open_background(self, url: str, workspace: str) -> None:
+        """Opens a background tab in a Workspace and does not wait for it (the perf check opens many)."""
+        self._ws(f"workspaceTest.open({json.dumps(url)}, {json.dumps(workspace)}, true)")
+
     def open(self, url: str, workspace: str) -> ChromeTab:
         before = self.page_ids()
         self._ws(f"workspaceTest.open({json.dumps(url)}, {json.dumps(workspace)}, false)")

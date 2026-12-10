@@ -773,16 +773,19 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
 
 // The tabs of a Workspace that the window does not show load nothing at
 // startup (issue #349): session restore loads the visible tab only, so the
-// Today tabs of Work come back unloaded while the window shows home. The
-// PRE_ run is the first run; the next one is the restart.
+// Today tabs of Work and of Side come back unloaded while the window shows
+// home. Three Workspaces, as the Bench's startup with Workspaces has (issue
+// #351). The PRE_ run is the first run; the next one is the restart.
 IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
                        PRE_InactiveWorkspaceTabsAreNotLoadedAtStartup) {
   SessionStartupPref::SetStartupPref(
       browser()->GetProfile(), SessionStartupPref(SessionStartupPref::LAST));
   const std::string work = AddWorkspace("Work");
+  const std::string side = AddWorkspace("Side");
   for (const auto& [workspace, path] :
        std::vector<std::pair<std::string, std::string>>{
            {work, "/title1.html"}, {work, "/title2.html"},
+           {side, "/title3.html"}, {side, "/title1.html"},
            {home_, "/simple.html"}}) {
     tabs::TabInterface* tab =
         service_->adapter()->TabForRecord(OpenIn(workspace, path));
@@ -804,30 +807,41 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return service_->restore_pass()->finished(); }));
   std::string work;
+  std::string side;
   for (const aerie_tab_model::Workspace& workspace : model()->workspaces()) {
     if (workspace.name == "Work") {
       work = workspace.id;
+    } else if (workspace.name == "Side") {
+      side = workspace.id;
     }
   }
   ASSERT_FALSE(work.empty());
+  ASSERT_FALSE(side.empty());
   // A restart starts on the home Workspace, where the selected tab is.
   EXPECT_EQ(sidebar()->ActiveWorkspaceId(), home_);
   EXPECT_EQ(ActiveTabWorkspace(), home_);
 
   std::vector<tabs::TabInterface*> work_tabs;
+  std::vector<tabs::TabInterface*> side_tabs;
   for (int i = 0; i < strip()->count(); ++i) {
     tabs::TabInterface* tab = strip()->GetTabAtIndex(i);
     if (service_->WorkspaceOfTab(tab) == work) {
       work_tabs.push_back(tab);
+    } else if (service_->WorkspaceOfTab(tab) == side) {
+      side_tabs.push_back(tab);
     }
   }
   ASSERT_EQ(work_tabs.size(), 2u);
+  ASSERT_EQ(side_tabs.size(), 2u);
   // Give a loader that would start them the time to do it.
   base::RunLoop().RunUntilIdle();
-  for (tabs::TabInterface* tab : work_tabs) {
-    // Never loaded: the restored entries wait for a reload, and nothing loads.
-    EXPECT_TRUE(tab->GetContents()->GetController().NeedsReload());
-    EXPECT_FALSE(tab->GetContents()->IsLoading());
+  for (const auto* tabs_of : {&work_tabs, &side_tabs}) {
+    for (tabs::TabInterface* tab : *tabs_of) {
+      // Never loaded: the restored entries wait for a reload, and nothing
+      // loads.
+      EXPECT_TRUE(tab->GetContents()->GetController().NeedsReload());
+      EXPECT_FALSE(tab->GetContents()->IsLoading());
+    }
   }
 
   // Switching there loads the tab it selects, and only that one.
@@ -842,6 +856,10 @@ IN_PROC_BROWSER_TEST_F(AerieSidebarWorkspacesBrowserTest,
     if (tab != selected) {
       EXPECT_TRUE(tab->GetContents()->GetController().NeedsReload());
     }
+  }
+  // Side's tabs still wait.
+  for (tabs::TabInterface* tab : side_tabs) {
+    EXPECT_TRUE(tab->GetContents()->GetController().NeedsReload());
   }
 }
 

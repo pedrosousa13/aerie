@@ -50,6 +50,11 @@ METRICS: dict[str, Metric] = {
     "startup_warm_ms": Metric(
         "ms", "lower", 25.0, 150.0, True,
         "Spawn to first page load when the profile already ran once. Same noise as cold start."),
+    "startup_workspaces_ms": Metric(
+        "ms", "lower", 25.0, 200.0, True,
+        "Spawn to first page load when the browser restores three Workspaces with 100 tabs. The tabs of the "
+        "Workspaces the window does not show must not load, so this stays near the warm start; a regression means "
+        "restore does work for them. Same noise as the other startups, and the restore adds disk work."),
     "speedometer_score": Metric(
         "score", "higher", 7.0, 0.0, True,
         "Speedometer 3.1, run locally from the pinned copy in the build root. Scores move a few percent "

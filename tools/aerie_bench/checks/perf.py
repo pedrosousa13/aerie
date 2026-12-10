@@ -1,4 +1,5 @@
-"""perf: memory after ad-heavy pages, cold and warm startup, Speedometer and JetStream (issue #16).
+"""perf: memory after ad-heavy pages, cold and warm startup, Speedometer and JetStream (issue #16), and
+startup with three Workspaces and 100 tabs (issue #351).
 
 Writes ``perf.json`` (see perf.py) next to the results. Every metric must be measured: a metric that
 cannot be (a benchmark copy missing, a benchmark that errors or times out) fails the check, unless
@@ -6,6 +7,13 @@ the run was told to skip the benchmarks (``benchmarks=False``, ``--perf-skip-ben
 recorded in ``skipped``. With a baseline document it fails when a metric regressed past its
 threshold; a baseline file that does not exist fails too, unless ``first_run`` is set
 (``--perf-first-run``). Not in the default scenario.
+
+Startup with Workspaces: a profile gets three Workspaces (the home one and ``WORKSPACE_IDS``) and
+``WORKSPACE_TABS`` tabs spread evenly over them through ``chrome://workspace-test`` (test builds, with
+``--aerie-test-workspaces``), then the browser restarts on it with ``--restore-last-session``. The metric is the
+warm startup measurement on that profile. Each restart must restore the tabs and must not load a tab of a
+Workspace the window does not show (it starts on the home Workspace): a loaded one fails the check. A browser
+without Workspaces (``--perf-compare-binary``) skips the metric (``workspace_startup=False``).
 """
 
 from __future__ import annotations
@@ -24,6 +32,14 @@ from . import register
 AD_PAGES = ("/perf/ad-heavy-1.html", "/perf/ad-heavy-2.html", "/perf/ad-heavy-3.html")
 STARTUP_PAGE = "/index.html"
 BENCHMARKS = {"speedometer": "speedometer_score", "jetstream": "jetstream_score"}
+# Startup with Workspaces (issue #351).
+TEST_WORKSPACES_FLAG = "--aerie-test-workspaces"
+RESTORE_FLAG = "--restore-last-session"
+WORKSPACE_IDS = ("ws1", "ws2")   # with the home Workspace: three
+WORKSPACE_TABS = 100
+WORKSPACE_METRIC = "startup_workspaces_ms"
+# The page each tab loads; the query tells the tabs apart and marks them in workspaceTest.list().
+WORKSPACE_TAB_PAGE = "/index.html?ws-tab="
 FETCH_HINT = "run ./aerie bench --download-benchmarks"
 
 
@@ -38,7 +54,8 @@ class Perf:
 
     def __init__(self, baseline: str | None = None, settle_seconds: float = 3.0, startup_runs: int = 3,
                  benchmarks: bool = True, label: str | None = None, first_run: bool = False,
-                 drivers: dict | None = None) -> None:
+                 drivers: dict | None = None, workspace_startup: bool = True,
+                 workspace_driver=None, workspace_seed_timeout: float = 120.0) -> None:
         self.baseline = baseline
         self.settle = settle_seconds
         self.startup_runs = max(1, startup_runs)
@@ -46,6 +63,10 @@ class Perf:
         self.label = label
         self.first_run = first_run
         self.drivers = drivers if drivers is not None else benchmarks_module.DRIVERS
+        self.workspace_startup = workspace_startup
+        # The chrome://workspace-test driver of a browser; a fake in the unit tests.
+        self.workspace_driver = workspace_driver or _chrome_workspace_driver
+        self.workspace_seed_timeout = workspace_seed_timeout
 
     # -- measurements ------------------------------------------------------------------------------
 
@@ -77,6 +98,69 @@ class Perf:
                         browser.navigate(STARTUP_PAGE)
                         bucket.append((time.monotonic() - start) * 1000.0)
         return median_ms(cold), median_ms(warm)
+
+    def workspace_startup_ms(self, session: Session) -> tuple[float | None, str]:
+        """(median ms, "") over the restarts of a profile with three Workspaces and WORKSPACE_TABS tabs, or
+        (None, why) when it could not be measured or a restart loaded a tab of a Workspace it does not show."""
+        flag = f"{TEST_WORKSPACES_FLAG}={','.join(WORKSPACE_IDS)}"
+        times: list[float] = []
+        with session.new_profile() as profile:
+            with session.variant(extra_flags=(flag,), profile=profile) as browser:
+                why = self._seed_workspace_tabs(browser)
+                if why:
+                    return None, why
+            for _ in range(self.startup_runs):
+                start = time.monotonic()
+                with session.variant(extra_flags=(flag, RESTORE_FLAG), profile=profile) as browser:
+                    browser.navigate(STARTUP_PAGE)
+                    times.append((time.monotonic() - start) * 1000.0)
+                    why = self._check_restored(browser)
+                    if why:
+                        return None, why
+        return median_ms(times), ""
+
+    def _seed_workspace_tabs(self, browser: Session) -> str:
+        driver = self.workspace_driver(browser)
+        why = driver.available()
+        if why:
+            return f"cannot open tabs in Workspaces: {why}"
+        # The window shows the home Workspace; its tabs (chrome://workspace-test among them) carry its id.
+        home = next((t.get("workspace") for t in driver.list() if t.get("workspace")), "")
+        if not home:
+            return "cannot tell the home Workspace from workspaceTest.list()"
+        workspaces = (home, *WORKSPACE_IDS)
+        urls = []
+        for n in range(WORKSPACE_TABS):
+            url = f"{browser.fixtures.base_url}{WORKSPACE_TAB_PAGE}{n}"
+            driver.open_background(url, workspaces[n % len(workspaces)])
+            urls.append(url)
+        # The session must hold every page before the browser closes.
+        deadline = time.monotonic() + self.workspace_seed_timeout
+        while True:
+            committed = {t.get("url") for t in driver.list()}
+            missing = [u for u in urls if u not in committed]
+            if not missing:
+                return ""
+            if time.monotonic() >= deadline:
+                return f"{len(missing)} of {WORKSPACE_TABS} Workspace tabs did not load in time"
+            time.sleep(0.25)
+
+    def _check_restored(self, browser: Session) -> str:
+        driver = self.workspace_driver(browser)
+        why = driver.available()
+        if why:
+            return f"cannot read the restored tabs: {why}"
+        tabs = [t for t in driver.list() if WORKSPACE_TAB_PAGE in (t.get("url") or "")]
+        if len(tabs) < WORKSPACE_TABS:
+            return f"the restart restored {len(tabs)} of {WORKSPACE_TABS} Workspace tabs"
+        loaded: dict[str, int] = {}
+        for tab in tabs:
+            if tab.get("workspace") in WORKSPACE_IDS and tab.get("pid"):
+                loaded[tab["workspace"]] = loaded.get(tab["workspace"], 0) + 1
+        if loaded:
+            return ("the restart loaded tabs of Workspaces the window has not shown: " +
+                    ", ".join(f"{ws}: {n}" for ws, n in sorted(loaded.items())))
+        return ""
 
     def run_benchmark(self, session: Session, name: str) -> tuple[float | None, str]:
         """(score, "") or (None, why it could not be measured). Each benchmark gets a fresh browser
@@ -119,6 +203,14 @@ class Perf:
         failed: dict[str, str] = {}
         metrics["memory_after_ad_pages_mb"] = self.memory_mb(session)
         metrics["startup_cold_ms"], metrics["startup_warm_ms"] = self.startup_ms(session)
+        if self.workspace_startup:
+            value, why = self.workspace_startup_ms(session)
+            if value is None:
+                failed[WORKSPACE_METRIC] = why
+            else:
+                metrics[WORKSPACE_METRIC] = value
+        else:
+            skipped[WORKSPACE_METRIC] = "a browser without Workspaces (workspace_startup=False)"
         for bench, metric in BENCHMARKS.items():
             if not self.benchmarks:
                 skipped[metric] = "benchmarks switched off (--perf-skip-benchmarks)"
@@ -160,3 +252,8 @@ class Perf:
             return CheckResult(self.name, "fail", "regressed past threshold: " + "; ".join(
                 perf.verdict_lines(bad)), data=data)
         return CheckResult(self.name, "pass", summary + "; within thresholds of the baseline", data=data)
+
+
+def _chrome_workspace_driver(session: Session):
+    from ..workspace_driver import ChromeDriver
+    return ChromeDriver(session, None)
