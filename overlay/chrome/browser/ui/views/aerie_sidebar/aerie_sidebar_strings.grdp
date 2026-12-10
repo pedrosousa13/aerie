@@ -894,7 +894,7 @@
   <message name="IDS_AERIE_WORKSPACE_DELETE_CONFIRM" desc="Text of the confirmation that the user must accept before a Workspace is deleted (issue #344). A Workspace is a named group of tabs with its own logins and site data, for example Personal. Deleting it erases everything it holds, so the text says so. The editor of Workspaces shows it.">
     Delete “<ph name="WORKSPACE">$1<ex>Personal</ex></ph>”? This closes all of its tabs and erases everything it holds: its tabs and Archive, its logins, cookies, site data and caches, its history, and the permissions you gave to sites in it. This cannot be undone.
   </message>
-  <message name="IDS_AERIE_WORKSPACE_SWITCHER_NAME" desc="Accessible name of the group of Workspace buttons at the bottom of the sidebar (issue #349). A Workspace is a named group of tabs with its own logins and site data, for example Personal or Work. One button per Workspace; the selected one is the Workspace the window shows.">
+  <message name="IDS_AERIE_WORKSPACE_SWITCHER_NAME" desc="Accessible name of the group of Workspace buttons in their own row of the sidebar, just above its bottom bar (issue #349). A Workspace is a named group of tabs with its own logins and site data, for example Personal or Work. One button per Workspace; the selected one is the Workspace the window shows.">
     Workspaces
   </message>
   <message name="IDS_AERIE_WORKSPACE_NEW" desc="Label, tooltip and accessible name of the button after the Workspace buttons at the bottom of the sidebar that makes a new Workspace (issue #349). A Workspace is a named group of tabs with its own logins and site data.">

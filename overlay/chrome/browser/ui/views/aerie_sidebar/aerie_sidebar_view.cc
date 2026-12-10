@@ -1210,7 +1210,7 @@ void AerieSidebarView::UpdateRail(bool rail) {
   }
   today_header_->SetVisible(!rail);
   // The Workspace switcher is a column in the rail: nine icons do not fit
-  // across 56 px (issue #349).
+  // across size-rail-width (issue #349).
   if (workspace_switcher_) {
     workspace_switcher_->SetVertical(rail);
   }

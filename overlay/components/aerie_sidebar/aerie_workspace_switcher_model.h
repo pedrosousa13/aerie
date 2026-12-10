@@ -59,8 +59,7 @@ class WorkspaceSwitcherModel {
   std::optional<std::string> AtNumber(int number) const;
 
   // The single-Workspace rule: with one Workspace the switcher icons are
-  // hidden, only "New workspace" shows, and "Move to workspace" is hidden from
-  // the tab menus.
+  // hidden and only "New workspace" shows.
   bool ShowsIcons() const;
   // False at kMaxWorkspaces (9): "New workspace" refuses. The Tab Model
   // enforces the same cap.
