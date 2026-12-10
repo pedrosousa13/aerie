@@ -155,6 +155,9 @@ class FakeWorkspaces:
 
     def factory(self, session):
         # The flags of the launch when the test recorded them; else every launch after the first is a restart.
+        if getattr(session, "fake_workspaces_seen", False):
+            return self  # the same browser again: one launch
+        session.fake_workspaces_seen = True
         flags = getattr(session, "extra_flags_for_test", (RESTORE_FLAG,) if self.tabs else ())
         self.launches.append(tuple(flags))
         if RESTORE_FLAG in flags:
@@ -169,6 +172,9 @@ class FakeWorkspaces:
     def list(self):
         return [{"index": 0, "url": "chrome://workspace-test/", "workspace": self.HOME, "pid": 1}] + [
             {k: v for k, v in t.items() if v is not None} for t in self.tabs]
+
+    def page_urls(self):
+        return [t["url"] for t in self.list()]
 
     def open_background(self, url, workspace):
         self.opened.append((url, workspace))

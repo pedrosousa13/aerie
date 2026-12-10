@@ -236,6 +236,11 @@ class ChromeDriver:
                 raise DriverError("no new tab appeared")
             time.sleep(0.1)
 
+    def page_urls(self) -> list[str]:
+        """The address of every page target, loaded or not (a restored tab that waits has its address)."""
+        targets = self.session.client.send("Target.getTargets", timeout=self.session.timeout)["targetInfos"]
+        return [t.get("url", "") for t in targets if t["type"] == "page"]
+
     def open_background(self, url: str, workspace: str) -> None:
         """Opens a background tab in a Workspace and does not wait for it (the perf check opens many)."""
         self._ws(f"workspaceTest.open({json.dumps(url)}, {json.dumps(workspace)}, true)")

@@ -11,7 +11,7 @@ threshold; a baseline file that does not exist fails too, unless ``first_run`` i
 Startup with Workspaces: a profile gets three Workspaces (the home one and ``WORKSPACE_IDS``) and
 ``WORKSPACE_TABS`` tabs spread evenly over them through ``chrome://workspace-test`` (test builds, with
 ``--aerie-test-workspaces``), then the browser restarts on it with ``--restore-last-session``. The metric is the
-warm startup measurement on that profile. Each restart must restore the tabs and must not load a tab of a
+warm startup measurement on that profile, once every restored tab is in the browser. Each restart must restore the tabs and must not load a tab of a
 Workspace the window does not show (it starts on the home Workspace): a loaded one fails the check. A browser
 without Workspaces (``--perf-compare-binary``) skips the metric (``workspace_startup=False``).
 """
@@ -112,6 +112,11 @@ class Perf:
             for _ in range(self.startup_runs):
                 start = time.monotonic()
                 with session.variant(extra_flags=(flag, RESTORE_FLAG), profile=profile) as browser:
+                    # The restore is done when its tabs are in the browser; a page opened before that
+                    # could get a window of its own, away from the restored one.
+                    why = self._wait_restored(browser)
+                    if why:
+                        return None, why
                     browser.navigate(STARTUP_PAGE)
                     times.append((time.monotonic() - start) * 1000.0)
                     why = self._check_restored(browser)
@@ -144,6 +149,17 @@ class Perf:
             if time.monotonic() >= deadline:
                 return f"{len(missing)} of {WORKSPACE_TABS} Workspace tabs did not load in time"
             time.sleep(0.25)
+
+    def _wait_restored(self, browser: Session) -> str:
+        driver = self.workspace_driver(browser)
+        deadline = time.monotonic() + self.workspace_seed_timeout
+        while True:
+            restored = sum(1 for url in driver.page_urls() if WORKSPACE_TAB_PAGE in url)
+            if restored >= WORKSPACE_TABS:
+                return ""
+            if time.monotonic() >= deadline:
+                return f"the restart restored {restored} of {WORKSPACE_TABS} Workspace tabs"
+            time.sleep(0.05)
 
     def _check_restored(self, browser: Session) -> str:
         driver = self.workspace_driver(browser)
