@@ -30,11 +30,12 @@ class Widget;
 // Start() hands the window's current layers to a LayerTreeOwner (the way
 // wm::RecreateLayers does for a window animation) and gives the window fresh
 // layers. The snapshot keeps the pixels the window had, drawn above the new
-// layers as the top child of the window's layer, and fades from opacity 1 to 0 over `motion-duration-xslow` on
-// `motion-easing-standard`. That is one `opacity` animation on one layer, and
-// nothing else is animated. When it ends the snapshot is destroyed, so no layer
-// is left behind. The view hierarchy is not touched: the new look is applied to
-// the views as usual and paints into the fresh layers underneath.
+// layers as the top child of the window's layer, and fades from opacity 1 to 0
+// over `motion-duration-xslow` on `motion-easing-standard`. That is one
+// `opacity` animation on one layer, and nothing else is animated. When it ends
+// the snapshot is destroyed, so no layer is left behind. The view hierarchy is
+// not touched: the new look is applied to the views as usual and paints into
+// the fresh layers underneath.
 //
 // A second Start() while the fade runs does not take another snapshot. The
 // running animation is cancelled and the same snapshot fades again from the
@@ -67,7 +68,7 @@ class LookCrossfade {
 
   // Returns true if a fade is running after the call. False: a Settings change
   // under reduced motion, or the window has no layer yet.
-  bool Start(views::Widget* widget, Trigger trigger = Trigger::kSettings);
+  bool Start(views::Widget* widget, Trigger trigger);
 
   // Ends the fade at once, with no callback of its own: the timer stops, the
   // animation is aborted and the snapshot's layers are destroyed. The window

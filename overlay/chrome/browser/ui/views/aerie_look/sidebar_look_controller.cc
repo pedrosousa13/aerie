@@ -185,7 +185,8 @@ void SidebarLookController::OnAppearancePrefChanged() {
   // Clean) has nothing to fade.
   const aerie::tokens::EffectiveLook next = look();
   if (has_applied_ && next != applied_look_) {
-    crossfade_.Start(client_->GetLookWidget());
+    crossfade_.Start(client_->GetLookWidget(),
+                     LookCrossfade::Trigger::kSettings);
   }
   SyncBrowserColorSchemeFromMode();
   Apply();
