@@ -42,9 +42,12 @@ class Widget;
 //  * It gives the Aerie ColorMixer the Theme and the Workspace colour. When
 //    they change it resets the ColorProviderManager's cache and tells the
 //    window's views (Widget::ThemeChanged), which build their providers again.
-//  * It starts the crossfade for a change made in Settings, and only for that:
-//    a look applied at launch, or changed by the operating system, applies at
-//    once.
+//  * It pins the window's colour mode (Widget::SetColorModeOverride) to the
+//    mode of a Workspace that has one of its own, so Chromium's surfaces of the
+//    window follow the Workspace too (issue #351).
+//  * It starts the crossfade for a change made in Settings and for a switch
+//    to a Workspace with another look (issue #351), and only for those: a look
+//    applied at launch, or changed by the operating system, applies at once.
 class SidebarLookController : public ui::NativeThemeObserver {
  public:
   class Client {
@@ -78,6 +81,11 @@ class SidebarLookController : public ui::NativeThemeObserver {
   // The Workspace record changed (its colour, theme or mode), or the window
   // switched to another Workspace.
   void OnWorkspaceChanged();
+  // The window is about to show Workspace `workspace_id`
+  // (TabModelObserver::OnActiveWorkspaceWillChange): when its look or colour
+  // differs from the one drawn now, the crossfade keeps the window's pixels
+  // before anything changes.
+  void OnActiveWorkspaceWillChange(const std::string& workspace_id);
   // The window got a widget and a native theme: read the look once more.
   void OnAddedToWidget();
   // The window leaves its widget (it is closing): the crossfade ends and the

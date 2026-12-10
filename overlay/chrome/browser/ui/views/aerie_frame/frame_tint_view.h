@@ -94,6 +94,8 @@ class FrameTintView : public views::View,
 
   // aerie_tab_model::TabModelObserver:
   void OnWorkspaceChanged(const aerie_tab_model::Workspace& workspace) override;
+  void OnActiveWorkspaceWillChange(aerie_tab_model::WindowId window,
+                                   const std::string& workspace_id) override;
   void OnActiveWorkspaceChanged(aerie_tab_model::WindowId window,
                                 const std::string& workspace_id) override;
   void OnModelLoaded() override;

@@ -206,6 +206,8 @@ bool TabModel::SetActiveWorkspace(WindowId window, const std::string& id) {
   if (!GetWorkspace(id) || active_workspace_id(window) == id) {
     return false;
   }
+  observers_.Notify(&TabModelObserver::OnActiveWorkspaceWillChange, window,
+                    id);
   active_workspaces_[window] = id;
   observers_.Notify(&TabModelObserver::OnActiveWorkspaceChanged, window, id);
   return true;
@@ -492,11 +494,17 @@ size_t TabModel::RemoveWorkspace(const std::string& workspace_id) {
     if (it != workspaces_.end()) {
       const std::string neighbour = NeighbourOf(workspace_id);
       std::vector<WindowId> moved;
-      for (auto& [window, active] : active_workspaces_) {
+      for (const auto& [window, active] : active_workspaces_) {
         if (active == workspace_id) {
-          active = neighbour;
           moved.push_back(window);
         }
+      }
+      for (WindowId window : moved) {
+        observers_.Notify(&TabModelObserver::OnActiveWorkspaceWillChange,
+                          window, neighbour);
+      }
+      for (WindowId window : moved) {
+        active_workspaces_[window] = neighbour;
       }
       for (WindowId window : moved) {
         observers_.Notify(&TabModelObserver::OnActiveWorkspaceChanged, window,

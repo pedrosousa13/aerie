@@ -12,6 +12,7 @@
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animator.h"
 #include "ui/compositor/layer_tree_owner.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/views/widget/widget.h"
 #include "ui/wm/core/window_util.h"
 
@@ -27,8 +28,9 @@ void LookCrossfade::Cancel() {
   snapshot_.reset();
 }
 
-bool LookCrossfade::Start(views::Widget* widget) {
-  if (aerie::motion::ShouldReduceMotion(prefs_)) {
+bool LookCrossfade::Start(views::Widget* widget, Trigger trigger) {
+  if (trigger == Trigger::kSettings &&
+      aerie::motion::ShouldReduceMotion(prefs_)) {
     // A change applies at once: no snapshot, no animation. A fade that was
     // running ends here.
     if (snapshot_) {
@@ -53,6 +55,15 @@ bool LookCrossfade::Start(views::Widget* widget) {
     snapshot_.reset();
     return false;
   }
+  // The old tree is made the top child of the window's fresh layer, at its
+  // origin. As a sibling it would fall under the window as soon as the window
+  // is stacked again (a Workspace switch activates a tab, which can), and the
+  // fade would not show. Inside, it moves with the window, and the views stack
+  // their own layers below layers they do not own.
+  ui::Layer* old_root = snapshot_->root();
+  window->layer()->Add(old_root);
+  window->layer()->StackAtTop(old_root);
+  old_root->SetBounds(gfx::Rect(old_root->bounds().size()));
   FadeFrom(1.0f);
   return true;
 }
@@ -67,8 +78,13 @@ void LookCrossfade::FadeFrom(float opacity) {
   handle_ = aerie::motion::AnimateLayer(
       layer, target, aerie::tokens::MotionDuration::kXslow,
       aerie::tokens::MotionEasing::kStandard, prefs_);
+  // AnimateLayer picks the reduced duration under reduced motion; the fade
+  // ends with it.
   end_timer_.Start(
-      FROM_HERE, base::Milliseconds(aerie::tokens::kMotionDurationXslow),
+      FROM_HERE,
+      base::Milliseconds(aerie::tokens::GetDurationMs(
+          aerie::tokens::MotionDuration::kXslow,
+          aerie::motion::ShouldReduceMotion(prefs_))),
       base::BindOnce(&LookCrossfade::OnFadeEnded, base::Unretained(this)));
 }
 

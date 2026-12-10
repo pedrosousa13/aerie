@@ -21,15 +21,22 @@ aerie::tokens::EffectiveLookInputs ReadLookInputs(
     const ui::NativeTheme& native_theme,
     const views::Widget* widget) {
   aerie::tokens::EffectiveLookInputs inputs =
-      aerie::appearance::ReadGlobalChoice(prefs);
-  if (workspace) {
-    inputs.workspace_theme = aerie::appearance::ParseThemeId(workspace->theme);
-    inputs.workspace_mode = aerie::appearance::ParseModeChoice(workspace->mode);
-  }
+      workspace ? aerie::appearance::ReadLookChoice(prefs, workspace->theme,
+                                                    workspace->mode)
+                : aerie::appearance::ReadGlobalChoice(prefs);
+  // A window that a Workspace's own mode pins (WindowColorModeOverride)
+  // reports that mode, not the operating system's, so the native theme answers
+  // for a Workspace with a mode of its own and for a window still pinned by
+  // the one it showed before. The system's answer only matters for Mode
+  // "System", and the browser's colour scheme is then "System" too, which
+  // follows the native theme.
+  const bool window_answers = widget && !inputs.workspace_mode &&
+                              !widget->color_mode_override();
   inputs.os_dark =
-      widget ? widget->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark
-             : native_theme.preferred_color_scheme() ==
-                   ui::NativeTheme::PreferredColorScheme::kDark;
+      window_answers
+          ? widget->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark
+          : native_theme.preferred_color_scheme() ==
+                ui::NativeTheme::PreferredColorScheme::kDark;
   inputs.os_contrast_more = native_theme.preferred_contrast() ==
                             ui::NativeTheme::PreferredContrast::kMore;
   inputs.forced_colors =

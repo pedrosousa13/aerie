@@ -40,6 +40,12 @@ class TabModelObserver : public base::CheckedObserver {
   virtual void OnWorkspaceAdded(const Workspace& workspace) {}
   virtual void OnWorkspaceRemoved(const Workspace& workspace) {}
   virtual void OnWorkspacesReordered() {}
+  // Window `window` is about to show Workspace `workspace_id` (issue #351):
+  // called before the model changes, while the window still shows the one it
+  // showed, so a view can keep what it draws now (the look crossfade takes
+  // its snapshot here). OnActiveWorkspaceChanged follows at once.
+  virtual void OnActiveWorkspaceWillChange(WindowId window,
+                                           const std::string& workspace_id) {}
   // Window `window` shows Workspace `workspace_id` now. Not followed by
   // OnModelChanged: the active Workspace is not saved.
   virtual void OnActiveWorkspaceChanged(WindowId window,

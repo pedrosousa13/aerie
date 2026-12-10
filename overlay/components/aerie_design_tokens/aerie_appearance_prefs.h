@@ -43,6 +43,15 @@ std::string_view ModeChoiceName(tokens::ModeChoice choice);
 // The Workspace override and the operating system are the caller's.
 tokens::EffectiveLookInputs ReadGlobalChoice(const PrefService& prefs);
 
+// The global choice and the override of the Workspace a window shows (issue
+// #351): `workspace_theme` and `workspace_mode` are the strings its record
+// stores. "default", or a value that is not a theme id or a mode, is no
+// override. The Workspace colour is not an input: it never picks light or
+// dark. The operating system's half is the caller's.
+tokens::EffectiveLookInputs ReadLookChoice(const PrefService& prefs,
+                                           std::string_view workspace_theme,
+                                           std::string_view workspace_mode);
+
 }  // namespace aerie::appearance
 
 #endif  // COMPONENTS_AERIE_DESIGN_TOKENS_AERIE_APPEARANCE_PREFS_H_

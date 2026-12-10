@@ -27,14 +27,15 @@ class Widget;
 
 // Where the effective look (issue #185) gets its inputs. The rule is the pure
 // function aerie::tokens::ResolveEffectiveLook(); this file reads the inputs:
-// the global prefs, the Workspace record (slice N) and the native theme, whose
+// the global prefs, the record of the Workspace the window shows and the native theme, whose
 // dark, contrast and forced-colours state the operating system fills in.
 namespace aerie_look {
 
-// `widget` may be null. When it is not, the window's own colour mode is the
-// operating system's answer for Mode "System": it is the browser's colour
-// scheme, or a colour mode the window was given (Widget::SetColorModeOverride,
-// what a Workspace's own mode will use).
+// `widget` may be null. When it is not, and neither the Workspace nor a mode
+// pinned on the window (Widget::SetColorModeOverride, which a Workspace's own
+// mode uses, issue #351) is in the way, the window's own colour mode is the
+// operating system's answer for Mode "System": the browser's colour scheme.
+// Otherwise the native theme answers.
 // `workspace` may be null (the Tab Model has not loaded): then there is no
 // override. A Workspace `theme` or `mode` of "default" is no override.
 aerie::tokens::EffectiveLookInputs ReadLookInputs(

@@ -43,4 +43,12 @@ EffectiveLook ResolveEffectiveLook(const EffectiveLookInputs& in) {
   return look;
 }
 
+std::optional<ColorMode> WindowColorModeOverride(
+    const EffectiveLookInputs& inputs) {
+  if (!inputs.workspace_mode) {
+    return std::nullopt;
+  }
+  return ResolveEffectiveLook(inputs).mode;
+}
+
 }  // namespace aerie::tokens

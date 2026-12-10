@@ -123,6 +123,31 @@ TEST(AerieEffectiveLookTest, AWorkspaceSystemModeFollowsTheOperatingSystem) {
   EXPECT_EQ(ResolveEffectiveLook(in).mode, ColorMode::kDark);
 }
 
+// The window's own colour mode for Chromium's surfaces (issue #351): only a
+// Workspace with a mode of its own pins it, to the mode it resolves to. With no
+// Workspace mode the browser's colour scheme already carries the global one.
+TEST(AerieEffectiveLookTest, OnlyAWorkspaceModePinsTheWindowColourMode) {
+  EffectiveLookInputs in;
+  in.global_mode = ModeChoice::kLight;
+  EXPECT_EQ(tokens::WindowColorModeOverride(in), std::nullopt);
+
+  in.workspace_mode = ModeChoice::kDark;
+  EXPECT_EQ(tokens::WindowColorModeOverride(in), ColorMode::kDark);
+
+  // A Workspace that follows the operating system pins what the system says,
+  // whatever the global choice is.
+  in.workspace_mode = ModeChoice::kSystem;
+  in.os_dark = true;
+  EXPECT_EQ(tokens::WindowColorModeOverride(in), ColorMode::kDark);
+  in.os_dark = false;
+  EXPECT_EQ(tokens::WindowColorModeOverride(in), ColorMode::kLight);
+
+  // A Workspace theme alone does not pin the mode.
+  in.workspace_mode.reset();
+  in.workspace_theme = ThemeId::kOled;
+  EXPECT_EQ(tokens::WindowColorModeOverride(in), std::nullopt);
+}
+
 TEST(AerieEffectiveLookTest, ForcedColoursSwitchToSystemColoursAndKeepTheRest) {
   EffectiveLookInputs in;
   in.forced_colors = true;
@@ -227,6 +252,57 @@ TEST_F(AerieAppearanceInputsTest, OnlyTheKnownIdsAreAccepted) {
   }
   EXPECT_FALSE(appearance::ParseThemeId("").has_value());
   EXPECT_FALSE(appearance::ParseModeChoice("Dark").has_value());
+}
+
+// The look of a window follows the Workspace it shows (issue #351): the
+// Workspace record's own `theme` and `mode`, as stored, beat the global choice;
+// "default" is no override.
+TEST_F(AerieAppearanceInputsTest, AWorkspacesOwnThemeAndModeBeatTheGlobalOnes) {
+  prefs_.SetString(appearance::kThemePref, "soft");
+  prefs_.SetString(appearance::kModePref, "light");
+  const EffectiveLookInputs in =
+      appearance::ReadLookChoice(prefs_, "clean", "dark");
+  EXPECT_EQ(in.global_theme, ThemeId::kSoft);
+  EXPECT_EQ(in.global_mode, ModeChoice::kLight);
+  const EffectiveLook look = ResolveEffectiveLook(in);
+  EXPECT_EQ(look.theme, ThemeId::kClean);
+  EXPECT_EQ(look.mode, ColorMode::kDark);
+}
+
+TEST_F(AerieAppearanceInputsTest, ADefaultWorkspaceShowsTheGlobalChoice) {
+  prefs_.SetString(appearance::kThemePref, "mono");
+  prefs_.SetString(appearance::kModePref, "dark");
+  const EffectiveLookInputs in =
+      appearance::ReadLookChoice(prefs_, "default", "default");
+  EXPECT_FALSE(in.workspace_theme.has_value());
+  EXPECT_FALSE(in.workspace_mode.has_value());
+  const EffectiveLook look = ResolveEffectiveLook(in);
+  EXPECT_EQ(look.theme, ThemeId::kMono);
+  EXPECT_EQ(look.mode, ColorMode::kDark);
+}
+
+// Two Workspaces of one profile, as the sample data has them: one on the
+// global default, one in OLED and dark. Each window draws the one it shows.
+TEST_F(AerieAppearanceInputsTest, TwoWorkspacesResolveToTheirOwnLooks) {
+  prefs_.SetString(appearance::kModePref, "light");
+  const EffectiveLook personal = ResolveEffectiveLook(
+      appearance::ReadLookChoice(prefs_, "default", "default"));
+  const EffectiveLook side_project = ResolveEffectiveLook(
+      appearance::ReadLookChoice(prefs_, "oled", "dark"));
+  EXPECT_EQ(personal.theme, ThemeId::kVivid);
+  EXPECT_EQ(personal.mode, ColorMode::kLight);
+  EXPECT_EQ(side_project.theme, ThemeId::kOled);
+  EXPECT_EQ(side_project.mode, ColorMode::kDark);
+}
+
+// A damaged record is no override: the window shows the global choice.
+TEST_F(AerieAppearanceInputsTest, ABadWorkspaceValueIsNoOverride) {
+  prefs_.SetString(appearance::kThemePref, "soft");
+  const EffectiveLookInputs in =
+      appearance::ReadLookChoice(prefs_, "neon", "sepia");
+  EXPECT_FALSE(in.workspace_theme.has_value());
+  EXPECT_FALSE(in.workspace_mode.has_value());
+  EXPECT_EQ(ResolveEffectiveLook(in).theme, ThemeId::kSoft);
 }
 
 }  // namespace

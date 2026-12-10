@@ -25,7 +25,7 @@ struct EffectiveLookInputs {
   std::optional<ThemeId> global_theme;
   ModeChoice global_mode = ModeChoice::kSystem;
   // The Workspace's own theme and mode; empty is "default" (use the global
-  // one). Slice M (M5) adds the editor; M2 has one Workspace and no override.
+  // one). The window's active Workspace gives them (issue #351).
   std::optional<ThemeId> workspace_theme;
   std::optional<ModeChoice> workspace_mode;
   // What the operating system says.
@@ -46,6 +46,14 @@ struct EffectiveLook {
 };
 
 EffectiveLook ResolveEffectiveLook(const EffectiveLookInputs& inputs);
+
+// The colour mode a window pins its Chromium surfaces (menus, bubbles,
+// dialogs) to, through Widget::SetColorModeOverride (issue #351): the mode the
+// Workspace's own mode resolves to, or empty when the Workspace has no mode of
+// its own and the browser's colour scheme already carries the global mode. A
+// Workspace theme alone, or the Workspace colour, never pins a mode.
+std::optional<ColorMode> WindowColorModeOverride(
+    const EffectiveLookInputs& inputs);
 
 }  // namespace aerie::tokens
 

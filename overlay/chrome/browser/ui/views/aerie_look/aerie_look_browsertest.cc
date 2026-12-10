@@ -2,7 +2,9 @@
 // You can use, redistribute, and/or modify this source code under
 // the terms of the GPL-3.0 license that can be found in the LICENSE file.
 
-// Theme and mode for the whole browser (issue #185).
+// Theme and mode for the whole browser (issue #185), and the look of each
+// Workspace (issue #351): a window draws the theme and mode of the Workspace it
+// shows, and a switch between two looks crossfades the whole chrome.
 
 #include <string>
 #include <utility>
@@ -10,9 +12,12 @@
 
 #include <algorithm>
 #include "base/run_loop.h"
+#include "base/test/run_until.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
+#include "chrome/browser/aerie_tab_model/tab_model_service.h"
+#include "chrome/browser/aerie_tab_model/tab_model_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
@@ -28,6 +33,8 @@
 #include "components/aerie_frame/aerie_frame_look.h"
 #include "components/aerie_frame/aerie_frame_paint.h"
 #include "components/aerie_frame/aerie_frame_palette.h"
+#include "components/aerie_tab_model/tab_model.h"
+#include "components/aerie_tab_model/tab_model_types.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/test/browser_test.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -39,6 +46,7 @@
 #include "ui/compositor/layer_animator.h"
 #include "ui/compositor/test/layer_animator_test_controller.h"
 #include "ui/gfx/animation/tween.h"
+#include "ui/aura/window.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/widget/widget.h"
 
@@ -464,3 +472,175 @@ IN_PROC_BROWSER_TEST_F(AerieLookBrowserTest, ThemeAndModeSurviveARestart) {
 }
 
 }  // namespace
+
+// The look of each Workspace (issue #351). The window draws the Workspace it
+// shows: its own theme and mode beat the global default, "default" shows the
+// global one, and a switch between two looks crossfades the whole chrome with
+// the two complete layers of LookCrossfade over `motion-duration-xslow`.
+class AerieLookWorkspaceBrowserTest : public AerieLookBrowserTest {
+ protected:
+  void SetUpOnMainThread() override {
+    AerieLookBrowserTest::SetUpOnMainThread();
+    service_ = aerie_tab_model::TabModelServiceFactory::GetForProfile(
+        browser()->GetProfile());
+    ASSERT_TRUE(service_);
+    ASSERT_TRUE(base::test::RunUntil([&] { return service_->loaded(); }));
+    home_ = service_->model()->home_workspace_id();
+    // The global default: Vivid in light mode, chosen in Settings.
+    SetReducedMotion();
+    ASSERT_TRUE(Choose("vivid", "light", aerie::tokens::ThemeId::kVivid,
+                       aerie::tokens::ColorMode::kLight));
+    prefs()->SetString(aerie::motion::kReduceMotionPref,
+                       aerie::motion::kReduceMotionSystem);
+    // A second Workspace with a look of its own: Clean in dark mode.
+    work_ = service_->AddWorkspace("Work", "slate");
+    ASSERT_FALSE(work_.empty());
+    ASSERT_TRUE(service_->model()->UpdateWorkspace(
+        work_, [](aerie_tab_model::Workspace& workspace) {
+          workspace.theme = "clean";
+          workspace.mode = "dark";
+        }));
+    ASSERT_FALSE(fade().running());
+  }
+
+  void SwitchTo(const std::string& id) {
+    ASSERT_TRUE(service_->SwitchWorkspace(browser(), id));
+  }
+
+  // Steps the snapshot's fade past its end, as a frame clock would. The
+  // compositor has not started the fade yet: it starts at the animator's own
+  // clock, so the step is exact.
+  void StepPast(base::TimeDelta duration) {
+    ui::Layer* layer = fade().snapshot_layer_for_testing();
+    ASSERT_TRUE(layer);
+    ui::LayerAnimatorTestController controller(layer->GetAnimator());
+    controller.StartThreadedAnimationsIfNeeded(
+        layer->GetAnimator()->last_step_time());
+    controller.Step(duration + base::Milliseconds(1));
+  }
+
+  raw_ptr<aerie_tab_model::TabModelService> service_ = nullptr;
+  std::string home_;
+  std::string work_;
+};
+
+IN_PROC_BROWSER_TEST_F(AerieLookWorkspaceBrowserTest,
+                       EachWorkspaceShowsItsOwnThemeAndMode) {
+  using aerie::tokens::ColorMode;
+  using aerie::tokens::ThemeId;
+  views::Widget* widget = browser_view()->GetWidget();
+  ASSERT_EQ(tint()->inputs_for_testing().theme, ThemeId::kVivid);
+  EXPECT_EQ(widget->color_mode_override(), std::nullopt);
+
+  SwitchTo(work_);
+  // The Workspace's own look, for the frame and the sidebar...
+  EXPECT_EQ(tint()->inputs_for_testing().theme, ThemeId::kClean);
+  EXPECT_EQ(tint()->inputs_for_testing().mode, ColorMode::kDark);
+  EXPECT_EQ(tint()->inputs_for_testing().colour, "slate");
+  // ...and for Chromium's own surfaces: the mixer's theme and the window's
+  // colour mode, which its menus and bubbles inherit. The global choice is
+  // untouched.
+  EXPECT_EQ(aerie_color::GetActiveLook().theme, ThemeId::kClean);
+  EXPECT_EQ(widget->color_mode_override(),
+            ui::ColorProviderKey::ColorMode::kDark);
+  EXPECT_EQ(prefs()->GetString(aerie::appearance::kThemePref), "vivid");
+  EXPECT_EQ(prefs()->GetString(aerie::appearance::kModePref), "light");
+
+  SwitchTo(home_);
+  EXPECT_EQ(tint()->inputs_for_testing().theme, ThemeId::kVivid);
+  EXPECT_EQ(tint()->inputs_for_testing().mode, ColorMode::kLight);
+  EXPECT_EQ(aerie_color::GetActiveLook().theme, ThemeId::kVivid);
+  EXPECT_EQ(widget->color_mode_override(), std::nullopt);
+}
+
+// The Workspace colour never picks light or dark: a Workspace in the darkest
+// preset with the default mode shows the global (light) mode.
+IN_PROC_BROWSER_TEST_F(AerieLookWorkspaceBrowserTest,
+                       TheColourNeverPicksLightOrDark) {
+  ASSERT_TRUE(service_->model()->UpdateWorkspace(
+      work_, [](aerie_tab_model::Workspace& workspace) {
+        workspace.theme = "default";
+        workspace.mode = "default";
+      }));
+  SwitchTo(work_);
+  EXPECT_EQ(tint()->inputs_for_testing().colour, "slate");
+  EXPECT_EQ(tint()->inputs_for_testing().mode,
+            aerie::tokens::ColorMode::kLight);
+  EXPECT_EQ(browser_view()->GetWidget()->color_mode_override(), std::nullopt);
+}
+
+// A switch to a Workspace with another look crossfades the whole chrome: the
+// window's old layers, a complete tree, stay above its fresh ones and fade by
+// `opacity` alone from 1 to 0 over `motion-duration-xslow` on the standard
+// curve, while the new look is drawn underneath.
+IN_PROC_BROWSER_TEST_F(AerieLookWorkspaceBrowserTest,
+                       ASwitchCrossfadesTheWholeChromeWithTwoLayers) {
+  ui::Layer* window_layer =
+      browser_view()->GetWidget()->GetNativeView()->layer();
+  SwitchTo(work_);
+  ASSERT_TRUE(fade().running());
+  ui::Layer* snapshot = fade().snapshot_layer_for_testing();
+  ASSERT_TRUE(snapshot);
+  // Two complete layers: the snapshot is the old tree, with its children, and
+  // the window has a fresh one of its own. The snapshot is drawn above the
+  // chrome the window draws now (the frame's layer among it).
+  ui::Layer* fresh = browser_view()->GetWidget()->GetNativeView()->layer();
+  EXPECT_NE(fresh, window_layer);
+  EXPECT_EQ(snapshot, window_layer);
+  EXPECT_FALSE(snapshot->children().empty());
+  ASSERT_EQ(snapshot->parent(), fresh);
+  EXPECT_EQ(snapshot->bounds(), gfx::Rect(fresh->bounds().size()));
+  ui::Layer* frame = tint()->layer();
+  ASSERT_TRUE(frame);
+  const auto& children = fresh->children();
+  for (ui::Layer* under = frame; under; under = under->parent()) {
+    if (under->parent() == fresh) {
+      EXPECT_GT(std::ranges::find(children, snapshot) - children.begin(),
+                std::ranges::find(children, under) - children.begin());
+      break;
+    }
+  }
+  // Underneath, the new look at once.
+  EXPECT_EQ(tint()->inputs_for_testing().theme,
+            aerie::tokens::ThemeId::kClean);
+
+  ui::LayerAnimator* animator = snapshot->GetAnimator();
+  for (int bit = ui::LayerAnimationElement::FIRST_PROPERTY;
+       bit != ui::LayerAnimationElement::SENTINEL; bit <<= 1) {
+    EXPECT_EQ(animator->IsAnimatingProperty(
+                  static_cast<ui::LayerAnimationElement::AnimatableProperty>(
+                      bit)),
+              bit == ui::LayerAnimationElement::OPACITY)
+        << "property " << bit;
+  }
+  ui::LayerAnimatorTestController controller(animator);
+  ui::LayerAnimationSequence* sequence =
+      controller.GetRunningSequence(ui::LayerAnimationElement::OPACITY);
+  ASSERT_TRUE(sequence);
+  ASSERT_EQ(sequence->size(), 1u);
+  const base::TimeDelta xslow =
+      base::Milliseconds(aerie::tokens::kMotionDurationXslow);
+  EXPECT_EQ(sequence->FirstElement()->duration(), xslow);
+  EXPECT_EQ(sequence->FirstElement()->tween_type(),
+            gfx::Tween::FAST_OUT_SLOW_IN_3);
+  EXPECT_EQ(animator->GetTargetOpacity(), 0.0f);
+  StepPast(xslow);
+  EXPECT_EQ(snapshot->opacity(), 0.0f);
+}
+
+// Two Workspaces with the same look and colour: a switch has nothing to fade.
+IN_PROC_BROWSER_TEST_F(AerieLookWorkspaceBrowserTest,
+                       ASwitchBetweenTheSameLookDoesNotFade) {
+  const aerie_tab_model::Workspace& home = service_->model()->home_workspace();
+  const std::string colour = home.colour;
+  const std::string theme = home.theme;
+  const std::string mode = home.mode;
+  ASSERT_TRUE(service_->model()->UpdateWorkspace(
+      work_, [&](aerie_tab_model::Workspace& workspace) {
+        workspace.colour = colour;
+        workspace.theme = theme;
+        workspace.mode = mode;
+      }));
+  SwitchTo(work_);
+  EXPECT_FALSE(fade().running());
+}

@@ -56,7 +56,10 @@ source_set("browser_tests") {
   sources = [ "aerie_look_browsertest.cc" ]
   deps = [
     ":aerie_look",
+    "//base/test:test_support",
     "//chrome/browser:browser",
+    "//chrome/browser/aerie_tab_model",
+    "//components/aerie_tab_model",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/color/aerie:mixer",
     "//ui/color",
@@ -90,7 +93,10 @@ source_set("interactive_tests") {
   deps = [
     ":aerie_look",
     "//base",
+    "//base/test:test_support",
     "//chrome/browser:browser",
+    "//chrome/browser/aerie_tab_model",
+    "//components/aerie_tab_model",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/views/aerie_frame",
     "//chrome/browser/ui/views/frame",
@@ -105,6 +111,7 @@ source_set("interactive_tests") {
     "//content/test:test_support",
     "//ui/aura",
     "//ui/compositor",
+    "//ui/compositor:test_support",
     "//ui/gfx:test_support",
     "//ui/views",
   ]

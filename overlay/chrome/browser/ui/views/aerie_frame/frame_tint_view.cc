@@ -240,6 +240,16 @@ void FrameTintView::OnWorkspaceChanged(const aerie_tab_model::Workspace&) {
   Refresh();
 }
 
+void FrameTintView::OnActiveWorkspaceWillChange(
+    aerie_tab_model::WindowId window,
+    const std::string& workspace_id) {
+  // The whole-chrome crossfade of a switch between two looks (issue #351)
+  // keeps the window's pixels here, before the sidebar and the frame change.
+  if (window_ == window) {
+    look_controller_->OnActiveWorkspaceWillChange(workspace_id);
+  }
+}
+
 void FrameTintView::OnActiveWorkspaceChanged(
     aerie_tab_model::WindowId window,
     const std::string& workspace_id) {

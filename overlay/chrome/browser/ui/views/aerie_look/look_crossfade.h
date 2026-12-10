@@ -30,7 +30,7 @@ class Widget;
 // Start() hands the window's current layers to a LayerTreeOwner (the way
 // wm::RecreateLayers does for a window animation) and gives the window fresh
 // layers. The snapshot keeps the pixels the window had, drawn above the new
-// layers, and fades from opacity 1 to 0 over `motion-duration-xslow` on
+// layers as the top child of the window's layer, and fades from opacity 1 to 0 over `motion-duration-xslow` on
 // `motion-easing-standard`. That is one `opacity` animation on one layer, and
 // nothing else is animated. When it ends the snapshot is destroyed, so no layer
 // is left behind. The view hierarchy is not touched: the new look is applied to
@@ -40,22 +40,34 @@ class Widget;
 // running animation is cancelled and the same snapshot fades again from the
 // opacity it has reached.
 //
-// Nothing starts when reduced motion is on, for the operating system or for
-// the app (the change applies at once), and a look applied at launch never
-// calls Start().
+// What reduced motion does depends on what changed the look
+// (docs/sidebar-design.md "Themes"). A change made in Settings applies at once
+// under reduced motion, for the operating system or for the app: nothing
+// starts. A Workspace switch between two looks (issue #351) still crossfades,
+// over the reduced value of `motion-duration-xslow`. A look applied at launch
+// never calls Start().
 //
 // Mirror() is not used. A ui::Layer::Mirror() shows the source's current
 // content, so it would fade into the new look, not out of the old one.
 class LookCrossfade {
  public:
+  // What changed the look.
+  enum class Trigger {
+    // Theme or mode in Settings: instant under reduced motion.
+    kSettings,
+    // The window switched to a Workspace with another look: a shorter fade
+    // under reduced motion.
+    kWorkspaceSwitch,
+  };
+
   explicit LookCrossfade(PrefService* prefs);
   LookCrossfade(const LookCrossfade&) = delete;
   LookCrossfade& operator=(const LookCrossfade&) = delete;
   ~LookCrossfade();
 
-  // Returns true if a fade is running after the call. False: reduced motion, or
-  // the window has no layer yet.
-  bool Start(views::Widget* widget);
+  // Returns true if a fade is running after the call. False: a Settings change
+  // under reduced motion, or the window has no layer yet.
+  bool Start(views::Widget* widget, Trigger trigger = Trigger::kSettings);
 
   // Ends the fade at once, with no callback of its own: the timer stops, the
   // animation is aborted and the snapshot's layers are destroyed. The window

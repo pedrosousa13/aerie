@@ -58,4 +58,13 @@ tokens::EffectiveLookInputs ReadGlobalChoice(const PrefService& prefs) {
   return inputs;
 }
 
+tokens::EffectiveLookInputs ReadLookChoice(const PrefService& prefs,
+                                           std::string_view workspace_theme,
+                                           std::string_view workspace_mode) {
+  tokens::EffectiveLookInputs inputs = ReadGlobalChoice(prefs);
+  inputs.workspace_theme = ParseThemeId(workspace_theme);
+  inputs.workspace_mode = ParseModeChoice(workspace_mode);
+  return inputs;
+}
+
 }  // namespace aerie::appearance

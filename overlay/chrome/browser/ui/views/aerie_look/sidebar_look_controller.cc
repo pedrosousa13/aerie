@@ -17,6 +17,7 @@
 #include "components/aerie_design_tokens/aerie_appearance_prefs.h"
 #include "components/aerie_tab_model/tab_model.h"
 #include "components/prefs/pref_service.h"
+#include "ui/color/color_provider_key.h"
 #include "ui/color/color_provider_manager.h"
 #include "ui/views/widget/widget.h"
 
@@ -135,6 +136,24 @@ void SidebarLookController::OnWorkspaceChanged() {
   Apply();
 }
 
+void SidebarLookController::OnActiveWorkspaceWillChange(
+    const std::string& workspace_id) {
+  const aerie_tab_model::Workspace* next =
+      model_ ? model_->GetWorkspace(workspace_id) : nullptr;
+  if (!next || !has_applied_) {
+    return;
+  }
+  const aerie::tokens::EffectiveLook next_look =
+      aerie_look::ComputeEffectiveLook(*profile_->GetPrefs(), next,
+                                       native_theme(),
+                                       client_->GetLookWidget());
+  if (next_look != applied_look_ ||
+      aerie_look::WorkspaceColour(next) != applied_colour_) {
+    crossfade_.Start(client_->GetLookWidget(),
+                     LookCrossfade::Trigger::kWorkspaceSwitch);
+  }
+}
+
 void SidebarLookController::OnAddedToWidget() {
   views::Widget* widget = client_->GetLookWidget();
   if (widget &&
@@ -200,7 +219,11 @@ void SidebarLookController::SyncBrowserColorSchemeFromMode() {
 
 void SidebarLookController::Apply(bool notify_client) {
   const aerie_tab_model::Workspace* workspace = ActiveWorkspace();
-  const aerie::tokens::EffectiveLook next = look();
+  views::Widget* widget = client_->GetLookWidget();
+  const aerie::tokens::EffectiveLookInputs inputs = aerie_look::ReadLookInputs(
+      *profile_->GetPrefs(), workspace, native_theme(), widget);
+  const aerie::tokens::EffectiveLook next =
+      aerie::tokens::ResolveEffectiveLook(inputs);
   const std::string colour = aerie_look::WorkspaceColour(workspace);
   const bool changed =
       !has_applied_ || next != applied_look_ || colour != applied_colour_;
@@ -215,7 +238,19 @@ void SidebarLookController::Apply(bool notify_client) {
   if (mixer_changed) {
     ui::ColorProviderManager::Get().ResetColorProviderCache();
   }
-  views::Widget* widget = client_->GetLookWidget();
+  if (widget) {
+    // Chromium's surfaces of this window (menus, bubbles, dialogs) take the
+    // Workspace's own mode; without one, the browser's colour scheme. The
+    // widget schedules its theme change itself when the value is new.
+    std::optional<ui::ColorProviderKey::ColorMode> pinned;
+    if (const std::optional<aerie::tokens::ColorMode> mode =
+            aerie::tokens::WindowColorModeOverride(inputs)) {
+      pinned = *mode == aerie::tokens::ColorMode::kDark
+                   ? ui::ColorProviderKey::ColorMode::kDark
+                   : ui::ColorProviderKey::ColorMode::kLight;
+    }
+    widget->SetColorModeOverride(pinned);
+  }
   if ((changed || mixer_changed) && widget) {
     widget->ResetLastColorProviderKey();
     widget->ThemeChanged();
