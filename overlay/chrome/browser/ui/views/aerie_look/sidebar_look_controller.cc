@@ -220,6 +220,15 @@ void SidebarLookController::SyncBrowserColorSchemeFromMode() {
 void SidebarLookController::Apply(bool notify_client) {
   const aerie_tab_model::Workspace* workspace = ActiveWorkspace();
   views::Widget* widget = client_->GetLookWidget();
+  // A pin this controller made for the Workspace shown before goes first, so
+  // the window answers for the operating system again. A colour mode someone
+  // else gave the window is left alone.
+  if (widget && pinned_mode_ &&
+      !(workspace &&
+        aerie::appearance::ParseModeChoice(workspace->mode).has_value())) {
+    widget->SetColorModeOverride(std::nullopt);
+    pinned_mode_ = false;
+  }
   const aerie::tokens::EffectiveLookInputs inputs = aerie_look::ReadLookInputs(
       *profile_->GetPrefs(), workspace, native_theme(), widget);
   const aerie::tokens::EffectiveLook next =
@@ -238,18 +247,16 @@ void SidebarLookController::Apply(bool notify_client) {
   if (mixer_changed) {
     ui::ColorProviderManager::Get().ResetColorProviderCache();
   }
-  if (widget) {
-    // Chromium's surfaces of this window (menus, bubbles, dialogs) take the
-    // Workspace's own mode; without one, the browser's colour scheme. The
-    // widget schedules its theme change itself when the value is new.
-    std::optional<ui::ColorProviderKey::ColorMode> pinned;
-    if (const std::optional<aerie::tokens::ColorMode> mode =
-            aerie::tokens::WindowColorModeOverride(inputs)) {
-      pinned = *mode == aerie::tokens::ColorMode::kDark
-                   ? ui::ColorProviderKey::ColorMode::kDark
-                   : ui::ColorProviderKey::ColorMode::kLight;
-    }
-    widget->SetColorModeOverride(pinned);
+  // Chromium's surfaces of this window (menus, bubbles, dialogs) take the
+  // Workspace's own mode; without one, the browser's colour scheme. The widget
+  // schedules its theme change itself when the value is new.
+  if (const std::optional<aerie::tokens::ColorMode> mode =
+          aerie::tokens::WindowColorModeOverride(inputs);
+      widget && mode) {
+    widget->SetColorModeOverride(*mode == aerie::tokens::ColorMode::kDark
+                                     ? ui::ColorProviderKey::ColorMode::kDark
+                                     : ui::ColorProviderKey::ColorMode::kLight);
+    pinned_mode_ = true;
   }
   if ((changed || mixer_changed) && widget) {
     widget->ResetLastColorProviderKey();

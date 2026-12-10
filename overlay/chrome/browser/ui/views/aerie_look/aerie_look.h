@@ -31,11 +31,11 @@ class Widget;
 // dark, contrast and forced-colours state the operating system fills in.
 namespace aerie_look {
 
-// `widget` may be null. When it is not, and neither the Workspace nor a mode
-// pinned on the window (Widget::SetColorModeOverride, which a Workspace's own
-// mode uses, issue #351) is in the way, the window's own colour mode is the
-// operating system's answer for Mode "System": the browser's colour scheme.
-// Otherwise the native theme answers.
+// `widget` may be null. When it is not, and the Workspace has no mode of its
+// own, the window's own colour mode is the operating system's answer for Mode
+// "System": the browser's colour scheme, or a colour mode the window was given
+// (Widget::SetColorModeOverride). A Workspace with a mode of its own pins the
+// window to it (issue #351), so the native theme answers then.
 // `workspace` may be null (the Tab Model has not loaded): then there is no
 // override. A Workspace `theme` or `mode` of "default" is no override.
 aerie::tokens::EffectiveLookInputs ReadLookInputs(

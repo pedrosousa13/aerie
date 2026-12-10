@@ -120,6 +120,9 @@ class SidebarLookController : public ui::NativeThemeObserver {
   aerie::tokens::EffectiveLook applied_look_;
   std::string applied_colour_;
   bool has_applied_ = false;
+  // True while this controller pins the window's colour mode for a Workspace
+  // with a mode of its own (issue #351).
+  bool pinned_mode_ = false;
   // The native theme of the widget the window is in, watched until it leaves.
   raw_ptr<ui::NativeTheme> widget_native_theme_ = nullptr;
 };

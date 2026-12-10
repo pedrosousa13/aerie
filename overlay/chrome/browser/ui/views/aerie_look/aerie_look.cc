@@ -26,12 +26,10 @@ aerie::tokens::EffectiveLookInputs ReadLookInputs(
                 : aerie::appearance::ReadGlobalChoice(prefs);
   // A window that a Workspace's own mode pins (WindowColorModeOverride)
   // reports that mode, not the operating system's, so the native theme answers
-  // for a Workspace with a mode of its own and for a window still pinned by
-  // the one it showed before. The system's answer only matters for Mode
-  // "System", and the browser's colour scheme is then "System" too, which
-  // follows the native theme.
-  const bool window_answers = widget && !inputs.workspace_mode &&
-                              !widget->color_mode_override();
+  // for a Workspace with a mode of its own. The system's answer only matters
+  // for Mode "System", and the browser's colour scheme is then "System" too,
+  // which follows the native theme.
+  const bool window_answers = widget && !inputs.workspace_mode;
   inputs.os_dark =
       window_answers
           ? widget->GetColorMode() == ui::ColorProviderKey::ColorMode::kDark
