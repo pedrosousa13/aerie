@@ -118,6 +118,30 @@ class OverlayLayerTest(unittest.TestCase):
         self.assertTrue((self.tree / "a/keep").exists())
         self.assertFalse((self.tree / "a/gone").exists())
 
+    def test_an_emptied_directory_the_overlay_created_is_removed(self):
+        gone = self.put("x/new/deep/f", "g")
+        self.apply()
+        gone.unlink()
+        self.apply()
+        self.assertFalse((self.tree / "x").exists())
+
+    def test_a_directory_that_holds_other_files_stays(self):
+        gone = self.put("x/new/f", "g")
+        self.apply()
+        (self.tree / "x/new/build_output").write_text("not ours")
+        gone.unlink()
+        self.apply()
+        self.assertTrue((self.tree / "x/new/build_output").exists())
+
+    def test_an_upstream_file_the_overlay_never_placed_is_never_deleted(self):
+        self.upstream("a/upstream.cc", "upstream")
+        gone = self.put("a/mine.cc", "mine")
+        self.apply()
+        gone.unlink()
+        self.apply()
+        self.assertEqual((self.tree / "a/upstream.cc").read_text(), "upstream")
+        self.assertFalse((self.tree / "a/mine.cc").exists())
+
     def test_an_overlay_file_edited_in_the_tree_is_put_back(self):
         self.put("a/f", "one")
         self.apply()
